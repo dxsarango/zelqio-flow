@@ -50,11 +50,14 @@ describe("findings from the first real tests", () => {
     retire: async () => false,
     adopt: async () => ({ plan: undefined, delivery: { state: "no_changes" as const, sha: SHA } }),
   } as unknown as GitDelivery;
-  const settings: ZelqioSettings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
+  let settings: ZelqioSettings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
+  const withModes = (...ids: string[]) => { catalog.providers[0].modes = ids.map(id => ({ id, label: id })); };
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "zelqio-findings-"));
     port = new Port();
+    withModes();
+    settings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
     planned = 0;
     baselines = 0;
     manager = new RunManager({
@@ -120,5 +123,31 @@ describe("findings from the first real tests", () => {
     expect(root.status).toBe("delivered");
     expect(root.outcome?.state).toBe("needs_review");
     expect(root.outcome?.notes.join(" ")).toMatch(/delegated task was stopped/);
+  });
+
+  describe("native permission review", () => {
+    const substantial = { prompt: "Refactor the module and update the tests.\n".repeat(8), cwd: WORK, complexity: "high" as const };
+
+    it("uses the provider's automatic review for a writer in an isolated worktree", async () => {
+      withModes("default", "auto", "bypassPermissions");
+      await manager.submit(substantial);
+      expect(port.created[0].modeId).toBe("auto");
+    });
+
+    it("never selects a mode that skips permission prompts", async () => {
+      withModes("default", "bypassPermissions", "full-access");
+      await manager.submit(substantial);
+      expect(port.created[0].modeId).toBeUndefined();
+    });
+
+    it("leaves the mode alone when the setting is off, in the user's checkout, and for readers", async () => {
+      withModes("auto");
+      settings = { ...settings, nativePermissionReview: false };
+      await manager.submit(substantial);
+      settings = { ...settings, nativePermissionReview: true };
+      await manager.submit({ prompt: "Reply with exactly the words: ok.", cwd: WORK });
+      await manager.submit({ ...substantial, role: "reviewer", capability: "review" });
+      expect(port.created.map(entry => entry.modeId)).toEqual([undefined, undefined, undefined]);
+    });
   });
 });

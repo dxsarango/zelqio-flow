@@ -240,6 +240,8 @@ export const resources = {
     },
     prefs: {
       title: "Zelqio Flow",
+      nativePermissionReview: "Provider permission review in isolated worktrees",
+      nativePermissionReviewHint: "Agents that write in their own worktree use the provider's automatic permission review for routine prompts. It never applies to your own checkout and never skips prompts.",
       automaticEffort: "Automatic reasoning level",
       automaticEffortHint: "Zelqio Flow cannot see your request when it picks the model in a new agent, so it uses this level. Requests sent from Zelqio Flow itself are judged from their text.",
       preventSleep: "Prevent sleep while working",
@@ -573,6 +575,8 @@ export const resources = {
     },
     prefs: {
       title: "Zelqio Flow",
+      nativePermissionReview: "Revisión de permisos del proveedor en worktrees aislados",
+      nativePermissionReviewHint: "Los agentes que escriben en su propio worktree usan la revisión automática de permisos del proveedor para los avisos rutinarios. Nunca se aplica a tu propio checkout y nunca omite los avisos.",
       automaticEffort: "Nivel de razonamiento de Automatic",
       automaticEffortHint: "Zelqio Flow no ve tu solicitud al elegir el modelo en un agente nuevo, así que usa este nivel. Las solicitudes enviadas desde Zelqio Flow se valoran por su texto.",
       preventSleep: "Evitar la suspensión mientras trabaja",

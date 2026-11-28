@@ -32,6 +32,7 @@ describe("defaults", () => {
       remoteAuthorization: "denied",
       power: { preventSleep: false },
       automaticEffort: "medium",
+      nativePermissionReview: true,
       projects: {},
       retention: { finishedDays: 30, resultDays: 30, maxFinishedRuns: 200 },
     });

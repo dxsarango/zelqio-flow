@@ -81,6 +81,11 @@ export const zelqioSettings = z
     power: z.strictObject({ preventSleep: z.boolean().default(false) }).default({ preventSleep: false }),
     /** Reasoning level Automatic uses when it cannot see the request (the creation hook gets no prompt). */
     automaticEffort: z.enum(["low", "medium", "high"]).default("medium"),
+    /**
+     * Let the provider's own automatic permission review (Paseo native mode) handle routine prompts of agents that write
+     * in an isolated worktree. It never changes global permissions and never applies to the user's own checkout.
+     */
+    nativePermissionReview: z.boolean().default(true),
     /** Per-project overrides of strategy, mode, workflow and remote authorization, keyed by `normalizeProjectKey`. */
     projects: z.record(projectKey, projectOverride).refine((all) => Object.keys(all).length <= 200, "too many projects").default({}),
     /** How long finished runs and their results stay on this machine. */
@@ -106,6 +111,7 @@ export function defaultSettings(): ZelqioSettings {
     remoteAuthorization: "denied",
     power: { preventSleep: false },
     automaticEffort: "medium",
+    nativePermissionReview: true,
     projects: {},
     retention: { ...DEFAULT_RETENTION },
   };
