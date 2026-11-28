@@ -89,6 +89,21 @@ describe("delegation to native agents", () => {
     expect(paseo.created[1].prompt).toContain("Write the tests");
   });
 
+  it("returns the existing child when the same key is delegated again, and creates another for a different key or none", async () => {
+    const { agentId } = await root();
+    const task = { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" as const };
+    const first = await manager.delegate(agentId, { ...task, key: "retry-1" });
+    const again = await manager.delegate(agentId, { ...task, key: "retry-1" });
+    expect(again.id).toBe(first.id);
+    expect(paseo.created).toHaveLength(2);
+    const other = await manager.delegate(agentId, { ...task, key: "retry-2" });
+    expect(other.id).not.toBe(first.id);
+    const noKeyA = await manager.delegate(agentId, task);
+    const noKeyB = await manager.delegate(agentId, task);
+    expect(new Set([first.id, other.id, noKeyA.id, noKeyB.id]).size).toBe(4);
+    expect(paseo.created).toHaveLength(5);
+  });
+
   it("denies a task whose capability the chosen role does not declare, and creates no child run", async () => {
     const { run, agentId } = await root();
     await expect(manager.delegate(agentId, { title: "Edit", prompt: "Edit files", role: "reviewer", capability: "implement" }))

@@ -78,6 +78,8 @@ export const runRecord = z.strictObject({
   parentRunId: reference.nullable().default(null),
   /** Delegated tasks of the same coordinator that must be delivered before this one starts. */
   dependsOn: z.array(reference).max(10).default([]),
+  /** Idempotency key the coordinator gave when delegating; the same key returns this run instead of creating another. */
+  delegationKey: reference.optional(),
   /** The coordinator was told that its delegated tasks finished. */
   reported: z.boolean().default(false),
   /** Canonical key of the project the run belongs to (see `normalizeProjectKey`). Absent on older runs. */

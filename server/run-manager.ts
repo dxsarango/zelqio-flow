@@ -270,7 +270,7 @@ export class RunManager {
    */
   delegate(coordinatorAgentId: string, input: {
     title: string; prompt: string; role?: string; capability?: RunRecord["capability"];
-    complexity?: RunRecord["complexity"]; dependsOn?: string[];
+    complexity?: RunRecord["complexity"]; dependsOn?: string[]; key?: string;
   }): Promise<RunRecord> {
     return this.exclusive(async () => {
       const runs = await this.list();
@@ -278,6 +278,8 @@ export class RunManager {
         && (run.status === "running" || run.status === "waiting_quota"));
       if (!parent) throw new ZelqioError("invalid_input", "Only a coordinator run can delegate tasks.");
       const children = runs.filter(run => run.parentRunId === parent.id);
+      const existing = input.key ? children.find(child => child.delegationKey === input.key) : undefined;
+      if (existing) return existing;
       if (children.length >= MAX_CHILDREN) throw new ZelqioError("invalid_input", `A run can delegate at most ${MAX_CHILDREN} tasks.`);
       const dependsOn = [...new Set(input.dependsOn ?? [])];
       for (const id of dependsOn) {
@@ -295,7 +297,7 @@ export class RunManager {
         id: `run-${randomUUID()}`, prompt: input.prompt, role, capability: input.capability ?? "implement",
         complexity: input.complexity ?? null, cwd: parent.gitPlan?.cwd ?? parent.cwd, status: "queued", current: null, attempts: 0, suspended: {},
         resumeAt: null, pending: null, handledError: null, userBaseline: null, title: clip(input.title, 120),
-        parentRunId: parent.id, dependsOn, reported: false, outcome: null, attention: false, result: null, error: null,
+        parentRunId: parent.id, dependsOn, ...(input.key ? { delegationKey: input.key } : {}), reported: false, outcome: null, attention: false, result: null, error: null,
         projectKey: parent.projectKey ?? normalizeProjectKey(parent.cwd), ...(parent.overrides ? { overrides: parent.overrides } : {}),
         history: [{ at: now, kind: "queued", note: "delegated" }], createdAt: now, updatedAt: now,
       };

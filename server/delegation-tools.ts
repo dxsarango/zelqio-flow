@@ -23,6 +23,7 @@ export interface DelegationPort {
     capability: z.infer<typeof capability>;
     complexity?: "low" | "medium" | "high";
     dependsOn: string[];
+    key?: string;
   }): Promise<ChildSummary>;
   children(coordinatorAgentId: string): Promise<ChildSummary[]>;
   cancel(coordinatorAgentId: string, childId: string): Promise<ChildSummary>;
@@ -50,7 +51,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_delegate",
       title: "Delegate a task",
-      description: "Delegate one self-contained task to another agent. Zelqio Flow picks the best authorized model for the role. Use dependsOn with ids returned earlier to run a task only after those tasks are delivered. Returns the task id.",
+      description: "Delegate one self-contained task to another agent. Zelqio Flow picks the best authorized model for the role. Use dependsOn with ids returned earlier to run a task only after those tasks are delivered. Returns the task id. Pass the same key when retrying a call to get the existing task instead of a duplicate.",
       input: z.strictObject({
         title: z.string().trim().min(1).max(120),
         prompt: z.string().trim().min(1).max(12_000),
@@ -58,6 +59,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
         capability: capability.default("implement"),
         complexity: z.enum(["low", "medium", "high"]).optional(),
         dependsOn: z.array(reference).max(10).default([]),
+        key: reference.optional(),
       }),
       async execute(input, { agent }) {
         try {
