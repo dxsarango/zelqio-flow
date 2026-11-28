@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dateFormatter } from "../client/format";
+import { dateFormatter, groupRunsUnderParents } from "../client/format";
 
 describe("date formatting on engines with partial Intl support", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -24,5 +24,27 @@ describe("date formatting on engines with partial Intl support", () => {
     class Broken { constructor() { throw new RangeError("no Intl"); } }
     vi.stubGlobal("Intl", { DateTimeFormat: Broken });
     expect(dateFormatter("es", "short").format(new Date("2026-11-28T10:30:00Z"))).toBe("2026-11-28 10:30");
+  });
+});
+
+describe("grouping delegated runs under their coordinator", () => {
+  const run = (id: string, parentRunId: string | null = null) => ({ id, parentRunId });
+  const order = (runs: ReturnType<typeof run>[]) => groupRunsUnderParents(runs).map(({ run: r, depth }) => `${depth}:${r.id}`);
+
+  it("keeps the order when no run has a parent", () => {
+    expect(order([run("c"), run("a"), run("b")])).toEqual(["0:c", "0:a", "0:b"]);
+  });
+
+  it("places children directly under their parent, keeping sibling order", () => {
+    expect(order([run("k2", "p"), run("x"), run("p"), run("k1", "p")])).toEqual(["0:x", "0:p", "1:k2", "1:k1"]);
+  });
+
+  it("shows children whose parent is absent from the list", () => {
+    expect(order([run("a"), run("orphan", "gone")])).toEqual(["0:a", "0:orphan"]);
+  });
+
+  it("indents nested levels and never drops or repeats a run, even with a cycle", () => {
+    expect(order([run("g", "c"), run("c", "p"), run("p")])).toEqual(["0:p", "1:c", "2:g"]);
+    expect(order([run("a", "b"), run("b", "a")]).sort()).toEqual(["0:a", "1:b"].sort());
   });
 });

@@ -19,3 +19,30 @@ export function dateFormatter(locale: string, style: "short" | "medium"): { form
   }
   return { format: (value: Date) => value.toISOString().replace("T", " ").slice(0, 16) };
 }
+
+/**
+ * Orders runs so each delegated run follows its coordinator, keeping the incoming order among siblings and roots.
+ * A run whose parent is not in the list is shown as a root instead of being dropped. `depth` is 0 for roots.
+ */
+export function groupRunsUnderParents<T extends { id: string; parentRunId?: string | null }>(runs: readonly T[]): Array<{ run: T; depth: number }> {
+  const ids = new Set(runs.map((run) => run.id));
+  const children = new Map<string, T[]>();
+  const roots: T[] = [];
+  for (const run of runs) {
+    const parent = run.parentRunId;
+    if (parent && parent !== run.id && ids.has(parent)) children.set(parent, [...(children.get(parent) ?? []), run]);
+    else roots.push(run);
+  }
+  const result: Array<{ run: T; depth: number }> = [];
+  const seen = new Set<string>();
+  const visit = (run: T, depth: number) => {
+    if (seen.has(run.id)) return;
+    seen.add(run.id);
+    result.push({ run, depth });
+    for (const child of children.get(run.id) ?? []) visit(child, depth + 1);
+  };
+  for (const run of roots) visit(run, 0);
+  // Runs that only reference each other in a cycle have no root; keep them visible.
+  for (const run of runs) visit(run, 0);
+  return result;
+}
