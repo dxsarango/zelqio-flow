@@ -15,7 +15,11 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
     async create(input) {
       const options = {
         idempotencyKey: input.key,
-        config: { provider: `${input.provider}/${input.model}`, ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}) },
+        config: {
+          provider: `${input.provider}/${input.model}`,
+          ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+          ...(input.modeId ? { modeId: input.modeId } : {}),
+        },
         prompt: input.prompt,
         clientMessageId: input.key,
         autoArchive: false,

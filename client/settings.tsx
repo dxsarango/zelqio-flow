@@ -413,6 +413,7 @@ export function SettingsScreen({ theme, layout }: Props) {
           options={(["low", "medium", "high"] as const).map((level) => ({ value: level, label: t(`options.effort.${level}`) }))}
           onValueChange={(automaticEffort) => set({ automaticEffort })}
         />
+        <SettingsSwitch label={t("prefs.nativePermissionReview")} hint={t("prefs.nativePermissionReviewHint")} value={draft.nativePermissionReview} onValueChange={(nativePermissionReview) => set({ nativePermissionReview })} />
         <SettingsSwitch label={t("prefs.preventSleep")} hint={t("prefs.preventSleepHint")} value={draft.power.preventSleep} onValueChange={(preventSleep) => set({ power: { preventSleep } })} />
       </SettingsSection>
 

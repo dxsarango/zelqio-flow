@@ -31,6 +31,11 @@ export interface AgentSnapshot {
   turnStartedAt?: number | null;
 }
 
+/** The provider's own automatic permission review, when it offers one. Never a mode that skips permission prompts. */
+export function nativeReviewMode(modes: Array<{ id: string }>): string | undefined {
+  return ["auto", "auto-review"].find(id => modes.some(mode => mode.id === id));
+}
+
 export interface CreateAgentInput {
   /** Native Paseo idempotency key: repeating the call with the same key returns the same agent. */
   key: string;
@@ -44,6 +49,8 @@ export interface CreateAgentInput {
   parentAgentId?: string;
   /** Reasoning level chosen for the model, when it has recognizable levels. */
   thinkingOptionId?: string;
+  /** Native permission mode of the provider (for example its automatic review), when one is chosen. */
+  modeId?: string;
   workspaceId?: string;
 }
 
@@ -546,6 +553,8 @@ export class RunManager {
         working = { ...working, gitPlan: attached };
         await this.save(working);
       }
+      const modeId = working.gitPlan?.cwd && !run.adopted && WRITERS.has(run.capability) && ctx.settings.nativePermissionReview
+        ? nativeReviewMode(ctx.catalog.providers.find(entry => entry.id === target.provider)?.modes ?? []) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !WRITERS.has(run.capability));
       const created = await this.deps.port.create({
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
@@ -557,6 +566,7 @@ export class RunManager {
         metadata: { "zelqio.run": run.id, "zelqio.attempt": String(attempt), ...(run.parentRunId ? { "zelqio.parent": run.parentRunId } : {}) },
         ...(parentAgentId ? { parentAgentId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(modeId ? { modeId } : {}),
       });
       await this.deps.attempts.confirmLaunch({ key, agentRef: created.id }).catch(() => undefined);
       working = this.note({
