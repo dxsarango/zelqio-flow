@@ -133,7 +133,7 @@ describe("delegation to native agents", () => {
     const { run, agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
     paseo.finish(child.current!.agentId, "review done");
-    paseo.agents.get(agentId)!.archived = true;
+    Object.assign(paseo.agents.get(agentId)!, { status: "closed", restorable: false });
     await manager.tick();
     const runs = await manager.list();
     const coordinator = runs.find(entry => entry.id === run.id)!;

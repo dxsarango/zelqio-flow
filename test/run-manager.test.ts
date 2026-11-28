@@ -381,7 +381,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       use("alpha", "primary");
       const manager = build();
       const run = await submit(manager);
-      paseo.agents.get("agent-1")!.archived = true;
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
       await manager.tick();
       const [after] = await manager.list();
       expect(after).toMatchObject({ id: run.id, status: "running", attempts: 2, current: { agentId: "agent-2" }, pending: null });
@@ -395,7 +395,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       use("alpha", "primary");
       const manager = build();
       await submit(manager);
-      paseo.agents.get("agent-1")!.archived = true;
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
       let persisted: Awaited<ReturnType<RunManager["list"]>>[number] | undefined;
       vi.spyOn(paseo, "create").mockImplementationOnce(async () => {
         [persisted] = await build().list();
@@ -409,7 +409,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       use("alpha", "primary");
       const manager = build({ maxAttempts: 1 });
       await submit(manager);
-      paseo.agents.get("agent-1")!.archived = true;
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
       await manager.tick();
       expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
       expect(paseo.created).toHaveLength(1);
@@ -419,14 +419,14 @@ describe("run manager: real orchestration loop over native agents", () => {
       use("alpha", "primary");
       const manager = build();
       await submit(manager);
-      paseo.agents.get("agent-1")!.archived = true;
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
       settings = { ...settings, providers: {} };
       await manager.tick();
       expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
       expect(paseo.created).toHaveLength(1);
     });
 
-    it("reassigns a waiting run whose agent was archived while it waited", async () => {
+    it("reassigns a waiting run whose agent closed while it waited", async () => {
       use("alpha", "primary");
       const manager = build();
       await submit(manager);
@@ -434,7 +434,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       await manager.tick();
       const waiting = (await manager.list())[0];
       expect(waiting.status).toBe("waiting_quota");
-      paseo.agents.get("agent-1")!.archived = true;
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
       now = waiting.resumeAt! + 1;
       await manager.tick();
       const [after] = await manager.list();
