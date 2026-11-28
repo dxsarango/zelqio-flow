@@ -1616,11 +1616,20 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: compileTaskGraph y planTaskCandidates solo los usan los tests; sin idempotencia de delegate",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #91 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow (dogfooding supervisado)",
+          "result": "PASS",
+          "sha": "22e7b83fdfc28f11e7ef6c9f08d7a10b5bcfd227",
+          "date": "2026-11-28",
+          "notes": "Delegación idempotente con clave opcional: la misma clave devuelve la tarea hija existente sin crear otro agente",
+          "limitations": "Compilación del DAG (task-graph) sigue sin cablearse en producción"
         }
       ],
       "owner": "orchestrator",
       "branch": null,
-      "pr": null,
+      "pr": 91,
       "blockers": []
     },
     {
@@ -1643,11 +1652,20 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: Falta la denegación por rol: cerrada en #89. Pendiente: acotar la capability por rol en la herramienta",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #89 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow (dogfooding supervisado)",
+          "result": "PASS",
+          "sha": "4305585689d54e462fc00d8eccd00fec02f481a8",
+          "date": "2026-11-28",
+          "notes": "delegate rechaza una capacidad que el rol elegido no declara y no crea ejecución hija",
+          "limitations": "Falta restringir por rol en la herramienta MCP más allá de este control"
         }
       ],
       "owner": "orchestrator",
       "branch": null,
-      "pr": null,
+      "pr": 89,
       "blockers": []
     },
     {
@@ -1725,7 +1743,7 @@
       "role": "Senior Developer",
       "risk": "high",
       "acceptance": "Un supervisor local sin inferencia distingue turno activo con progreso, inactividad, interrupción y estado obsoleto. Caduca y recupera el lease de forma atómica, conserva intentos y sesiones y rechaza efectos de una época anterior. Verifica cuotas con un canal independiente del modelo, reintenta con presupuesto y backoff, y reanuda una vez tras un reset verificado. Si falla un probe o se agotan los intentos, persiste un próximo intento o un bloqueo recuperable.",
-      "status": "todo",
+      "status": "in_progress",
       "evidence": [
         {
           "kind": "audit",
@@ -1735,11 +1753,20 @@
           "date": "2026-11-28",
           "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
           "limitations": "Lectura de código; sin ejecución"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #99 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow (dogfooding supervisado)",
+          "result": "PASS",
+          "sha": "551534cf4e76e0d39a3dc5d70ef4ca36c7566445",
+          "date": "2026-11-28",
+          "notes": "Pasos 1-3 del diseño: relevo persistido antes de crear el agente de reemplazo (#97), agente perdido reasignado sin tocar los archivados por una persona (#98), reanudación solo con restablecimiento verificado por cuota fresca de Paseo (#99)",
+          "limitations": "Faltan lease y latido, y la validación real con agotamiento natural de cuota"
         }
       ],
-      "owner": null,
+      "owner": "orchestrator",
       "branch": null,
-      "pr": null,
+      "pr": 99,
       "blockers": []
     },
     {
@@ -1763,11 +1790,20 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: projectActivity no se usa en producción; la interfaz no muestra la jerarquía de tareas hijas",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #95 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow (dogfooding supervisado)",
+          "result": "PASS",
+          "sha": "a03ee4bdecbaefec27bdb86a730b2068edfb6488",
+          "date": "2026-11-28",
+          "notes": "La lista de ejecuciones muestra las tareas delegadas bajo su coordinador (agrupación pura con pruebas)",
+          "limitations": "projectActivity sigue sin consumirse en producción"
         }
       ],
       "owner": "orchestrator",
       "branch": null,
-      "pr": null,
+      "pr": 95,
       "blockers": []
     },
     {
@@ -1846,11 +1882,20 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: Cumplido en gran parte; falta un test aislado de denegación por permisos",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #94 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow (dogfooding supervisado)",
+          "result": "PASS",
+          "sha": "1cb93d0cd6739dc10dbc61c5e09e86628a8c16df",
+          "date": "2026-11-28",
+          "notes": "Prueba real de Git: sin concesión de destino se deniega la entrega remota (pull_request y direct) y no se empuja nada",
+          "limitations": ""
         }
       ],
       "owner": "orchestrator",
       "branch": null,
-      "pr": null,
+      "pr": 94,
       "blockers": []
     },
     {
