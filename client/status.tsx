@@ -10,7 +10,7 @@ import { STRATEGIES, type ZelqioSettings } from "../shared/settings";
 import { runsCancelRpc, runsListRpc } from "../shared/runs";
 import { statusRpc } from "../shared/status";
 import { displayedUsageStatus, usageListRpc } from "../shared/usage";
-import { dateFormatter } from "./format";
+import { dateFormatter, groupRunsUnderParents } from "./format";
 import { useCatalog, useZelqioSettings } from "./settings-common";
 import { messages } from "./translations";
 
@@ -166,13 +166,13 @@ function RunsSection() {
     run.status === "running" && run.stall
       ? t("runs.stalled", { minutes: Math.max(1, Math.floor((Date.now() - run.stall.lastProgressAt) / 60_000)) })
       : run.attention ? t("runs.takeover") : "";
-  const list = [...(runs.data?.runs ?? [])].sort((a, b) => b.createdAt - a.createdAt).slice(0, 20);
+  const list = groupRunsUnderParents([...(runs.data?.runs ?? [])].sort((a, b) => b.createdAt - a.createdAt)).slice(0, 20);
   return (
     <SettingsSection title={t("runs.title")} testID="zelqio-runs">
       {runs.isPending ? <SettingsRow label={t("runs.loading")} /> : null}
       {runs.isError ? <SettingsRow label={t("runs.unavailable")} /> : null}
       {runs.data && list.length === 0 ? <SettingsRow label={t("runs.empty")} /> : null}
-      {list.map((run) => {
+      {list.map(({ run, depth }) => {
         const prUrl = run.delivery?.prUrl;
         const using = run.current ? t("runs.using", { provider: run.current.provider, model: run.current.model }) : "";
         const waiting = run.status === "waiting_quota" && run.resumeAt !== null
@@ -193,7 +193,7 @@ function RunsSection() {
         const hint = [review || t(`runs.status.${run.status}`), effective, using, waiting, stalledHint(run), gitHint, detail.slice(0, 200)]
           .filter(Boolean).join(" · ");
         const active = run.status === "queued" || run.status === "running" || run.status === "waiting_quota";
-        return active ? (
+        const row = active ? (
           <SettingsAction
             key={run.id}
             label={run.prompt.slice(0, 80)}
@@ -210,6 +210,7 @@ function RunsSection() {
         ) : (
           <SettingsRow key={run.id} label={run.prompt.slice(0, 80)} hint={hint} />
         );
+        return depth > 0 ? <View key={run.id} style={{ paddingLeft: 16 * depth }}>{row}</View> : row;
       })}
       {failed ? <SettingsRow label={t("runs.cancelFailed")} /> : null}
       <SettingsAction label={t("runs.title")} actionLabel={t("runs.refresh")} disabled={runs.isFetching} onPress={() => void runs.refetch()} />
