@@ -920,15 +920,19 @@ ${childReport(children)}` : "");
       return;
     }
     const quota = providerQuotas(ctx.usage, now).get(current.provider);
-    // The same agent resumes only when Paseo reports fresh quota, observed after the wait began, that shows availability.
+    // When Paseo reports on the provider, the same agent resumes only on fresh quota, observed after the wait began, that
+    // shows availability. A provider Paseo does not report on cannot be verified: it is tried once the wait is over and
+    // simply waits again if the limit is still there. With no usage snapshot at all nothing is verified.
+    const reported = quota !== undefined;
     const waitStart = run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0;
-    const verified = quota !== undefined && quota.status === "fresh" && quota.observedAt !== undefined
-      && quota.observedAt > waitStart && quota.remainingPct !== null && quota.remainingPct > 0;
-    const decision = this.choose(run, ctx, { continuity: current, suspended: run.suspended });
+    const verified = reported ? (quota.status === "fresh" && quota.observedAt !== undefined
+      && quota.observedAt > waitStart && quota.remainingPct !== null && quota.remainingPct > 0) : ctx.usage?.status === "available";
+    const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
+    const decision = this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
-      const marked: RunRecord = { ...run, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
+      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
       await this.save(marked);
       try {
         await this.deps.port.send(current.agentId, "The usage limit was restored. Continue the task from where you stopped.", key);
@@ -942,10 +946,10 @@ ${childReport(children)}` : "");
     const alternative = decision.selected;
     if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts) {
       const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
-      await this.launch(await this.prepareHandoff({ ...run, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
+      await this.launch(await this.prepareHandoff({ ...run, suspended, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;
     }
-    await this.keepWaiting(run, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
+    await this.keepWaiting({ ...run, suspended }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
   }
 
   /** Nothing verified the reset: keep waiting (never failed), and ask for a person only after repeated unverified checks. */

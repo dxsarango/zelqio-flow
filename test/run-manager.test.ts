@@ -247,6 +247,17 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
     });
 
+    it("still tries a provider that Paseo does not report on once the wait is over", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("beta", 80, "fresh", null, now)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
+    });
+
     it("treats a failed usage probe as unverified", async () => {
       use("alpha", "primary");
       const manager = build();
@@ -281,7 +292,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       const waiting = await wait(manager);
       expect(waiting.status).toBe("waiting_quota");
       now = waiting.resumeAt! + 1;
-      usage = { status: "available", reports: [report("beta", 80, "fresh", null, now)] };
+      usage = { status: "available", reports: [report("alpha", 0, "exhausted", now + HOUR, now), report("beta", 80, "fresh", null, now)] };
       await manager.tick();
       expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
       expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta"]);
