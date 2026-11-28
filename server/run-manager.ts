@@ -363,7 +363,8 @@ export class RunManager {
         }
         if (run.status !== "running" && run.status !== "waiting_quota") continue;
         try {
-          if (run.pending?.kind === "create" && (!run.current || run.gitPlan)) await this.launch(run, null, undefined, true);
+          if (run.handoff) await this.launch(run, null, undefined, run.pending?.kind === "create");
+          else if (run.pending?.kind === "create" && (!run.current || run.gitPlan)) await this.launch(run, null, undefined, true);
           const entry = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
           if (entry?.status === "ambiguous") {
             await this.deps.attempts.resolveAmbiguous({ key: entry.key, outcome: entry.agentRef ? "failed" : "not_launched", evidenceRef: "restart-reconciled" }).catch(() => undefined);
@@ -517,6 +518,13 @@ export class RunManager {
 
   /** Starts the run on the best authorized target, or on `forced` when a handoff already chose one. */
   private async launch(run: RunRecord, handoff: string | null, forced?: RoutingTarget, retry = false): Promise<void> {
+    // A recorded handoff already chose the target and the prompt: keep them, whatever routing would say now.
+    const recorded = run.handoff;
+    if (recorded) {
+      handoff = recorded.prompt;
+      forced = recorded.target;
+    }
+    run = { ...run, handoff: undefined };
     let ctx;
     try {
       ctx = await this.context();
@@ -550,7 +558,7 @@ export class RunManager {
     });
     // The values the run starts with stay recorded, even if the settings change later.
     const effective = run.effective ?? recordedValues(resolveSettings(ctx.settings, { project: run.projectKey ?? run.cwd, session: run.overrides }));
-    let working: RunRecord = { ...run, status: "running", attempts: attempt, pending: { kind: "create", key }, resumeAt: null, effective };
+    let working: RunRecord = { ...run, status: "running", attempts: attempt, pending: { kind: "create", key }, resumeAt: null, effective, handoff: recorded };
     await this.save(working);
     try {
       if (working.gitPlan && !working.gitPlan.cwd) {
@@ -579,12 +587,12 @@ export class RunManager {
       working = this.note({
         ...working,
         current: { agentId: created.id, provider: target.provider, model: target.model, startedAt: this.clock() },
-        pending: null, handledError: null,
+        pending: null, handledError: null, handoff: undefined,
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id });
       await this.save(working);
     } catch (error) {
       await this.deps.attempts.settle({ key, outcome: "failed", evidenceRef: "create-failed" }).catch(() => undefined);
-      await this.save(this.note({ ...working, status: "failed", pending: null,
+      await this.save(this.note({ ...working, status: "failed", pending: null, handoff: undefined,
         ...(working.gitPlan ? { delivery: { state: "blocked" as const, reason: "isolation_unverified", retained: true } } : {}),
         error: working.gitPlan ? "Could not create the agent in its verified worktree." :
           clip(redactSecrets(error instanceof Error ? error.message : "Could not create the agent."), 300) }, "failed"));
@@ -785,6 +793,19 @@ export class RunManager {
     }
   }
 
+  /** Records the replacement chosen for a quota handoff before the new agent is created, so a restart cannot lose or change it. */
+  private async prepareHandoff(run: RunRecord, prompt: string, target: RoutingTarget): Promise<RunRecord> {
+    const prepared: RunRecord = {
+      ...run,
+      handoff: {
+        key: `${run.id}-a${run.attempts + 1}`, reason: "quota", fromAgentId: run.current!.agentId, fromEpoch: run.attempts,
+        target: { provider: target.provider, model: target.model }, prompt,
+      },
+    };
+    await this.save(prepared);
+    return prepared;
+  }
+
   /** The provider of the current agent reached a limit: keep the work, then reassign or wait. */
   private async exhausted(run: RunRecord, message: string, hintedReset: number | undefined, transient: boolean, fromReply = false): Promise<void> {
     const current = run.current!;
@@ -815,9 +836,8 @@ export class RunManager {
       const alternative = decision.selected;
       if (alternative && alternative.provider !== current.provider) {
         const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
-        working = { ...working, handledError: null, attention: false, stall: undefined };
-        await this.save(working);
-        await this.launch(working, handoffPrompt(run, activity), alternative);
+        working = await this.prepareHandoff({ ...working, handledError: null, attention: false, stall: undefined }, handoffPrompt(run, activity), alternative);
+        await this.launch(working, null);
         return;
       }
     }
@@ -896,7 +916,7 @@ export class RunManager {
     const alternative = decision.selected;
     if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts) {
       const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
-      await this.launch({ ...run, suspended }, handoffPrompt(run, activity), alternative);
+      await this.launch(await this.prepareHandoff({ ...run, suspended }, handoffPrompt(run, activity), alternative), null);
       return;
     }
     const nextCheck = Math.max(now + this.recheckMs, quota?.resetsAt ?? 0);
