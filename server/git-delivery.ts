@@ -844,12 +844,13 @@ export class GitDelivery {
       await this.effect(id, { repository: plan.repository, targetRef: ref, previousSha: before, expectedSha: candidate },
         async () => {
           if (await registration()) return before;
-          // Git can leave an empty directory behind when it removes a checkout (a lock on Windows); it holds nothing.
-          const remains = await lstat(plan.cwd!).then(async () => (await readdir(plan.cwd!)).length > 0, error => {
+          // Once Git has removed the registration, what a failed cleanup leaves in the directory (on Windows a lock can
+          // stop it) is residue, not a checkout: it has no ".git" link. A directory that is still a checkout keeps it.
+          const live = await lstat(plan.cwd!).then(async () => (await readdir(plan.cwd!)).includes(".git"), error => {
             if (errorCode(error, "ENOENT")) return false;
             throw error;
           });
-          if (remains) return null;
+          if (live) return null;
           return await this.revision(plan.source, branchRef(plan.branch)) === candidate ? candidate : null;
         },
         async () => {

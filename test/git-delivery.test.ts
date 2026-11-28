@@ -304,8 +304,9 @@ describe("Git delivery recovery of an interrupted retirement", { timeout: 240_00
     expect((await retirement())?.status).toBe("pending");
     // The removal did happen even though it was not confirmed.
     await git(source, "worktree", "remove", "--", first.gitPlan.cwd!);
-    // Git can leave the empty directory behind.
-    await mkdir(first.gitPlan.cwd!);
+    // A failed cleanup can leave residue behind: files without the ".git" link of a checkout.
+    await mkdir(join(first.gitPlan.cwd!, "node_modules"), { recursive: true });
+    await writeFile(join(first.gitPlan.cwd!, "README.md"), "residue\n");
     failing = false;
 
     const restarted = new GitDelivery(state, runner);
