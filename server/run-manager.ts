@@ -366,7 +366,15 @@ export class RunManager {
         }
         if (run.status !== "running" && run.status !== "waiting_quota") continue;
         try {
-          if (run.handoff) await this.launch(run, null, undefined, run.pending?.kind === "create");
+          if (run.handoff) {
+            // A person may have archived the old agent while the plugin was down: that ends the work, it is not replaced.
+            const source = await this.deps.port.snapshot(run.handoff.fromAgentId).catch(() => null);
+            if (source?.archived) {
+              await this.save(this.note({ ...run, status: "failed", pending: null, handoff: undefined, error: "The agent is no longer available.", attention: false }, "failed", { agentId: run.handoff.fromAgentId }));
+              continue;
+            }
+            await this.launch(run, null, undefined, run.pending?.kind === "create");
+          }
           else if (run.pending?.kind === "create" && (!run.current || run.gitPlan)) await this.launch(run, null, undefined, true);
           const entry = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
           if (entry?.status === "ambiguous") {
@@ -924,9 +932,12 @@ ${childReport(children)}` : "");
     // shows availability. A provider Paseo does not report on cannot be verified: it is tried once the wait is over and
     // simply waits again if the limit is still there. With no usage snapshot at all nothing is verified.
     const reported = quota !== undefined;
+    // A report that Paseo could not produce for this provider is not the same as no report: nothing is verified.
+    const probeFailed = !reported && (ctx.usage?.reports.some(report => report.sourceId === current.provider && report.status !== "available") ?? false);
     const waitStart = run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0;
     const verified = reported ? (quota.status === "fresh" && quota.observedAt !== undefined
-      && quota.observedAt > waitStart && quota.remainingPct !== null && quota.remainingPct > 0) : ctx.usage?.status === "available";
+      && quota.observedAt >= Math.max(waitStart, run.resumeAt ?? 0) && quota.remainingPct !== null && quota.remainingPct > 0)
+      : ctx.usage?.status === "available" && !probeFailed;
     const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
     const decision = this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
@@ -956,7 +967,9 @@ ${childReport(children)}` : "");
   private async keepWaiting(run: RunRecord, resumeAt: number): Promise<void> {
     const unverifiedChecks = (run.unverifiedChecks ?? 0) + 1;
     const flagged = unverifiedChecks >= MAX_UNVERIFIED_CHECKS;
-    const waiting: RunRecord = { ...run, unverifiedChecks, resumeAt, attention: flagged };
+    // After the person was asked, the checks back off (never faster than the normal interval, at most every 6 hours).
+    const backoff = flagged ? Math.min(this.recheckMs * 2 ** (unverifiedChecks - MAX_UNVERIFIED_CHECKS + 1), 6 * 60 * 60_000) : 0;
+    const waiting: RunRecord = { ...run, unverifiedChecks, resumeAt: Math.max(resumeAt, this.clock() + backoff), attention: flagged };
     await this.save(flagged && !run.attention ? this.note(waiting, "waiting", {
       note: `The usage limit could not be verified as over after ${unverifiedChecks} checks; still waiting.`,
     }) : waiting);
