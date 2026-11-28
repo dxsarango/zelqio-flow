@@ -129,6 +129,23 @@ describe("delegation to native agents", () => {
     await expect(manager.delegate(agentId, { title: "one more", prompt: "x", role: "reviewer", capability: "review" })).rejects.toThrow(/at most 8/);
   });
 
+  it("reassigns a coordinator that lost its agent, keeps its children and gives the replacement their report", async () => {
+    const { run, agentId } = await root();
+    const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
+    paseo.finish(child.current!.agentId, "review done");
+    paseo.agents.get(agentId)!.archived = true;
+    await manager.tick();
+    const runs = await manager.list();
+    const coordinator = runs.find(entry => entry.id === run.id)!;
+    expect(coordinator).toMatchObject({ status: "running", attempts: 2, current: { agentId: "agent-3" } });
+    expect(coordinator.history.map(event => event.kind)).toContain("reassigned");
+    expect(runs.find(entry => entry.id === child.id)!.status).toBe("delivered");
+    expect(paseo.created[2].prompt).toContain("its agent is no longer available");
+    expect(paseo.created[2].prompt).toContain("Review [delivered]: review done");
+    expect(await manager.children(coordinator.current!.agentId)).toHaveLength(1);
+    expect(await manager.children(agentId)).toEqual([]);
+  });
+
   it("starts a dependent task only after its dependency is delivered, and fails it if the dependency fails", async () => {
     const { agentId } = await root();
     const first = await manager.delegate(agentId, { title: "Design", prompt: "Design it", role: "reviewer", capability: "review" });

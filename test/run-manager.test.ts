@@ -376,6 +376,72 @@ describe("run manager: real orchestration loop over native agents", () => {
     });
   });
 
+  describe("a lost agent is reassigned instead of failing the run", () => {
+    it("hands a run whose agent disappeared to a replacement, with reason agent_lost and its history kept", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const run = await submit(manager);
+      paseo.agents.get("agent-1")!.archived = true;
+      await manager.tick();
+      const [after] = await manager.list();
+      expect(after).toMatchObject({ id: run.id, status: "running", attempts: 2, current: { agentId: "agent-2" }, pending: null });
+      expect(after.handoff).toBeUndefined();
+      expect(after.history.map(event => event.kind)).toEqual(["queued", "started", "reassigned"]);
+      expect(paseo.created[1].key).toBe(`${run.id}-a2`);
+      expect(paseo.created[1].prompt).toContain("its agent is no longer available");
+    });
+
+    it("records the handoff with reason agent_lost before the replacement is created", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      await submit(manager);
+      paseo.agents.get("agent-1")!.archived = true;
+      let persisted: Awaited<ReturnType<RunManager["list"]>>[number] | undefined;
+      vi.spyOn(paseo, "create").mockImplementationOnce(async () => {
+        [persisted] = await build().list();
+        throw new Error("daemon died");
+      });
+      await manager.tick();
+      expect(persisted!.handoff).toMatchObject({ reason: "agent_lost", fromAgentId: "agent-1", fromEpoch: 1, target: { provider: "alpha" } });
+    });
+
+    it("still fails the run when it has no attempts left", async () => {
+      use("alpha", "primary");
+      const manager = build({ maxAttempts: 1 });
+      await submit(manager);
+      paseo.agents.get("agent-1")!.archived = true;
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
+      expect(paseo.created).toHaveLength(1);
+    });
+
+    it("still fails the run when no authorized target is available", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      await submit(manager);
+      paseo.agents.get("agent-1")!.archived = true;
+      settings = { ...settings, providers: {} };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
+      expect(paseo.created).toHaveLength(1);
+    });
+
+    it("reassigns a waiting run whose agent was archived while it waited", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      await manager.tick();
+      const waiting = (await manager.list())[0];
+      expect(waiting.status).toBe("waiting_quota");
+      paseo.agents.get("agent-1")!.archived = true;
+      now = waiting.resumeAt! + 1;
+      await manager.tick();
+      const [after] = await manager.list();
+      expect(after).toMatchObject({ status: "running", attempts: 2, current: { agentId: "agent-2" } });
+    });
+  });
+
   it("resumes a persisted agent that Paseo projects as closed after a daemon restart", async () => {
     use("alpha", "primary");
     const first = build();
