@@ -1606,9 +1606,19 @@
       "role": "Senior Developer",
       "risk": "high",
       "acceptance": "Dependencias acíclicas, estados, idempotencia y límites de concurrencia sobre el RunManager",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: compileTaskGraph y planTaskCandidates solo los usan los tests; sin idempotencia de delegate",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1623,9 +1633,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Delegar/consultar/cancelar/recolectar con caller identity y deny por rol",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Falta la denegación por rol: cerrada en #89. Pendiente: acotar la capability por rol en la herramienta",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1640,9 +1660,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Crear con rol/proveedor, parent-child, resultados y permisos visibles en Paseo",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Permisos solo como attention/pendingPermissions, sin prueba en Paseo real",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1696,7 +1726,17 @@
       "risk": "high",
       "acceptance": "Un supervisor local sin inferencia distingue turno activo con progreso, inactividad, interrupción y estado obsoleto. Caduca y recupera el lease de forma atómica, conserva intentos y sesiones y rechaza efectos de una época anterior. Verifica cuotas con un canal independiente del modelo, reintenta con presupuesto y backoff, y reanuda una vez tras un reset verificado. Si falla un probe o se agotan los intentos, persiste un próximo intento o un bloqueo recuperable.",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -1713,9 +1753,19 @@
       "role": "UI Developer",
       "risk": "medium",
       "acceptance": "Mostrar decisiones, tareas, bloqueos; sin copiar conversaciones ni dashboard redundante",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: projectActivity no se usa en producción; la interfaz no muestra la jerarquía de tareas hijas",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1732,7 +1782,17 @@
       "risk": "high",
       "acceptance": "Delegación bajo demanda, cancelación, recursión negativa y reconciliación demostradas",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -1776,9 +1836,19 @@
       "role": "Senior Developer",
       "risk": "high",
       "acceptance": "Repo/remotos/base/dirty/permissions; Git local, PR, fork, direct y no-Git diferenciados",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Cumplido en gran parte; falta un test aislado de denegación por permisos",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1794,9 +1864,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Base exacta, staging seguro y retirada verificable sin fuerza, solo con checkout limpio, refs preservadas y sin trabajo ni validaciones pendientes",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Cumplido en gran parte; nonForceRemoval se fija como verificado",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1839,9 +1919,19 @@
       "role": "Senior Developer",
       "risk": "high",
       "acceptance": "Lock común, CAS/revalidación, integración serial, journal y recuperación sin pérdida",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: No hay lock común entre procesos; la serialización es en proceso más el journal",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1857,9 +1947,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "gh autenticado y destino explícito; checks/protecciones por SHA; denegación si falta capacidad para aplicar la política",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Pruebas de sandbox opcionales por variable de entorno; falta comprobación de gh auth",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1875,9 +1975,19 @@
       "role": "UI Developer",
       "risk": "medium",
       "acceptance": "Mostrar workflow, ramas, SHA, permisos y bloqueos; cambios de configuración confirmados",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Sin vista de workflow ni permisos ni confirmación de cambios de configuración Git",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1894,7 +2004,17 @@
       "risk": "high",
       "acceptance": "Fixtures Git y sandbox remoto; pruebas negativas, conflictos y rechazo por rulesets",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -1911,9 +2031,19 @@
       "role": "Senior Developer",
       "risk": "high",
       "acceptance": "Aprobaciones con los permisos nativos de Paseo y la revisión de GitHub cuando existe, ligadas a tarea, acción y SHA; pendientes recuperables tras reinicio; efectos revalidados y deduplicados",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: ApprovalRequests no está conectado en producción; sin RPC ni UI de aprobación",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1929,9 +2059,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Aprobación explícita o merge autorizado tras checks; no bypass, pending bloquea",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Review First deja la entrega en review sin acción de aprobar",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1947,9 +2087,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Diff real e impacto, docs/UI/backend/riesgo/unknown; sin depender de prefijo",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: Clasificación por rutas con regex, sin análisis del diff",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -1965,7 +2115,17 @@
       "risk": "high",
       "acceptance": "Request changes y approve sobre misma rama/PR; invalidación SHA y estado de prueba",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -1983,7 +2143,17 @@
       "risk": "high",
       "acceptance": "Flujo resultado-first y mínimos bloqueos autorizados; no publicación o gasto implícito",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -2029,7 +2199,17 @@
       "risk": "high",
       "acceptance": "Cuatro modos con escenarios locales y PR; pruebas de aprobación obsoleta y restricciones",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -2046,9 +2226,19 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Plan proporcional, local vs CI, N/A/pending/fail; evidencia ligada a candidato",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5) contra los criterios de aceptación",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Cobertura parcial en el código y las pruebas: projectEvidencePreview no se usa en producción; sin plan proporcional ni estado N/A",
+          "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -2064,7 +2254,17 @@
       "risk": "high",
       "acceptance": "Selección cross-provider cuando viable; sin falsa independencia; bloqueos de riesgo",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
@@ -2082,7 +2282,17 @@
       "risk": "high",
       "acceptance": "Servicio nativo, puertos/health/version, host remoto y parada verificados",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de solo lectura ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5)",
+          "result": "NOT_RUN",
+          "sha": "a0327f0d72afcb821deb87fbb64165898b03a826",
+          "date": "2026-11-28",
+          "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
+          "limitations": "Lectura de código; sin ejecución"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
