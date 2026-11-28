@@ -258,6 +258,43 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
     });
 
+    it("does not resume when Paseo could not produce the report of that provider", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [{ sourceId: "alpha", status: "error", fetchedAt: null, windows: [] } as unknown as UsageSnapshot["reports"][number]] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1 });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("does not accept a sample taken before the reset time it was waiting for", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 30_000;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, waiting.resumeAt! - 30_000)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1 });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("backs off the checks once a person has been asked to look", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      let [run] = [await wait(manager)];
+      const gaps: number[] = [];
+      for (let check = 1; check <= 9; check++) {
+        now = run.resumeAt! + 1;
+        await manager.tick();
+        [run] = await manager.list();
+        gaps.push(run.resumeAt! - now);
+      }
+      expect(gaps[7]).toBeGreaterThan(gaps[5]);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(6 * 60 * 60_000);
+    });
+
     it("treats a failed usage probe as unverified", async () => {
       use("alpha", "primary");
       const manager = build();
@@ -443,6 +480,23 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(recovered.handoff).toBeUndefined();
       await restarted.recoverAfterRestart();
       expect(paseo.created).toHaveLength(2);
+    });
+
+    it("does not replace an agent that a person archived while the plugin was down", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      vi.spyOn(AttemptJournal.prototype, "reserve").mockRejectedValueOnce(new Error("daemon died"));
+      await manager.tick().catch(() => undefined);
+      expect((await build().list())[0].handoff).toBeDefined();
+      paseo.agents.get("agent-1")!.archived = true;
+      const restarted = build();
+      await restarted.recoverAfterRestart();
+      expect(paseo.created).toHaveLength(1);
+      expect((await restarted.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
+      expect((await restarted.list())[0].handoff).toBeUndefined();
     });
 
     it("also re-creates it when the crash came right after the decision was recorded", async () => {
