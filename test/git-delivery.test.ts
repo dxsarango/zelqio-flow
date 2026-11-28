@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -258,3 +258,34 @@ it.skipIf(!process.env.ZELQIO_GITHUB_SANDBOX_TEST)("publishes to the authorized 
     }
   }
 }, 420_000);
+
+describe("Git delivery recovery of an interrupted retirement", { timeout: 240_000 }, () => {
+  it("settles a retirement interrupted after the worktree was removed, so it does not block later operations", async () => {
+    let failing = true;
+    const interrupted: GitRunner = async (command, args, cwd) => {
+      if (failing && args.includes("worktree") && args.includes("remove")) throw new Error("interrupted before the removal was confirmed");
+      return runner(command, args, cwd);
+    };
+    const { root, source, state, delivery } = await fixture(interrupted);
+    const first = await worktree(delivery, root, task("first", source));
+    await writeFile(join(first.gitPlan.cwd!, "README.md"), "first change\n");
+    const delivered = await delivery.deliver(first, defaultSettings());
+    expect(await delivery.retire({ ...first, delivery: delivered }, async () => true)).toBe(false);
+    const retirement = async () => (JSON.parse(await readFile(join(state, "git-operation-intents.json"), "utf8")).data.operations as
+      { intent: { id: string }; status: string }[]).find(entry => entry.intent.id === "first-retire");
+    expect((await retirement())?.status).toBe("pending");
+    // The removal did happen even though it was not confirmed.
+    await git(source, "worktree", "remove", "--", first.gitPlan.cwd!);
+    // Git can leave the empty directory behind.
+    await mkdir(first.gitPlan.cwd!);
+    failing = false;
+
+    const restarted = new GitDelivery(state, runner);
+    expect(await restarted.retire({ ...first, delivery: delivered }, async () => true)).toBe(true);
+    expect((await retirement())?.status).toBe("applied");
+
+    const second = await worktree(restarted, root, task("second", source));
+    await writeFile(join(second.gitPlan.cwd!, "README.md"), "second change\n");
+    expect(await restarted.deliver(second, defaultSettings())).toMatchObject({ state: "local" });
+  });
+});
