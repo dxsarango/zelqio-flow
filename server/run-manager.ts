@@ -112,9 +112,9 @@ function clip(text: string | null | undefined, size: number): string | null {
   return text.length > size ? `${text.slice(0, size)}…` : text;
 }
 
-function handoffPrompt(run: RunRecord, activity: string): string {
+function handoffPrompt(run: RunRecord, activity: string, reason = "its provider reached a usage limit"): string {
   return [
-    "You are continuing a task that another agent could not finish because its provider reached a usage limit.",
+    `You are continuing a task that another agent could not finish because ${reason}.`,
     "Inspect the current state of the workspace first and do not redo work that is already done.",
     "",
     "Original task:",
@@ -631,6 +631,8 @@ export class RunManager {
     const needsReport = children.length > 0 && (!run.reported || pendingReport);
     const canRestoreForReport = snapshot?.status === "closed" && snapshot.restorable && needsReport;
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {
+      // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
+      if (!snapshot?.archived && await this.reassignLost(run, children)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
     }
@@ -794,16 +796,38 @@ export class RunManager {
   }
 
   /** Records the replacement chosen for a quota handoff before the new agent is created, so a restart cannot lose or change it. */
-  private async prepareHandoff(run: RunRecord, prompt: string, target: RoutingTarget): Promise<RunRecord> {
+  private async prepareHandoff(run: RunRecord, prompt: string, target: RoutingTarget, reason: "quota" | "agent_lost" = "quota"): Promise<RunRecord> {
     const prepared: RunRecord = {
       ...run,
       handoff: {
-        key: `${run.id}-a${run.attempts + 1}`, reason: "quota", fromAgentId: run.current!.agentId, fromEpoch: run.attempts,
+        key: `${run.id}-a${run.attempts + 1}`, reason, fromAgentId: run.current!.agentId, fromEpoch: run.attempts,
         target: { provider: target.provider, model: target.model }, prompt,
       },
     };
     await this.save(prepared);
     return prepared;
+  }
+
+  /** The current agent is gone: hand the work to a replacement when attempts and an authorized target remain. */
+  private async reassignLost(run: RunRecord, children: RunRecord[]): Promise<boolean> {
+    if (run.attempts >= this.maxAttempts) return false;
+    let target: RoutingTarget | undefined;
+    try {
+      // The wait of a limit that already passed does not exclude the same provider for the replacement.
+      const suspended = Object.fromEntries(Object.entries(run.suspended).filter(([name]) => name !== run.current!.provider));
+      target = this.choose({ ...run, suspended }, await this.context(), { continuity: run.current ?? undefined, suspended }).selected ?? undefined;
+    } catch {
+      return false;
+    }
+    if (!target) return false;
+    const activity = (await this.deps.port.recentActivity(run.current!.agentId).catch(() => "")) ?? "";
+    const prompt = handoffPrompt(run, activity, "its agent is no longer available") + (children.length ? `
+
+${childReport(children)}` : "");
+    await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "agent_lost" }).catch(() => undefined);
+    const prepared = await this.prepareHandoff({ ...run, handledError: null, attention: false, stall: undefined, resumeAt: null }, prompt, target, "agent_lost");
+    await this.launch(prepared, null);
+    return true;
   }
 
   /** The provider of the current agent reached a limit: keep the work, then reassign or wait. */
@@ -876,6 +900,7 @@ export class RunManager {
     const now = this.clock();
     const snapshot = await this.deps.port.snapshot(current.agentId);
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !snapshot.restorable)) {
+      if (!snapshot?.archived && await this.reassignLost(run, run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [])) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", resumeAt: null }, "failed", { agentId: current.agentId }));
       return;
     }
