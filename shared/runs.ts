@@ -114,6 +114,8 @@ export const runRecord = z.strictObject({
     state: z.enum(["ok", "needs_review"]),
     notes: z.array(z.string().max(200)).max(5),
   }).nullable().default(null),
+  /** Consecutive checks after a wait in which Paseo did not verify that the provider's limit is over. */
+  unverifiedChecks: z.number().int().min(0).optional(),
   attention: z.boolean(),
   result: z.string().nullable(),
   error: z.string().nullable(),

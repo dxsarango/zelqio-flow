@@ -15,6 +15,9 @@ import { resolveRoles } from "./roles";
 import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
 
+/** Consecutive unverified checks after which a person is asked to look at a run that keeps waiting. */
+const MAX_UNVERIFIED_CHECKS = 6;
+
 export interface AgentSnapshot {
   id: string;
   status: "initializing" | "idle" | "running" | "error" | "closed";
@@ -913,21 +916,19 @@ ${childReport(children)}` : "");
     try {
       ctx = await this.context();
     } catch {
-      await this.save({ ...run, resumeAt: now + this.recheckMs });
+      await this.keepWaiting(run, now + this.recheckMs); // A failed probe is unverified, never a reset.
       return;
     }
-    const quotas = providerQuotas(ctx.usage, now);
-    const quota = quotas.get(current.provider);
-    // Providers Paseo does not report on are retried once the wait is over; the next failure waits again.
-    const reported = quota !== undefined;
-    let suspended = run.suspended;
-    if (!reported) suspended = Object.fromEntries(Object.entries(suspended).filter(([provider]) => provider !== current.provider));
-    const decision = this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
-    const ranked = decision.ranked;
-    const originalOk = ranked.some(target => target.provider === current.provider && target.model === current.model);
+    const quota = providerQuotas(ctx.usage, now).get(current.provider);
+    // The same agent resumes only when Paseo reports fresh quota, observed after the wait began, that shows availability.
+    const waitStart = run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0;
+    const verified = quota !== undefined && quota.status === "fresh" && quota.observedAt !== undefined
+      && quota.observedAt > waitStart && quota.remainingPct !== null && quota.remainingPct > 0;
+    const decision = this.choose(run, ctx, { continuity: current, suspended: run.suspended });
+    const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
-      const marked: RunRecord = { ...run, suspended, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
+      const marked: RunRecord = { ...run, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
       await this.save(marked);
       try {
         await this.deps.port.send(current.agentId, "The usage limit was restored. Continue the task from where you stopped.", key);
@@ -941,10 +942,19 @@ ${childReport(children)}` : "");
     const alternative = decision.selected;
     if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts) {
       const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
-      await this.launch(await this.prepareHandoff({ ...run, suspended }, handoffPrompt(run, activity), alternative), null);
+      await this.launch(await this.prepareHandoff({ ...run, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;
     }
-    const nextCheck = Math.max(now + this.recheckMs, quota?.resetsAt ?? 0);
-    await this.save({ ...run, suspended, resumeAt: nextCheck });
+    await this.keepWaiting(run, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
+  }
+
+  /** Nothing verified the reset: keep waiting (never failed), and ask for a person only after repeated unverified checks. */
+  private async keepWaiting(run: RunRecord, resumeAt: number): Promise<void> {
+    const unverifiedChecks = (run.unverifiedChecks ?? 0) + 1;
+    const flagged = unverifiedChecks >= MAX_UNVERIFIED_CHECKS;
+    const waiting: RunRecord = { ...run, unverifiedChecks, resumeAt, attention: flagged };
+    await this.save(flagged && !run.attention ? this.note(waiting, "waiting", {
+      note: `The usage limit could not be verified as over after ${unverifiedChecks} checks; still waiting.`,
+    }) : waiting);
   }
 }
