@@ -120,6 +120,23 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
   });
 
+  it.each(["pull_request", "direct"] as const)("denies a remote %s delivery and pushes nothing without a destination grant", async workflow => {
+    const pushes: string[][] = [];
+    const counting: GitRunner = async (command, args, cwd) => {
+      if (args.includes("push")) pushes.push([...args]);
+      return runner(command, args, cwd);
+    };
+    const { root, source, remote, delivery } = await fixture(counting);
+    const run = await worktree(delivery, root, task(`denied-${workflow}`, source));
+    await writeFile(join(run.gitPlan.cwd!, "README.md"), "change\n");
+    const refsBefore = await git(remote, "for-each-ref", "--format=%(refname) %(objectname)");
+    const result = await delivery.deliver(run, { git: { workflow }, mode: "auto_merge", remoteAuthorization: "per_project" });
+    expect(result.state).toBe("remote_denied");
+    expect(pushes).toEqual([]);
+    expect(await git(remote, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(refsBefore);
+    expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
+  });
+
   it("reconciles a completed direct push after restart without repeating it", async () => {
     let pushed = 0;
     let disconnected = false;
