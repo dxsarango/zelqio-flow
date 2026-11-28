@@ -300,7 +300,7 @@ describe("the effective values drive runs, delivery and routing", () => {
   it("a delegated task inherits the project and the session overrides of its coordinator", async () => {
     saved = settings({ providers, projects: { [WORK]: project({ strategy: "economy" }) } });
     const parent = await manager.submit({ complexity: "medium", prompt: "Coordinate", cwd: WORK, mode: "smart_review" });
-    const child = await manager.delegate(parent.current!.agentId, { title: "Part", prompt: "Do a part", capability: "review" });
+    const child = await manager.delegate(parent.current!.agentId, { title: "Part", prompt: "Do a part", role: "reviewer", capability: "review" });
     expect(child).toMatchObject({ projectKey: WORK, overrides: { mode: "smart_review" } });
   });
 

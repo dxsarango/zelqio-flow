@@ -89,6 +89,16 @@ describe("delegation to native agents", () => {
     expect(paseo.created[1].prompt).toContain("Write the tests");
   });
 
+  it("denies a task whose capability the chosen role does not declare, and creates no child run", async () => {
+    const { run, agentId } = await root();
+    await expect(manager.delegate(agentId, { title: "Edit", prompt: "Edit files", role: "reviewer", capability: "implement" }))
+      .rejects.toThrow(/Role reviewer cannot take a implement task/);
+    expect((await manager.list()).filter(entry => entry.parentRunId === run.id)).toHaveLength(0);
+    expect(paseo.created).toHaveLength(1);
+    const allowed = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
+    expect(allowed.parentRunId).toBe(run.id);
+  });
+
   it("refuses delegation from anything that is not a coordinator, so it cannot recurse", async () => {
     const { agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
