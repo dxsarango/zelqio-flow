@@ -61,6 +61,7 @@ describe("run manager: real orchestration loop over native agents", () => {
   let now: number;
   let paseo: FakePaseo;
   let usage: UsageSnapshot | null;
+  let probeFails: boolean;
   let settings: ZelqioSettings;
   let catalog: ProviderCatalogData;
 
@@ -69,7 +70,7 @@ describe("run manager: real orchestration loop over native agents", () => {
     store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
     attempts: new AttemptJournal(directory, () => now),
     readCatalog: async () => catalog,
-    readUsage: async () => usage,
+    readUsage: async () => { if (probeFails) throw new Error("probe down"); return usage; },
     readSettings: async () => settings,
     readRoles: async () => extra.roles ?? {},
     clock: () => now,
@@ -92,6 +93,7 @@ describe("run manager: real orchestration loop over native agents", () => {
     now = START;
     paseo = new FakePaseo();
     usage = null;
+    probeFails = false;
     catalog = { providers: [provider("alpha"), provider("beta")], generatedAt: new Date(START).toISOString() };
     settings = { ...defaultSettings(), providers: {} };
   });
@@ -169,6 +171,7 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
 
     now = START + 2 * HOUR + 31_000;
+    usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
     await manager.tick();
     await manager.tick();
     [run] = await manager.list();
@@ -207,6 +210,96 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
   });
 
+  describe("verified reset", () => {
+    const wait = async (manager: RunManager) => {
+      await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      await manager.tick();
+      return (await manager.list())[0];
+    };
+
+    it("resumes when Paseo reports fresh quota observed after the wait began", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 50, "fresh", null, now)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
+    });
+
+    it.each([
+      ["missing", () => null],
+      ["stale", () => ({ status: "available", reports: [report("alpha", 80, "fresh", null, now - 10 * 60_000)] }) as UsageSnapshot],
+      ["observed before the wait", () => ({ status: "available", reports: [report("alpha", 80, "fresh", null, START)] }) as UsageSnapshot],
+      ["exhausted", () => ({ status: "available", reports: [report("alpha", 0, "exhausted", now + HOUR, now)] }) as UsageSnapshot],
+    ])("does not resume or fail on a %s report", async (_name, make) => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = make();
+      await manager.tick();
+      const [run] = await manager.list();
+      expect(run).toMatchObject({ status: "waiting_quota", attention: false, unverifiedChecks: 1 });
+      expect(run.resumeAt).toBeGreaterThanOrEqual(now + 5 * 60_000);
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("still tries a provider that Paseo does not report on once the wait is over", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("beta", 80, "fresh", null, now)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
+    });
+
+    it("treats a failed usage probe as unverified", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      probeFails = true;
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1 });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("flags attention only after the bound of unverified checks, still not failed", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      let [run] = [await wait(manager)];
+      for (let check = 1; check <= 6; check++) {
+        now = run.resumeAt! + 1;
+        await manager.tick();
+        [run] = await manager.list();
+        expect(run.status).toBe("waiting_quota");
+        expect(run.attention).toBe(check >= 6);
+      }
+      expect(run.history.at(-1)?.note).toMatch(/could not be verified/);
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("still reassigns to an authorized alternative when the reset is not verified", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      usage = { status: "available", reports: [report("beta", 0, "exhausted", START + HOUR)] };
+      const manager = build();
+      const waiting = await wait(manager);
+      expect(waiting.status).toBe("waiting_quota");
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 0, "exhausted", now + HOUR, now), report("beta", 80, "fresh", null, now)] };
+      await manager.tick();
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+      expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta"]);
+      expect((await manager.list())[0]).toMatchObject({ status: "running", current: { provider: "beta" } });
+    });
+  });
+
   it("delivers a resumed turn that finishes before a tick sees the agent running", async () => {
     use("alpha", "primary");
     const manager = build();
@@ -215,6 +308,7 @@ describe("run manager: real orchestration loop over native agents", () => {
     await manager.tick();
     const [waiting] = await manager.list();
     now = waiting.resumeAt! + 1;
+    usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
     const send = vi.spyOn(paseo, "send").mockImplementation(async id => {
       paseo.finish(id, "Finished immediately after the reset");
     });
