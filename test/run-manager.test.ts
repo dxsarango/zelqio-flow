@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -291,6 +291,89 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect(paseo.created).toHaveLength(1);
     expect(recovered.current?.agentId).toBe("agent-1");
     expect(recovered.pending).toBeNull();
+  });
+
+  describe("a quota handoff survives a restart before the replacement agent is created", () => {
+    const snapshotDirectory = async () => new Map(await Promise.all((await readdir(directory)).map(async name => [name, await readFile(join(directory, name))] as const)));
+    const restoreDirectory = async (files: Map<string, Buffer>) => {
+      for (const name of await readdir(directory)) await rm(join(directory, name), { recursive: true, force: true });
+      for (const [name, content] of files) await writeFile(join(directory, name), content);
+    };
+
+    it("normal reassignment records the handoff, then clears it once the new agent is confirmed", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      await manager.tick();
+      const [run] = await manager.list();
+      expect(run).toMatchObject({ status: "running", attempts: 2, current: { agentId: "agent-2", provider: "beta" }, pending: null });
+      expect(run.handoff).toBeUndefined();
+      expect(run.history.map(event => event.kind)).toContain("reassigned");
+      expect(paseo.created).toHaveLength(2);
+      expect(paseo.created[1].prompt).toContain("Recent activity of the previous agent");
+    });
+
+    it("re-creates the agent with the recorded target, prompt and attempt key after a crash during creation", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      const run = await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      let crashed: Map<string, Buffer> | undefined;
+      let attempted: CreateAgentInput | undefined;
+      vi.spyOn(paseo, "create").mockImplementationOnce(async input => {
+        crashed = await snapshotDirectory();
+        attempted = input;
+        throw new Error("daemon died");
+      });
+      await manager.tick();
+      // The process died inside create: only what was persisted before it survives.
+      await restoreDirectory(crashed!);
+      expect(paseo.created).toHaveLength(1);
+      const [persisted] = await build().list();
+      expect(persisted).toMatchObject({ status: "running", attempts: 2, pending: { kind: "create", key: `${run.id}-a2` }, current: { agentId: "agent-1" } });
+      expect(persisted.handoff).toMatchObject({ key: `${run.id}-a2`, reason: "quota", fromAgentId: "agent-1", fromEpoch: 1, target: { provider: "beta", model: "beta-model" }, prompt: attempted!.prompt.split("\n\nWork in the assigned")[0] });
+
+      // Routing and activity would now give a different answer; the recorded decision must win.
+      settings.providers.beta = { use: "off", funding: "subscription" };
+      use("alpha", "primary");
+      paseo.recentActivity = async () => "something else entirely";
+      const restarted = build();
+      await restarted.recoverAfterRestart();
+      expect(paseo.created).toHaveLength(2);
+      expect(paseo.created[1]).toMatchObject({ key: attempted!.key, provider: "beta", model: "beta-model", prompt: attempted!.prompt });
+      const [recovered] = await restarted.list();
+      expect(recovered).toMatchObject({ status: "running", attempts: 2, pending: null, current: { agentId: "agent-2", provider: "beta" } });
+      expect(recovered.handoff).toBeUndefined();
+      await restarted.recoverAfterRestart();
+      expect(paseo.created).toHaveLength(2);
+    });
+
+    it("also re-creates it when the crash came right after the decision was recorded", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      const run = await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      vi.spyOn(AttemptJournal.prototype, "reserve").mockRejectedValueOnce(new Error("daemon died"));
+      await manager.tick().catch(() => undefined);
+      const [persisted] = await build().list();
+      expect(persisted).toMatchObject({ attempts: 1, pending: null, current: { agentId: "agent-1" } });
+      expect(persisted.handoff).toMatchObject({ key: `${run.id}-a2`, target: { provider: "beta", model: "beta-model" } });
+      const prompt = persisted.handoff!.prompt;
+
+      settings.providers.beta = { use: "off", funding: "subscription" };
+      const restarted = build();
+      await restarted.recoverAfterRestart();
+      expect(paseo.created).toHaveLength(2);
+      expect(paseo.created[1]).toMatchObject({ key: `${run.id}-a2`, provider: "beta" });
+      expect(paseo.created[1].prompt.startsWith(prompt)).toBe(true);
+      const [recovered] = await restarted.list();
+      expect(recovered).toMatchObject({ status: "running", attempts: 2, pending: null, current: { agentId: "agent-2" } });
+      expect(recovered.handoff).toBeUndefined();
+    });
   });
 
   it("resumes a persisted agent that Paseo projects as closed after a daemon restart", async () => {

@@ -68,6 +68,18 @@ export const runRecord = z.strictObject({
   resumeAt: epoch.nullable(),
   /** A side effect started but not confirmed; reconciled on restart so it never runs twice. */
   pending: z.strictObject({ kind: z.enum(["create", "resume", "report"]), key: reference }).nullable(),
+  /**
+   * A handoff decided but not yet confirmed: the replacement agent's target and prompt, recorded before it is created,
+   * so a restart creates that same agent under the same attempt key instead of routing again. Cleared once launched.
+   */
+  handoff: z.strictObject({
+    key: reference,
+    reason: z.enum(["quota", "agent_lost", "interrupted"]),
+    fromAgentId: reference,
+    fromEpoch: z.number().int().nonnegative(),
+    target: z.strictObject({ provider: z.string().min(1), model: z.string().min(1) }),
+    prompt: z.string().min(1).max(100_000),
+  }).optional(),
   /** The last error text already handled, so the same failure is not processed twice. */
   handledError: z.string().nullable(),
   /** When the user last wrote to the agent as of the stop. A later message means a person took over. */
