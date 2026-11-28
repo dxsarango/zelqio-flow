@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -71,6 +71,34 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await git(source, "rev-parse", run.gitPlan.branch)).toBe(result.sha);
     expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
     expect(await readFile(join(source, "README.md"), "utf8")).toBe("base\n");
+  });
+
+  it("retires a delivered worktree whose only ignored content is a top-level node_modules", async () => {
+    const { root, source, delivery } = await fixture();
+    const run = await worktree(delivery, root, task("deps", source));
+    const cwd = run.gitPlan.cwd!;
+    await writeFile(join(cwd, ".gitignore"), "node_modules/\n");
+    const result = await delivery.deliver(run, defaultSettings());
+    expect(result.state).toBe("local");
+    await mkdir(join(cwd, "node_modules", "pkg"), { recursive: true });
+    await writeFile(join(cwd, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+    expect(await delivery.retire({ ...run, delivery: result }, async () => true)).toBe(true);
+    expect(await access(cwd).then(() => true, () => false)).toBe(false);
+    expect(await git(source, "rev-parse", run.gitPlan.branch)).toBe(result.sha);
+  });
+
+  it("keeps a delivered worktree that holds any other ignored file", async () => {
+    const { root, source, delivery } = await fixture();
+    const run = await worktree(delivery, root, task("secret", source));
+    const cwd = run.gitPlan.cwd!;
+    await writeFile(join(cwd, ".gitignore"), "node_modules/\n.env\n");
+    const result = await delivery.deliver(run, defaultSettings());
+    expect(result.state).toBe("local");
+    await mkdir(join(cwd, "node_modules", "pkg"), { recursive: true });
+    await writeFile(join(cwd, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+    await writeFile(join(cwd, ".env"), "LOCAL=1\n");
+    expect(await delivery.retire({ ...run, delivery: result }, async () => true)).toBe(false);
+    expect(await readFile(join(cwd, ".env"), "utf8")).toBe("LOCAL=1\n");
   });
 
   it("keeps dirty cancelled worktrees and refuses credential paths before staging", async () => {

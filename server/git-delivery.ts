@@ -819,11 +819,13 @@ export class GitDelivery {
     const ref = "refs/zelqio/retire/" + run.id;
     const check = async () => {
       const tree = await this.managed(plan);
-      const ignored = await this.git(tree.cwd, "ls-files", "-z", "--others", "--ignored", "--exclude-standard");
+      // A top-level node_modules is a reproducible dependency install; any other ignored entry keeps the worktree.
+      const ignored = nul(await this.git(tree.cwd, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"))
+        .filter(entry => !entry.startsWith("node_modules/"));
       const scope = { repository: plan.repository, workspace: plan.workspaceId!, worktree: plan.cwd! };
       const result = inspectWorktreeRetirement(scope, {
         ...scope, kind: "managed", ownership: "verified", changes: tree.tracked.length ? "present" : "clear",
-        untracked: tree.untracked.length ? "present" : "clear", ignored: ignored ? "present" : "clear",
+        untracked: tree.untracked.length ? "present" : "clear", ignored: ignored.length ? "present" : "clear",
         operations: tree.operation ? "present" : "clear", activeReferences: await inactive() ? "clear" : "present",
         pendingValidations: pendingValidation ? "present" : "clear",
         commitsPreserved: await this.revision(tree.cwd, tree.ref) === tree.head &&
