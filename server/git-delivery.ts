@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
@@ -842,10 +842,12 @@ export class GitDelivery {
       await this.effect(id, { repository: plan.repository, targetRef: ref, previousSha: before, expectedSha: candidate },
         async () => {
           if (await registration()) return before;
-          if (await lstat(plan.cwd!).then(() => true, error => {
+          // Git can leave an empty directory behind when it removes a checkout (a lock on Windows); it holds nothing.
+          const remains = await lstat(plan.cwd!).then(async () => (await readdir(plan.cwd!)).length > 0, error => {
             if (errorCode(error, "ENOENT")) return false;
             throw error;
-          })) return null;
+          });
+          if (remains) return null;
           return await this.revision(plan.source, branchRef(plan.branch)) === candidate ? candidate : null;
         },
         async () => {
