@@ -284,7 +284,12 @@ export class RunManager {
         if (!children.some(child => child.id === id)) throw new ZelqioError("invalid_input", `Unknown task to depend on: ${id}`);
       }
       const role = input.role ?? "developer";
-      if (!resolveRoles(await this.roles()).some(entry => entry.id === role)) throw new ZelqioError("invalid_input", `Unknown role: ${role}`);
+      const entry = resolveRoles(await this.roles()).find(candidate => candidate.id === role);
+      if (!entry) throw new ZelqioError("invalid_input", `Unknown role: ${role}`);
+      const capability = input.capability ?? "implement";
+      if (!entry.capabilities.includes(capability)) {
+        throw new ZelqioError("invalid_input", `Role ${role} cannot take a ${capability} task. Its capabilities: ${entry.capabilities.join(", ")}.`);
+      }
       const now = this.clock();
       const child: RunRecord = {
         id: `run-${randomUUID()}`, prompt: input.prompt, role, capability: input.capability ?? "implement",
