@@ -118,6 +118,8 @@ export const runRecord = z.strictObject({
   }).nullable().default(null),
   /** Consecutive checks after a wait in which Paseo did not verify that the provider's limit is over. */
   unverifiedChecks: z.number().int().min(0).optional(),
+  /** Consecutive ambiguous failures of the agent creation under one attempt key. Bounded, so a recoverable run cannot loop forever. */
+  createFailures: z.strictObject({ key: reference, count: z.number().int().min(1) }).optional(),
   attention: z.boolean(),
   result: z.string().nullable(),
   error: z.string().nullable(),

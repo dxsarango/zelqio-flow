@@ -2,12 +2,13 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ZelqioError } from "../shared/errors";
 import { runsState } from "../shared/runs";
 import type { ProviderCatalogData } from "../shared/providers";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
 import { AttemptJournal } from "../server/attempt-journal";
-import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
+import { classifyCreateFailure, RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 
 const HOUR = 3_600_000;
@@ -521,6 +522,143 @@ describe("run manager: real orchestration loop over native agents", () => {
       const [recovered] = await restarted.list();
       expect(recovered).toMatchObject({ status: "running", attempts: 2, pending: null, current: { agentId: "agent-2" } });
       expect(recovered.handoff).toBeUndefined();
+    });
+
+    it("launches a handoff that was persisted while the run waits with no resume time, when saving the pending create failed", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      const run = await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      vi.spyOn(AttemptJournal.prototype, "reserve").mockRejectedValueOnce(new Error("save failed"));
+      await manager.tick();
+      const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+      await store.update(state => ({ result: undefined, next: { runs: state.runs.map(entry => ({ ...entry, status: "waiting_quota" as const, resumeAt: null })) } }));
+      const [idle] = await manager.list();
+      expect(idle).toMatchObject({ status: "waiting_quota", resumeAt: null, pending: null });
+      expect(idle.handoff).toMatchObject({ key: `${run.id}-a2` });
+      expect(paseo.created).toHaveLength(1);
+
+      await manager.tick();
+      expect(paseo.created).toHaveLength(2);
+      expect(paseo.created[1]).toMatchObject({ key: `${run.id}-a2`, provider: "beta" });
+      const [launched] = await manager.list();
+      expect(launched).toMatchObject({ status: "running", attempts: 2, pending: null, current: { agentId: "agent-2" } });
+      expect(launched.handoff).toBeUndefined();
+      await manager.tick();
+      expect(paseo.created).toHaveLength(2);
+    });
+
+    it("does not replace an archived agent from a persisted handoff on a tick either", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      vi.spyOn(AttemptJournal.prototype, "reserve").mockRejectedValueOnce(new Error("save failed"));
+      await manager.tick();
+      paseo.agents.get("agent-1")!.archived = true;
+      await manager.tick();
+      expect(paseo.created).toHaveLength(1);
+      expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
+    });
+  });
+
+  describe("an ambiguous create failure keeps the run recoverable", () => {
+    const timeout = () => Object.assign(new Error("Request timed out"), { name: "DaemonConnectionError" });
+    /** Paseo creates the agent under the key, then the answer is lost. */
+    const lostAnswer = (times = 1) => {
+      const original = paseo.create.bind(paseo);
+      const spy = vi.spyOn(paseo, "create");
+      for (let index = 0; index < times; index += 1) spy.mockImplementationOnce(async input => { await original(input); throw timeout(); });
+    };
+
+    it("classifies refusals as definite and everything that may have reached Paseo as ambiguous", () => {
+      expect(classifyCreateFailure(new Error("Request timed out"), "agent")).toBe("ambiguous");
+      expect(classifyCreateFailure(timeout(), "agent")).toBe("ambiguous");
+      expect(classifyCreateFailure("boom", "agent")).toBe("ambiguous");
+      expect(classifyCreateFailure(new ZelqioError("unavailable", "down"), "agent")).toBe("ambiguous");
+      expect(classifyCreateFailure(new ZelqioError("internal", "oops"), "agent")).toBe("ambiguous");
+      expect(classifyCreateFailure(new ZelqioError("invalid_input", "Unknown role"), "agent")).toBe("definite");
+      expect(classifyCreateFailure(new ZelqioError("not_found", "no agent type"), "agent")).toBe("definite");
+      expect(classifyCreateFailure(new ZelqioError("disabled", "off"), "agent")).toBe("definite");
+      expect(classifyCreateFailure(Object.assign(new Error("refused"), { name: "DaemonRpcError" }), "agent")).toBe("definite");
+      expect(classifyCreateFailure(Object.assign(new Error("password"), { name: "DaemonAuthenticationError" }), "agent")).toBe("definite");
+      // The worktree failed before any agent request was made, whatever the error looks like.
+      expect(classifyCreateFailure(timeout(), "worktree")).toBe("definite");
+    });
+
+    it("keeps the pending create, requests the same key again on the next tick and finds the agent Paseo already made", async () => {
+      use("alpha", "primary");
+      lostAnswer();
+      const manager = build();
+      const run = await submit(manager);
+      expect(run).toMatchObject({ status: "running", pending: { kind: "create", key: `${run.id}-a1` }, createFailures: { key: `${run.id}-a1`, count: 1 } });
+      expect(run.current).toBeNull();
+      expect(paseo.created).toHaveLength(1);
+
+      await manager.tick();
+      expect(paseo.created).toHaveLength(1);
+      const [recovered] = await manager.list();
+      expect(recovered).toMatchObject({ status: "running", pending: null, current: { agentId: "agent-1" } });
+      expect(recovered.createFailures).toBeUndefined();
+      paseo.finish("agent-1", "Done.");
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "delivered", result: "Done." });
+    });
+
+    it("keeps the handoff too, and recovers the replacement under the same key", async () => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+      const manager = build();
+      const run = await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      lostAnswer();
+      await manager.tick();
+      const [pending] = await manager.list();
+      expect(pending).toMatchObject({ status: "running", attempts: 2, pending: { kind: "create", key: `${run.id}-a2` }, current: { agentId: "agent-1" } });
+      expect(pending.handoff).toMatchObject({ key: `${run.id}-a2`, target: { provider: "beta" } });
+
+      await manager.tick();
+      expect(paseo.created).toHaveLength(2);
+      const [recovered] = await manager.list();
+      expect(recovered).toMatchObject({ status: "running", attempts: 2, pending: null, current: { agentId: "agent-2", provider: "beta" } });
+      expect(recovered.handoff).toBeUndefined();
+    });
+
+    it("also recovers on a restart", async () => {
+      use("alpha", "primary");
+      lostAnswer();
+      await submit(build());
+      const restarted = build();
+      await restarted.recoverAfterRestart();
+      expect(paseo.created).toHaveLength(1);
+      expect((await restarted.list())[0]).toMatchObject({ status: "running", pending: null, current: { agentId: "agent-1" } });
+    });
+
+    it("fails the run after the third consecutive ambiguous failure for the same key", async () => {
+      use("alpha", "primary");
+      vi.spyOn(paseo, "create").mockImplementation(async () => { throw timeout(); });
+      const manager = build();
+      const run = await submit(manager);
+      expect(run).toMatchObject({ status: "running", createFailures: { count: 1 } });
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running", createFailures: { count: 2 } });
+      await manager.tick();
+      const [failed] = await manager.list();
+      expect(failed).toMatchObject({ status: "failed", pending: null, error: "Request timed out" });
+      expect(failed.handoff).toBeUndefined();
+      expect(paseo.create).toHaveBeenCalledTimes(3);
+      await manager.tick();
+      expect(paseo.create).toHaveBeenCalledTimes(3);
+    });
+
+    it("fails at once on a definite refusal, as before", async () => {
+      use("alpha", "primary");
+      vi.spyOn(paseo, "create").mockRejectedValueOnce(new ZelqioError("invalid_input", "Unknown agent type."));
+      const run = await submit(build());
+      expect(run).toMatchObject({ status: "failed", pending: null, error: "Unknown agent type." });
+      expect(run.createFailures).toBeUndefined();
     });
   });
 

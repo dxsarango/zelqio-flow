@@ -34,6 +34,23 @@ export interface AgentSnapshot {
   turnStartedAt?: number | null;
 }
 
+/** Consecutive ambiguous create failures under one attempt key after which the run is failed. */
+export const MAX_AMBIGUOUS_CREATES = 3;
+
+/**
+ * Whether a failed agent creation may still have produced an agent.
+ * - "definite": the request was refused or never reached Paseo (the worktree could not be prepared, the daemon answered
+ *   with a refusal, the request was invalid, not found, disabled or not authenticated). No agent exists; the run fails.
+ * - "ambiguous": anything else, for example a timeout or a lost connection after the request was sent. Paseo may have
+ *   created the agent under the idempotency key, so the run stays recoverable and the same key is requested again.
+ */
+export function classifyCreateFailure(error: unknown, phase: "worktree" | "agent"): "definite" | "ambiguous" {
+  if (phase === "worktree") return "definite";
+  if (error instanceof ZelqioError) return error.code === "invalid_input" || error.code === "not_found" || error.code === "disabled" ? "definite" : "ambiguous";
+  const name = error instanceof Error ? error.name : "";
+  return name === "DaemonRpcError" || name === "DaemonAuthenticationError" ? "definite" : "ambiguous";
+}
+
 /** The provider's own automatic permission review, when it offers one. Never a mode that skips permission prompts. */
 export function nativeReviewMode(modes: Array<{ id: string }>): string | undefined {
   return ["auto", "auto-review"].find(id => modes.some(mode => mode.id === id));
@@ -339,6 +356,8 @@ export class RunManager {
       for (const run of runs) {
         const latest = (await this.find(run.id)) ?? run;
         try {
+          // An unconfirmed creation (a recorded handoff, or a pending create after an ambiguous failure) comes before any status handling.
+          if ((latest.status === "running" || latest.status === "waiting_quota") && await this.relaunchUnconfirmed(latest) !== "none") continue;
           if (latest.status === "running") await this.reconcile(await this.capturePrompt(latest));
           else if (latest.status === "waiting_quota" && latest.resumeAt !== null && this.clock() >= latest.resumeAt) await this.recover(latest);
           else if (TERMINAL.has(latest.status)) await this.advanceDelivery(latest);
@@ -366,16 +385,7 @@ export class RunManager {
         }
         if (run.status !== "running" && run.status !== "waiting_quota") continue;
         try {
-          if (run.handoff) {
-            // A person may have archived the old agent while the plugin was down: that ends the work, it is not replaced.
-            const source = await this.deps.port.snapshot(run.handoff.fromAgentId).catch(() => null);
-            if (source?.archived) {
-              await this.save(this.note({ ...run, status: "failed", pending: null, handoff: undefined, error: "The agent is no longer available.", attention: false }, "failed", { agentId: run.handoff.fromAgentId }));
-              continue;
-            }
-            await this.launch(run, null, undefined, run.pending?.kind === "create");
-          }
-          else if (run.pending?.kind === "create" && (!run.current || run.gitPlan)) await this.launch(run, null, undefined, true);
+          if (await this.relaunchUnconfirmed(run) === "ended") continue;
           const entry = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
           if (entry?.status === "ambiguous") {
             await this.deps.attempts.resolveAmbiguous({ key: entry.key, outcome: entry.agentRef ? "failed" : "not_launched", evidenceRef: "restart-reconciled" }).catch(() => undefined);
@@ -401,6 +411,29 @@ export class RunManager {
   }
 
   // ---- internals (always called inside exclusive) ----
+
+  /**
+   * Creates the agent of a run whose creation was recorded but never confirmed (a recorded handoff, or a pending create),
+   * under the recorded key, so Paseo returns the agent it may already have made.
+   * Returns "ended" when the run was failed instead, "launched" when it was requested, "none" when there was nothing to do.
+   */
+  private async relaunchUnconfirmed(run: RunRecord): Promise<"ended" | "launched" | "none"> {
+    if (run.handoff) {
+      // A person may have archived the old agent while the plugin was down: that ends the work, it is not replaced.
+      const source = await this.deps.port.snapshot(run.handoff.fromAgentId).catch(() => null);
+      if (source?.archived) {
+        await this.save(this.note({ ...run, status: "failed", pending: null, handoff: undefined, error: "The agent is no longer available.", attention: false }, "failed", { agentId: run.handoff.fromAgentId }));
+        return "ended";
+      }
+      await this.launch(run, null, undefined, run.pending?.kind === "create");
+      return "launched";
+    }
+    if (run.pending?.kind === "create" && (!run.current || run.gitPlan)) {
+      await this.launch(run, null, undefined, true);
+      return "launched";
+    }
+    return "none";
+  }
 
   private async find(id: string): Promise<RunRecord | undefined> {
     return (await this.list()).find(run => run.id === id);
@@ -571,6 +604,7 @@ export class RunManager {
     const effective = run.effective ?? recordedValues(resolveSettings(ctx.settings, { project: run.projectKey ?? run.cwd, session: run.overrides }));
     let working: RunRecord = { ...run, status: "running", attempts: attempt, pending: { kind: "create", key }, resumeAt: null, effective, handoff: recorded };
     await this.save(working);
+    let phase: "worktree" | "agent" = "worktree";
     try {
       if (working.gitPlan && !working.gitPlan.cwd) {
         const plan = working.gitPlan;
@@ -582,6 +616,7 @@ export class RunManager {
       const modeId = working.gitPlan?.cwd && !run.adopted && WRITERS.has(run.capability) && ctx.settings.nativePermissionReview
         ? nativeReviewMode(ctx.catalog.providers.find(entry => entry.id === target.provider)?.modes ?? []) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !WRITERS.has(run.capability));
+      phase = "agent";
       const created = await this.deps.port.create({
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
         workspaceId: working.gitPlan?.workspaceId,
@@ -598,10 +633,16 @@ export class RunManager {
       working = this.note({
         ...working,
         current: { agentId: created.id, provider: target.provider, model: target.model, startedAt: this.clock() },
-        pending: null, handledError: null, handoff: undefined,
+        pending: null, handledError: null, handoff: undefined, createFailures: undefined,
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id });
       await this.save(working);
     } catch (error) {
+      const failures = working.createFailures?.key === key ? working.createFailures.count + 1 : 1;
+      if (classifyCreateFailure(error, phase) === "ambiguous" && failures < MAX_AMBIGUOUS_CREATES) {
+        // Paseo may have created the agent: keep the pending create and the handoff, and request the same key again.
+        await this.save({ ...working, status: "running", pending: { kind: "create", key }, createFailures: { key, count: failures } });
+        return;
+      }
       await this.deps.attempts.settle({ key, outcome: "failed", evidenceRef: "create-failed" }).catch(() => undefined);
       await this.save(this.note({ ...working, status: "failed", pending: null, handoff: undefined,
         ...(working.gitPlan ? { delivery: { state: "blocked" as const, reason: "isolation_unverified", retained: true } } : {}),
