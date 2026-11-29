@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import { policyLayers, type ActionId } from "../shared/policy";
 import type { RunAdoption, RunDelivery, RunGitPlan, RunRecord } from "../shared/runs";
 import type { ZelqioSettings } from "../shared/settings";
 import { evaluateDeliveryDecision } from "./delivery-decision";
+import type { ApprovalRequests } from "./approval-requests";
 import { GitOperationJournal } from "./git-operation-journal";
 import { inspectGitPreflight, isFullGitObjectId } from "./git-preflight";
 import type { GitReconciliationOperation } from "./git-reconciliation";
@@ -152,6 +153,8 @@ export class GitDelivery {
     private readonly clock = Date.now,
     /** The current values for this run: the settings its scopes resolve to, not only the global ones. */
     private readonly readSettings?: (run: RunRecord) => Promise<GitSettings | null>,
+    /** Local owner approvals. Without it, Review First keeps waiting for a human outside the plugin. */
+    private readonly approvals?: ApprovalRequests,
   ) {
     this.journal = new GitOperationJournal(directory);
     this.plans = new VersionedStore({
@@ -510,13 +513,15 @@ export class GitDelivery {
     if (intent.expectedSha !== candidate || await observe() !== candidate) block("remote_ref_changed");
   }
 
-  private async exactPull(cwd: string, target: Destination, branch: string, candidate: string) {
+  private async exactPull(cwd: string, target: Destination, branch: string, candidate: string, observedUrl?: string) {
     const head = target.origin.split("/")[0] + ":" + branch;
     const params = new URLSearchParams({ state: "all", head, base: target.base, per_page: "100" });
     const pages = await this.api(cwd, z.array(z.array(pull)), "repos/" + target.repository + "/pulls?" + params, "--paginate", "--slurp");
     const entries = pages.flat().filter(pr => pr.head.repo?.full_name.toLowerCase() === target.origin && pr.head.ref === branch &&
       pr.base.repo.full_name.toLowerCase() === target.repository && pr.base.ref === target.base);
-    if (entries.length > 1 || entries.some(pr => pr.head.sha !== candidate)) return block("pull_request_changed");
+    if (entries.length > 1 || entries.some(pr => pr.head.sha !== candidate && pr.html_url.toLowerCase() !== observedUrl?.toLowerCase())) {
+      return block("pull_request_changed");
+    }
     return entries[0] ?? null;
   }
 
@@ -560,7 +565,7 @@ export class GitDelivery {
 
   private decision(
     run: RunRecord, target: Destination, candidate: string, settings: GitSettings, files: string[],
-    evidence: { ready: boolean; checked: boolean; human: boolean; revision: string }, action: "pr.merge" | "git.push",
+    evidence: { ready: boolean; checked: boolean; human: boolean; revision: string; approvalExpiresAt?: number }, action: "pr.merge" | "git.push",
   ) {
     const now = this.clock();
     const destination = this.resource(target, action, target.base);
@@ -582,12 +587,16 @@ export class GitDelivery {
         checks: evidence.checked ? "passed" : "unknown", acceptance: evidence.checked ? "met" : "unknown",
         integration: evidence.ready ? "ready" : "unknown", independentReview: bound ? "passed" : "unknown",
         validationEnvironment: experience ? bound ? "ready" : "unknown" : "not_required" },
-      authorization: this.allowed(target, action, target.base) ? { scope, kind: "automatic", expiresAt: now + 30_000 } : null,
+      authorization: this.allowed(target, action, target.base) ? {
+        scope, kind: evidence.approvalExpiresAt === undefined ? "automatic" : "human",
+        expiresAt: Math.min(now + 30_000, evidence.approvalExpiresAt ?? Infinity),
+      } : null,
       deferredReview: bound,
     }, this.clock);
   }
 
   async deliver(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
+    if (run.delivery?.state === "blocked" && run.delivery.reason === "rejected_by_owner") return run.delivery;
     const plan = run.gitPlan!;
     let candidate = run.delivery?.sha;
     let prUrl = run.delivery?.prUrl;
@@ -602,7 +611,7 @@ export class GitDelivery {
         return { state: "local", sha: candidate };
       }
       const target = await this.destination(tree, settings);
-      if (!target) return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied" }
+      if (!target) return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
         : { state: "remote_denied", sha: candidate };
       const direct = settings.git.workflow === "direct";
       if (prUrl && (direct || !prUrl.startsWith("https://github.com/" + target.repository + "/pull/"))) {
@@ -610,7 +619,7 @@ export class GitDelivery {
       }
       const pushBranch = direct ? target.base : plan.branch;
       if (!this.allowed(target, "git.push", pushBranch) || !direct && !this.allowed(target, "pr.create", target.base)) {
-        return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied" }
+        return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
           : { state: "remote_denied", sha: candidate };
       }
       const files = await this.scan(cwd, [plan.baseSha, candidate], true);
@@ -651,7 +660,8 @@ export class GitDelivery {
         return { state: "direct", sha: candidate };
       }
 
-      let pr = await this.exactPull(cwd, target, plan.branch, candidate);
+      const observeMovedHead = run.delivery?.approval || run.delivery?.reason === "approval_invalidated";
+      let pr = await this.exactPull(cwd, target, plan.branch, candidate, observeMovedHead ? prUrl : undefined);
       if (prUrl && (!pr || pr.html_url.toLowerCase() !== prUrl.toLowerCase())) return block("pull_request_changed");
       const previous = await this.remoteSha(cwd, target.url, branchRef(plan.branch));
       if (!pr) {
@@ -683,7 +693,8 @@ export class GitDelivery {
         : error instanceof GitCommandError && /permission denied|authentication required|HTTP (?:401|403)/i.test(error.message)
           ? "remote_access_denied" : "git_evidence_unavailable";
       return { state: "blocked", sha: candidate, prUrl, reason,
-        ...(["operation_uncertain", "git_evidence_unavailable"].includes(reason) ? { nextAt: this.clock() + 60_000 } : {}) };
+        ...(["operation_uncertain", "git_evidence_unavailable"].includes(reason)
+          ? { nextAt: this.clock() + 60_000, approval: run.delivery?.approval } : {}) };
     }
   }
 
@@ -693,7 +704,11 @@ export class GitDelivery {
   ): Promise<RunDelivery> {
     const cwd = plan.cwd!;
     const at = this.clock() + 60_000;
-    const review = (reason: string): RunDelivery => ({ state: "review", sha: candidate, prUrl, reason, nextAt: at });
+    const stored = run.delivery?.approval;
+    const review = (reason: string): RunDelivery =>
+      ({ state: "review", sha: candidate, prUrl, reason, nextAt: at, ...(stored ? { approval: stored } : {}) });
+    const rejected = (approval: NonNullable<RunDelivery["approval"]>): RunDelivery =>
+      ({ state: "blocked", sha: candidate, prUrl, reason: "rejected_by_owner", approval });
     const ref = "refs/zelqio/merge/" + run.id;
     const before = opaque(ref + ":open", candidate);
     const proposed = { repository: remoteIdentity(plan.repository, target), targetRef: ref, previousSha: before, expectedSha: candidate };
@@ -702,6 +717,15 @@ export class GitDelivery {
       if (current?.number !== pr.number) return null;
       return current.merged_at && current.merge_commit_sha ? candidate : current.state === "open" ? before : null;
     };
+    if (pr.head.sha !== candidate) {
+      if (stored) {
+        // The changed head alone is enough to close the binding.
+        const entry = await this.approvals?.reconcile({ id: stored.id, scope: this.approvalScope(run, prUrl),
+          candidateSha: pr.head.sha, policyRevision: stored.policyRevision });
+        if (entry?.decision?.outcome === "rejected") return rejected(stored);
+      }
+      return { ...review("approval_invalidated"), approval: undefined };
+    }
     const pending = await this.plans.update(state => ({ result: state.plans[run.id + "-merge"] }));
     if (pending) {
       const intent = await this.effect(run.id + "-merge", proposed, observe, async () => block("operation_uncertain"));
@@ -709,9 +733,18 @@ export class GitDelivery {
     }
     if (pr.merged_at && pr.merge_commit_sha) return { state: "merged", sha: candidate, prUrl };
     if (pr.state !== "open") return { state: "blocked", sha: candidate, prUrl, reason: "pull_request_closed" };
-    if (settings.mode === "review_first" || target.grant.requireOwnerReview || !this.allowed(target, "pr.merge", target.base)) {
-      return review("human_approval_required");
+    const owner = settings.mode === "review_first" || target.grant.requireOwnerReview === true;
+    if (!this.allowed(target, "pr.merge", target.base)) {
+      if (!this.approvals) return review("human_approval_required");
+      if (!stored) return review("merge_not_authorized");
+      const evidence = await this.prEvidence(cwd, target, candidate).catch(() => null);
+      if (!evidence) return review("merge_not_authorized");
+      const entry = await this.approvals.reconcile({ id: stored.id, scope: this.approvalScope(run, prUrl),
+        candidateSha: pr.head.sha, policyRevision: evidence.revision });
+      if (entry?.decision?.outcome === "rejected") return rejected(stored);
+      return { ...review("merge_not_authorized"), approval: undefined };
     }
+    if (owner && !this.approvals) return review("human_approval_required");
     if (pr.draft || pr.mergeable === false || !remoteBase || pr.base.sha !== remoteBase ||
         !await this.ancestor(cwd, remoteBase, candidate)) return review("integration_unverified");
     const [evidence, detailed, repository, queued] = await Promise.all([
@@ -721,22 +754,29 @@ export class GitDelivery {
       this.mergeQueueEnabled(cwd, target.repository, pr.number),
     ]).catch(() => [null, null, null, null] as const);
     if (!evidence || !detailed || !repository || queued === null) return review("protections_unverified");
+    let approval: RunDelivery["approval"];
+    if (this.approvals && (owner || stored)) {
+      const asked = await this.ownerApproval(run, prUrl, candidate, detailed.head.sha, evidence.revision);
+      if (asked.state === "rejected") return rejected(asked.approval);
+      if (asked.state === "approved") approval = asked.approval;
+      else return { ...review(asked.reason), approval: asked.approval };
+    }
     if (queued) return review("merge_queue_required");
     if (evidence.reviewRequired) return review("human_approval_required");
     if (evidence.result.status === "checks_blocked") {
       const waiting = evidence.result.checks.some(check => check.status === "pending" || check.status === "missing") &&
         evidence.result.checks.every(check => ["missing", "pending", "passed"].includes(check.status));
-      return waiting ? { state: "checks", sha: candidate, prUrl, nextAt: at } : review("checks_unverified");
+      return waiting ? { state: "checks", sha: candidate, prUrl, nextAt: at, approval } : review("checks_unverified");
     }
     const mergeReady = (current: Pull) => current.number === pr.number && current.head.sha === candidate &&
       current.head.repo?.full_name.toLowerCase() === target.origin && current.head.ref === plan.branch &&
       current.base.repo.full_name.toLowerCase() === target.repository && current.base.ref === target.base &&
       current.base.sha === remoteBase && current.state === "open" && !current.draft &&
       current.mergeable === true && current.mergeable_state === "clean";
-    if (detailed.mergeable === null && evidence.result.status === "checks_verified") return { state: "checks", sha: candidate, prUrl, nextAt: at };
+    if (detailed.mergeable === null && evidence.result.status === "checks_verified") return { state: "checks", sha: candidate, prUrl, nextAt: at, approval };
     const decision = this.decision(run, target, candidate, settings, files, {
       ready: mergeReady(detailed) && repository.allow_squash_merge === true && repository.permissions?.push === true,
-      checked: evidence.result.status === "checks_verified", human: false, revision: evidence.revision,
+      checked: evidence.result.status === "checks_verified", human: false, revision: evidence.revision, approvalExpiresAt: owner ? approval?.expiresAt : undefined,
     }, "pr.merge");
     if (decision.status !== "allowed") return review(decision.reasons[0]);
     await this.effect(run.id + "-merge", { ...proposed, deferred: decision.review === "deferred" ? true : undefined }, observe, async () => {
@@ -751,6 +791,52 @@ export class GitDelivery {
       await this.run("gh", ["pr", "merge", prUrl, "--repo", target.repository, "--squash", "--match-head-commit", candidate], cwd);
     });
     return { state: "merged", sha: candidate, prUrl, reason: decision.review === "deferred" ? "review_deferred" : undefined };
+  }
+
+  private approvalScope(run: RunRecord, prUrl: string) {
+    return { project: run.gitPlan!.repository, task: run.id, action: "pr.merge", target: digest(prUrl) };
+  }
+
+  /** Records the local owner's decision for the approval this delivery is waiting on. False when it no longer matches. */
+  async decideApproval(run: RunRecord, input: { outcome: "approved" | "rejected"; candidateSha: string; policyRevision: string }): Promise<boolean> {
+    const { delivery } = run;
+    const stored = delivery?.approval;
+    if (!this.approvals || !run.gitPlan || delivery?.state !== "review" || delivery.reason !== "human_approval_required" ||
+        !stored || !delivery.prUrl || delivery.sha !== input.candidateSha ||
+        stored.policyRevision !== input.policyRevision) return false;
+    const entry = await this.approvals.decide({
+      id: stored.id, scope: this.approvalScope(run, delivery.prUrl), candidateSha: input.candidateSha, policyRevision: input.policyRevision,
+      outcome: input.outcome, approverRef: "owner", observation: { candidateSha: input.candidateSha, policyRevision: input.policyRevision },
+    });
+    return !!entry && !entry.closure;
+  }
+
+  /** Owner approval for one merge, bound to the exact candidate SHA and policy revision. It is local and does not verify the decider. */
+  private async ownerApproval(run: RunRecord, prUrl: string, candidate: string, observedSha: string, revision: string): Promise<
+    { state: "approved"; approval: NonNullable<RunDelivery["approval"]> } |
+    { state: "rejected"; approval: NonNullable<RunDelivery["approval"]> } |
+    { state: "waiting" | "closed"; reason: string; approval?: NonNullable<RunDelivery["approval"]> }
+  > {
+    const approvals = this.approvals!;
+    const scope = this.approvalScope(run, prUrl);
+    const stored = run.delivery?.approval;
+    if (stored) {
+      const entry = await approvals.reconcile({ id: stored.id, scope, candidateSha: observedSha, policyRevision: revision });
+      if (entry?.decision?.outcome === "rejected") return { state: "rejected", approval: stored };
+      if (entry && !entry.closure) {
+        return entry.decision?.outcome === "approved" ? { state: "approved", approval: stored }
+          : { state: "waiting", reason: "human_approval_required", approval: stored };
+      }
+      // Invalidated or expired: the next cycle asks again for the current candidate.
+      return { state: "closed", reason: entry?.closure?.reason === "expired" ? "approval_expired" : "approval_invalidated" };
+    }
+    if (observedSha !== candidate) return { state: "closed", reason: "approval_invalidated" };
+    const now = this.clock();
+    const approval = { id: randomUUID(), policyRevision: revision, expiresAt: now + 24 * 3_600_000 };
+    const created = await approvals.create({ id: approval.id, scope, candidateSha: candidate, policyRevision: revision,
+      requesterRef: "zelqio-flow", expiresAt: approval.expiresAt });
+    return created.status === "blocked" ? { state: "closed", reason: "approval_unavailable" }
+      : { state: "waiting", reason: "human_approval_required", approval };
   }
 
   async integrate(child: RunRecord, parent: RunRecord): Promise<RunDelivery> {
