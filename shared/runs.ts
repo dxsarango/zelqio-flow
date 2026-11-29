@@ -35,6 +35,8 @@ const runDelivery = z.strictObject({
   nextAt: epoch.optional(),
   retired: z.boolean().optional(),
   retained: z.boolean().optional(),
+  /** The owner approval requested for this exact candidate and policy revision. Local confirmation: it does not verify who decided. */
+  approval: z.strictObject({ id: reference, policyRevision: reference, expiresAt: epoch }).optional(),
 });
 export type RunDelivery = z.infer<typeof runDelivery>;
 
@@ -153,3 +155,17 @@ export const runSubmitInput = z.strictObject({
 export const runsSubmitRpc = defineZelqioRpc({ name: "runs.submit", input: runSubmitInput, data: runRecord });
 export const runsListRpc = defineZelqioRpc({ name: "runs.list", input: z.strictObject({}), data: z.strictObject({ runs: z.array(runRecord) }) });
 export const runsCancelRpc = defineZelqioRpc({ name: "runs.cancel", input: z.strictObject({ id: reference }), data: runRecord });
+
+/** The caller never names the approver: the server records the decision as the local owner's, which is unverified. */
+export const deliveriesDecideRpc = defineZelqioRpc({
+  name: "deliveries.decide",
+  input: z.strictObject({
+    runId: reference,
+    outcome: z.enum(["approved", "rejected"]),
+    candidateSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+    policyRevision: reference,
+    /** The id of the approval the person saw in the delivery, so a click made for an earlier request cannot land on a new one. */
+    approvalId: reference,
+  }),
+  data: runRecord,
+});

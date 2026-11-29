@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { ApprovalRequests } from "./server/approval-requests";
 import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
 import { delegationTools, type ChildSummary } from "./server/delegation-tools";
@@ -23,7 +24,7 @@ import { UsageCache } from "./server/usage";
 import { providersListRpc } from "./shared/providers";
 import { draftPreference } from "./shared/orchestration";
 import { rolesListRpc, rolesSettingsDefinition } from "./shared/roles";
-import { runsCancelRpc, runsListRpc, runsState, runsSubmitRpc } from "./shared/runs";
+import { deliveriesDecideRpc, runsCancelRpc, runsListRpc, runsState, runsSubmitRpc } from "./shared/runs";
 import { projectsListRpc, stateDeleteRpc, stateExportRpc, statePurgeRpc } from "./shared/local-state";
 import { statusRpc } from "./shared/status";
 import { usageListRpc } from "./shared/usage";
@@ -70,14 +71,15 @@ export default function contribute(server: PluginServerContext) {
   const directory = stateDirectory();
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
+  const git = new GitDelivery(directory, undefined, undefined, undefined, async run => {
+    const saved = await readSettings();
+    return saved ? settingsForRun(saved, run) : null;
+  }, new ApprovalRequests(directory));
   const runs = new RunManager({
     port: paseoAgentPort(api),
     store: runStore,
     attempts,
-    git: new GitDelivery(directory, undefined, undefined, undefined, async run => {
-      const saved = await readSettings();
-      return saved ? settingsForRun(saved, run) : null;
-    }),
+    git,
     readRoles,
     // Test-only overrides; production keeps the defaults.
     recheckMs: Number(process.env.ZELQIO_RECHECK_MS) || undefined,
@@ -178,6 +180,14 @@ export default function contribute(server: PluginServerContext) {
     return runs.cancel(input.id);
   });
 
+  // The server records an unverified local owner confirmation.
+  handleZelqio(server, deliveriesDecideRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    const run = (await runs.list()).find(item => item.id === input.runId);
+    if (!run) throw new ZelqioError("not_found", "The run does not exist.");
+    if (!await git.decideApproval(run, input)) throw new ZelqioError("invalid_input", "No pending approval matches this candidate.");
+    return run;
+  });
   handleZelqio(server, stateExportRpc, async (_input, { paseo }) => {
     await ready(paseo);
     return exportRuns(await runs.list());
