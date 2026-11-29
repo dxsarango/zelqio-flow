@@ -329,6 +329,9 @@ describe("Git delivery recovery of an interrupted retirement", { timeout: 240_00
     const restarted = new GitDelivery(state, runner);
     expect(await restarted.retire({ ...first, delivery: delivered }, async () => true)).toBe(true);
     expect((await retirement())?.status).toBe("applied");
+    // Only the reproducible dependency install of the residue is deleted.
+    expect(await access(join(first.gitPlan.cwd!, "node_modules")).then(() => true, () => false)).toBe(false);
+    expect(await readFile(join(first.gitPlan.cwd!, "README.md"), "utf8")).toBe("residue\n");
 
     const second = await worktree(restarted, root, task("second", source));
     await writeFile(join(second.gitPlan.cwd!, "README.md"), "second change\n");
