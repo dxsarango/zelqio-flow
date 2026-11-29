@@ -46,3 +46,15 @@ export function groupRunsUnderParents<T extends { id: string; parentRunId?: stri
   for (const run of runs) visit(run, 0);
   return result;
 }
+
+type DecidableRun = {
+  id: string;
+  delivery?: { state: string; reason?: string; sha?: string; approval?: { id: string; policyRevision: string } };
+};
+
+/** Builds the decision input for a run waiting for the owner, or null when the run is not waiting with a complete approval. */
+export function ownerDecisionInput(run: DecidableRun, outcome: "approved" | "rejected") {
+  const { delivery } = run;
+  if (delivery?.state !== "review" || delivery.reason !== "human_approval_required" || !delivery.sha || !delivery.approval) return null;
+  return { runId: run.id, outcome, candidateSha: delivery.sha, policyRevision: delivery.approval.policyRevision, approvalId: delivery.approval.id };
+}

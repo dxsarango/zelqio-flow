@@ -7,10 +7,10 @@ import { Linking, ScrollView, Text, View } from "react-native";
 import type { CatalogProvider } from "../shared/providers";
 import { unwrapResult } from "../shared/rpc";
 import { STRATEGIES, type ZelqioSettings } from "../shared/settings";
-import { runsCancelRpc, runsListRpc } from "../shared/runs";
+import { deliveriesDecideRpc, runsCancelRpc, runsListRpc } from "../shared/runs";
 import { statusRpc } from "../shared/status";
 import { displayedUsageStatus, usageListRpc } from "../shared/usage";
-import { dateFormatter, groupRunsUnderParents } from "./format";
+import { dateFormatter, groupRunsUnderParents, ownerDecisionInput } from "./format";
 import { useCatalog, useZelqioSettings } from "./settings-common";
 import { messages } from "./translations";
 
@@ -150,7 +150,9 @@ function RunsSection() {
   const { t, locale } = useTranslation(messages);
   const read = useRpc(runsListRpc);
   const stop = useRpc(runsCancelRpc);
+  const decide = useRpc(deliveriesDecideRpc);
   const [failed, setFailed] = useState(false);
+  const [decideFailed, setDecideFailed] = useState(false);
   const runs = useQuery({
     queryKey: ["zelqio.runs"],
     queryFn: async () => unwrapResult(await read({})),
@@ -204,6 +206,22 @@ function RunsSection() {
               stop({ id: run.id }).then((result) => { unwrapResult(result); void runs.refetch(); }, () => setFailed(true));
             }}
           />
+        ) : ownerDecisionInput(run, "approved") ? (
+          <View key={run.id}>
+            <SettingsAction label={run.title ?? run.prompt.slice(0, 80)} hint={hint}
+              actionLabel={t("runs.git.open")} onPress={() => { if (prUrl) void Linking.openURL(prUrl).catch(() => undefined); }} />
+            {(["approved", "rejected"] as const).map((outcome) => (
+              <SettingsAction key={outcome} label={t(outcome === "approved" ? "runs.approve" : "runs.reject")}
+                hint={t("runs.approvalNote", { sha: (run.delivery?.sha ?? "").slice(0, 12) })}
+                actionLabel={t(outcome === "approved" ? "runs.approve" : "runs.reject")}
+                onPress={() => {
+                  const input = ownerDecisionInput(run, outcome);
+                  if (!input) return;
+                  setDecideFailed(false);
+                  decide(input).then((result) => { unwrapResult(result); void runs.refetch(); }, () => setDecideFailed(true));
+                }} />
+            ))}
+          </View>
         ) : prUrl ? (
           <SettingsAction key={run.id} label={run.title ?? run.prompt.slice(0, 80)} hint={hint}
             actionLabel={t("runs.git.open")} onPress={() => { void Linking.openURL(prUrl).catch(() => undefined); }} />
@@ -213,6 +231,7 @@ function RunsSection() {
         return depth > 0 ? <View key={run.id} style={{ paddingLeft: 16 * depth }}>{row}</View> : row;
       })}
       {failed ? <SettingsRow label={t("runs.cancelFailed")} /> : null}
+      {decideFailed ? <SettingsRow label={t("runs.decideFailed")} /> : null}
       <SettingsAction label={t("runs.title")} actionLabel={t("runs.refresh")} disabled={runs.isFetching} onPress={() => void runs.refetch()} />
       <SettingsRow label={t("runs.fundingNote")} />
     </SettingsSection>
