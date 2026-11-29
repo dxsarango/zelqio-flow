@@ -155,7 +155,9 @@ async function resumed(waitingRun, { concurrent = false, restored = false } = {}
   const { agentId } = waitingRun.current;
   assert(!trace().some(row => row.kind === "agent.turn" && row.id === agentId && row.outcome.kind === "completed"));
   await setQuota(95);
-  await delay(Math.max(0, waitingRun.resumeAt - Date.now() - 100));
+  // A resume needs a quota sample observed after the check time: Paseo samples again once the limit has reset.
+  await delay(Math.max(0, waitingRun.resumeAt - Date.now() + 50));
+  await refreshQuota(95);
   if (concurrent) {
     // Start overlapping RPC-driven ticks just as the timer can resume the run.
     await tickBurst();

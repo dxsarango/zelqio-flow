@@ -3314,6 +3314,15 @@
           "date": "2026-11-28",
           "notes": "Instalado sin reiniciar el daemon ni cambiar otros plugins; seleccion, creacion de agentes nativos, Automatic al crear, sesion normal intacta, persistencia ante recarga y consulta de cuotas verificados con Claude, Codex y OpenCode reales; la delegacion espera la aprobacion de permisos del propietario. Ver docs/evidence/S11-T08-real-daemon.md",
           "limitations": "Pendiente la validacion visual en iOS y un agotamiento natural de cuota"
+        },
+        {
+          "kind": "local",
+          "command": "E2E S1-S8 y delegación D1-D7 en daemon aislado 0.18.0, 0.18.1 y 0.17.6; npm run check con los SDK 0.17.5, 0.17.6, 0.18.0 y 0.18.1; PR de compatibilidad con CI sobre el SHA exacto",
+          "result": "PASS",
+          "sha": "a6f9c035d86c8b1f06d93472836c7de0f6ae1b01",
+          "date": "2026-11-29",
+          "notes": "Compatibilidad con Paseo 0.18.0 y 0.18.1 verificada sin cambios de código del plugin; rango del manifiesto >=0.17.4 <0.19.0 respaldado por docs/paseo-compatibility.json y una prueba que impide declarar rangos sin evidencia; política en docs/COMPATIBILITY.md",
+          "limitations": "No se probó la interfaz en un cliente 0.18.0 ni la combinación exacta cliente 0.18.0 con daemon 0.17.4; la comprobación visual queda para el propietario"
         }
       ],
       "owner": "orchestrator",

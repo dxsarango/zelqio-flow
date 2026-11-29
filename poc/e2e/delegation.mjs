@@ -263,6 +263,9 @@ try {
     assert.equal(persisted.attempts, 1);
     assert.equal((await find(run.id)).status, "running");
     await quota(95);
+    // A resume needs a quota sample observed after the check time: Paseo samples again once the limit has reset.
+    await delay(Math.max(0, persisted.resumeAt - Date.now() + 50));
+    await quota(95);
     const { logs } = await integrated(run);
     const child = await find(wait.id);
     assert.equal(child.status, "delivered");

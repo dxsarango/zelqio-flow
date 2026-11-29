@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 
 export function isolate(root, run, git, version, { delegation = false, fixtureTools = delegation } = {}) {
   assert.match(run, /^run-[a-z0-9-]+$/);
-  assert(["0.17.5", "0.17.6"].includes(version));
+  assert(/^0\.\d+\.\d+$/.test(version), "Use a plain version such as 0.18.1; its packages must be installed in <sandbox>/v<version>");
   const sandbox = realpathSync(root);
   const installed = join(sandbox, `v${version}`, "node_modules", "@getpaseo");
   const cli = join(installed, "cli", "bin", "paseo");
