@@ -129,7 +129,7 @@ async function scenario(merge = true) {
 }
 
 const approve = (s: Awaited<ReturnType<typeof scenario>>, outcome: "approved" | "rejected" = "approved", over: object = {}) =>
-  s.delivery.decideApproval(s.run, { outcome, candidateSha: s.candidate, policyRevision: s.run.delivery!.approval!.policyRevision, ...over });
+  s.delivery.decideApproval(s.run, { outcome, candidateSha: s.candidate, policyRevision: s.run.delivery!.approval!.policyRevision, approvalId: s.run.delivery!.approval!.id, ...over });
 
 describe("local owner approval for a Review First merge", { timeout: 240_000 }, () => {
   it("never merges without an approval and asks for one bound to the candidate", async () => {
@@ -154,6 +154,7 @@ describe("local owner approval for a Review First merge", { timeout: 240_000 }, 
     await s.cycle();
     expect(await approve(s, "approved", { candidateSha: moved })).toBe(false);
     expect(await approve(s, "approved", { policyRevision: "other" })).toBe(false);
+    expect(await approve(s, "approved", { approvalId: "an-earlier-request" })).toBe(false);
     expect(await s.cycle()).toMatchObject({ state: "review", reason: "human_approval_required" });
     expect(s.merges).toHaveLength(0);
   });
@@ -215,7 +216,7 @@ describe("local owner approval for a Review First merge", { timeout: 240_000 }, 
     expect(await approve(s, "rejected")).toBe(true);
     expect(await s.cycle()).toMatchObject({ state: "blocked", reason: "rejected_by_owner" });
     expect(await s.delivery.decideApproval(waiting, { outcome: "approved", candidateSha: s.candidate,
-      policyRevision: waiting.delivery!.approval!.policyRevision })).toBe(false);
+      policyRevision: waiting.delivery!.approval!.policyRevision, approvalId: waiting.delivery!.approval!.id })).toBe(false);
     expect(await s.cycle()).toMatchObject({ state: "blocked", reason: "rejected_by_owner" });
     expect(s.merges).toHaveLength(0);
   });
@@ -235,7 +236,7 @@ describe("local owner approval for a Review First merge", { timeout: 240_000 }, 
   });
 
   it("rejects an approver reference in the RPC input", () => {
-    const valid = { runId: "approval", outcome: "approved", candidateSha: "a".repeat(40), policyRevision: "r1" };
+    const valid = { runId: "approval", outcome: "approved", candidateSha: "a".repeat(40), policyRevision: "r1", approvalId: "a1" };
     expect(deliveriesDecideRpc.input.safeParse(valid).success).toBe(true);
     expect(deliveriesDecideRpc.input.safeParse({ ...valid, approverRef: "someone" }).success).toBe(false);
   });

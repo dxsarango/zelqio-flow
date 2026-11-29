@@ -164,6 +164,8 @@ export const deliveriesDecideRpc = defineZelqioRpc({
     outcome: z.enum(["approved", "rejected"]),
     candidateSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
     policyRevision: reference,
+    /** The id of the approval the person saw in the delivery, so a click made for an earlier request cannot land on a new one. */
+    approvalId: reference,
   }),
   data: runRecord,
 });

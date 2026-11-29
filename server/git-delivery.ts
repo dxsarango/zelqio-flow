@@ -755,7 +755,8 @@ export class GitDelivery {
     ]).catch(() => [null, null, null, null] as const);
     if (!evidence || !detailed || !repository || queued === null) return review("protections_unverified");
     let approval: RunDelivery["approval"];
-    if (this.approvals && (owner || stored)) {
+    // A pending approval from a stricter mode does not hold a run once its mode no longer asks for one.
+    if (this.approvals && owner) {
       const asked = await this.ownerApproval(run, prUrl, candidate, detailed.head.sha, evidence.revision);
       if (asked.state === "rejected") return rejected(asked.approval);
       if (asked.state === "approved") approval = asked.approval;
@@ -798,12 +799,12 @@ export class GitDelivery {
   }
 
   /** Records the local owner's decision for the approval this delivery is waiting on. False when it no longer matches. */
-  async decideApproval(run: RunRecord, input: { outcome: "approved" | "rejected"; candidateSha: string; policyRevision: string }): Promise<boolean> {
+  async decideApproval(run: RunRecord, input: { outcome: "approved" | "rejected"; candidateSha: string; policyRevision: string; approvalId: string }): Promise<boolean> {
     const { delivery } = run;
     const stored = delivery?.approval;
     if (!this.approvals || !run.gitPlan || delivery?.state !== "review" || delivery.reason !== "human_approval_required" ||
         !stored || !delivery.prUrl || delivery.sha !== input.candidateSha ||
-        stored.policyRevision !== input.policyRevision) return false;
+        stored.policyRevision !== input.policyRevision || stored.id !== input.approvalId) return false;
     const entry = await this.approvals.decide({
       id: stored.id, scope: this.approvalScope(run, delivery.prUrl), candidateSha: input.candidateSha, policyRevision: input.policyRevision,
       outcome: input.outcome, approverRef: "owner", observation: { candidateSha: input.candidateSha, policyRevision: input.policyRevision },
