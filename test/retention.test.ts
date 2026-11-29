@@ -433,7 +433,8 @@ describe("error messages redact credentials before they are stored", () => {
     failure = {};
     status = "running";
     const port: AgentPort = {
-      async create() { if (failure.create) throw new Error(failure.create); return { id: "agent-1" }; },
+      // A refusal from the daemon is a definite failure; an unknown error would keep the run recoverable.
+      async create() { if (failure.create) throw Object.assign(new Error(failure.create), { name: "DaemonRpcError" }); return { id: "agent-1" }; },
       async snapshot(id): Promise<AgentSnapshot> {
         return { id, status, lastError: status === "error" ? (failure.agent ?? null) : null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
       },
