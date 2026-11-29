@@ -142,10 +142,16 @@ export const runsState = z.strictObject({ runs: z.array(runRecord) }).refine(
 );
 export type RunsState = z.infer<typeof runsState>;
 
+/** An absolute local path: a drive or a root. A network share (UNC) or a device path is refused because using it can start a network login. */
+export const localAbsolutePath = z.string().min(1).max(1024).refine(
+  value => /^(?:[A-Za-z]:[\\/]|\/(?![\\/]))/.test(value) && !value.includes(String.fromCharCode(0)),
+  "The working directory must be an absolute local path.",
+);
+
 export const runSubmitInput = z.strictObject({
   prompt: z.string().trim().min(1).max(20_000),
   title: z.string().trim().min(1).max(100).optional(),
-  cwd: z.string().min(1),
+  cwd: localAbsolutePath,
   role: reference.default("developer"),
   capability: capability.default("implement"),
   complexity: z.enum(["low", "medium", "high"]).optional(),
