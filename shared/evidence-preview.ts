@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { defineZelqioRpc } from "./rpc";
 
 const sha = z.string().refine(value =>
   (value.length === 40 || value.length === 64) && !/[^0-9a-f]/.test(value) && /[1-9a-f]/.test(value),
@@ -51,3 +52,35 @@ export interface EvidencePreviewProjection {
   };
   ready: boolean;
 }
+
+const projectedCheck = z.strictObject({
+  command: z.string(),
+  required: z.boolean(),
+  status: z.enum([...result.options, "stale", "unknown"]),
+  hasStaleEvidence: z.boolean(),
+  limitations: z.array(limitation),
+});
+const projection = z.strictObject({
+  candidateSha: sha,
+  evidence: z.strictObject({ local: z.array(projectedCheck), ci: z.array(projectedCheck) }),
+  preview: z.strictObject({ health: z.enum([...observedHealth.options, "stale"]), observedAt: timestamp.nullable() }),
+  ready: z.boolean(),
+}) satisfies z.ZodType<EvidencePreviewProjection>;
+
+const evidencePreviewData = z.discriminatedUnion("available", [
+    z.strictObject({
+      available: z.literal(true),
+      deliveryState: z.string(),
+      prUrl: z.string().optional(),
+      projection,
+    }),
+    z.strictObject({ available: z.literal(false), reason: z.literal("no_candidate") }),
+  ]);
+export type EvidencePreviewData = z.infer<typeof evidencePreviewData>;
+
+/** The run id is the only input: the candidate SHA always comes from the run record, never from the caller. */
+export const evidencePreviewRpc = defineZelqioRpc({
+  name: "evidence.preview",
+  input: z.strictObject({ runId: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/) }),
+  data: evidencePreviewData,
+});

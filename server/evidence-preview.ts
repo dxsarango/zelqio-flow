@@ -1,4 +1,5 @@
-import { evidencePreviewInput, type EvidencePreviewInput, type EvidencePreviewProjection } from "../shared/evidence-preview";
+import { evidencePreviewInput, type EvidencePreviewInput, type EvidencePreviewProjection, type EvidencePreviewData } from "../shared/evidence-preview";
+import type { RunRecord } from "../shared/runs";
 
 type EvidenceItem = EvidencePreviewInput["evidence"][number];
 type Check = EvidencePreviewInput["policy"]["checks"][number];
@@ -79,4 +80,38 @@ export function projectEvidencePreview(rawInput: unknown, clock: () => number): 
     ready: required.length > 0 && required.every(check => check.status === "PASS") &&
       (!input.policy.requireHealthyPreview || preview.health === "healthy"),
   };
+}
+
+/** Delivery states in which the pull request's checks are known to have settled in the candidate's favor. */
+const CHECKS_PASSED = new Set(["merged", "integrated"]);
+
+/**
+ * Projects the evidence the plugin already holds for a run's delivered candidate. Reads the run record only:
+ * no GitHub, no commands, no writes. The SHA comes from the run. Returns null when the run has no candidate.
+ */
+export function projectRunEvidence(run: RunRecord, clock: () => number): Extract<EvidencePreviewData, { available: true }> | null {
+  const delivery = run.delivery;
+  if (!delivery?.sha) return null;
+  const date = new Date(run.updatedAt).toISOString();
+  const outcome = run.outcome?.state;
+  const evidence: EvidenceItem[] = [
+    { kind: "local", command: "agent outcome", sha: delivery.sha, date, limitations: ["partial_coverage"],
+      result: outcome === "needs_review" ? "BLOCKED" : outcome === "ok" ? "PASS" : "NOT_RUN" },
+    { kind: "ci", command: "pull request checks", sha: delivery.sha, date, limitations: [],
+      result: CHECKS_PASSED.has(delivery.state) ? "PASS" : delivery.state === "blocked" ? "BLOCKED" : "NOT_RUN" },
+  ];
+  const projection = projectEvidencePreview({
+    candidateSha: delivery.sha,
+    evidence,
+    preview: [],
+    policy: {
+      checks: [
+        { kind: "local", command: "agent outcome", required: true },
+        { kind: "ci", command: "pull request checks", required: true },
+      ],
+      requireHealthyPreview: false,
+      previewMaxAgeMs: 1,
+    },
+  }, clock);
+  return { available: true, deliveryState: delivery.state, ...(delivery.prUrl ? { prUrl: delivery.prUrl } : {}), projection };
 }

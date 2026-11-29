@@ -30,6 +30,8 @@ import { statusRpc } from "./shared/status";
 import { usageListRpc } from "./shared/usage";
 import { routingPreviewRpc } from "./shared/routing-preview";
 import { ZelqioError } from "./shared/errors";
+import { evidencePreviewRpc } from "./shared/evidence-preview";
+import { projectRunEvidence } from "./server/evidence-preview";
 
 /** How often waiting and running runs are looked at. Overridable only through the environment, for tests. */
 const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. Do not delegate trivial work.";
@@ -178,6 +180,14 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, runsCancelRpc, async (input, { paseo }) => {
     await ready(paseo);
     return runs.cancel(input.id);
+  });
+
+  // Read-only: projects what the run record already holds. No GitHub, no commands, no writes.
+  handleZelqio(server, evidencePreviewRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    const run = (await runs.list()).find(item => item.id === input.runId);
+    if (!run) throw new ZelqioError("not_found", "The run does not exist.");
+    return projectRunEvidence(run, Date.now) ?? { available: false, reason: "no_candidate" } as const;
   });
 
   // The server records an unverified local owner confirmation.
