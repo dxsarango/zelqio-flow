@@ -1688,6 +1688,15 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: Permisos solo como attention/pendingPermissions, sin prueba en Paseo real",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "real",
+          "command": "Run coordinador real de Zelqio Flow (run-4580172f) con dos tareas delegadas (developer y assistant) en worktrees propios",
+          "result": "PASS",
+          "sha": "47e76874df5f74a7557abe0d0c90ab710752b225",
+          "date": "2026-11-29",
+          "notes": "Delegación multiagente real: los hijos se entregaron, se integraron en serie en la rama del coordinador, el coordinador recibió el informe y las retiradas se completaron; el diff consolidado se revisó y se corrigió antes de integrar (#107)",
+          "limitations": "Un primer intento falló por una operación de retirada pendiente, corregido en #87, #92, #93 y #106; los permisos nativos en Paseo real quedaron sin interrupciones gracias al modo de revisión automática del proveedor"
         }
       ],
       "owner": "orchestrator",
@@ -2308,6 +2317,15 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: projectEvidencePreview no se usa en producción; sin plan proporcional ni estado N/A",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #107 con CI sobre el SHA exacto",
+          "result": "PASS",
+          "sha": "47e76874df5f74a7557abe0d0c90ab710752b225",
+          "date": "2026-11-29",
+          "notes": "RPC de solo lectura evidence.preview: el candidato sale del registro de la ejecución, no llama a GitHub ni ejecuta comandos y no proyecta el fin del agente como un check local aprobado",
+          "limitations": "Sin checks locales recogidos ni plan proporcional; sin UI que lo muestre"
         }
       ],
       "owner": "orchestrator",
