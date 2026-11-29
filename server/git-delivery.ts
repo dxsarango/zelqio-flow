@@ -890,6 +890,19 @@ export class GitDelivery {
     }
   }
 
+  /**
+   * On Windows a removed checkout can leave its dependency install behind (long paths, locks). Once the retirement is
+   * settled and the directory is no longer a checkout (no ".git" link), only its top-level node_modules is deleted:
+   * a reproducible install the retirement check already accepted. Nothing else in the directory is touched.
+   */
+  private async dropDependencyResidue(cwd: string): Promise<void> {
+    try {
+      const entries = await readdir(cwd);
+      if (entries.includes(".git") || !entries.includes("node_modules")) return;
+      await rm(join(cwd, "node_modules"), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch { /* the residue stays; it never blocks the retirement */ }
+  }
+
   async retire(run: RunRecord, inactive: () => Promise<boolean>): Promise<boolean> {
     const plan = run.gitPlan;
     const deliveryState = run.delivery?.state;
@@ -944,6 +957,7 @@ export class GitDelivery {
           if (!await check()) block("retirement_unverified");
           await this.git(plan.source, "worktree", "remove", "--", plan.cwd!);
         });
+      await this.dropDependencyResidue(plan.cwd!);
       return true;
     } catch {
       return false;
