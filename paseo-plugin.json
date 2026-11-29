@@ -3,6 +3,6 @@
   "name": "Zelqio Flow",
   "description": "Orchestration on top of Paseo: picks among the models you authorize, coordinates native agents, reassigns or waits when a provider reaches its limit, and delivers through Git.",
   "requirements": {
-    "paseo": ">=0.17.4 <0.18.0"
+    "paseo": ">=0.17.4 <0.19.0"
   }
 }

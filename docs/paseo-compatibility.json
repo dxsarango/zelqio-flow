@@ -1,0 +1,10 @@
+{
+  "plugin": "zelqio-flow",
+  "verified": [
+    { "version": "0.17.4", "date": "2026-11-27", "evidence": "Daemon habitual del propietario: instalación en modo desarrollo y pruebas reales (S11-T08)" },
+    { "version": "0.17.5", "date": "2026-11-26", "evidence": "Sondas aisladas S00 (docs/evidence/S00-paseo-0.17.5-probes.md) y typecheck, lint y 610 pruebas con su SDK" },
+    { "version": "0.17.6", "date": "2026-11-28", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK" },
+    { "version": "0.18.0", "date": "2026-11-29", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK (docs/evidence/S11-paseo-0.18-compatibility.md)" },
+    { "version": "0.18.1", "date": "2026-11-29", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK (docs/evidence/S11-paseo-0.18-compatibility.md)" }
+  ]
+}
