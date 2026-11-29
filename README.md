@@ -22,3 +22,9 @@ El repositorio raíz es el plugin de Paseo (`paseo-plugin.json`, `index.client.t
 - `node tools/serve-app.mjs <app-dist> <puerto> <host:puerto-daemon>` sirve la app web preconectada al daemon aislado para validar la interfaz.
 - El plugin ofrece: ejecuciones con reasignación y reanudación por cuota (`zelqio.runs.submit/list/cancel`), enrutado automático al crear, delegación a agentes nativos con dependencias, esfuerzo de razonamiento, roles propios, panel de ejecuciones, Power Management opcional y ajustes globales. La prueba extremo a extremo se reproduce con `node poc/e2e/run.mjs` (ver la evidencia). Las ejecuciones de escritura trabajan en su propio worktree nativo y entregan por Git (local, PR, fork o directo) según el modo de trabajo, con fusión solo sobre el SHA con checks verdes y sin bypass.
 
+
+## Estado del dogfooding supervisado
+Zelqio Flow ya se usa para desarrollarse a sí mismo bajo un coordinador supervisor; varios PR (por ejemplo #89, #94, #95 y #99) se desarrollaron así y constan en [`planning/tasks.json`](planning/tasks.json).
+- **Verificado:** delegación de trabajo real a agentes nativos de Claude y Codex con revisión independiente de otro proveedor; reasignación ante un agotamiento natural de la cuota de Claude (un run real pasó a Codex y terminó entregado, S05-T04 en `planning/tasks.json`); entrega por PR y retirada de worktrees sin fuerza y solo con árbol limpio (S11-T07, probada con Git real en repositorios temporales); aprobación local del propietario en Review First (S07-T01, PR #102 y #103).
+- **Pendiente:** esperar y reanudar el mismo agente tras un restablecimiento natural de cuota; la ruta verificada por revisión nativa de GitHub (Tier 1); la revisión integrada de la interfaz (S08-T04) y la validación visual del propietario.
+- **Límite:** la aprobación local no verifica quién decide.
