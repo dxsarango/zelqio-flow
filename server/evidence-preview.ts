@@ -96,7 +96,8 @@ export function projectRunEvidence(run: RunRecord, clock: () => number): Extract
   const outcome = run.outcome?.state;
   const evidence: EvidenceItem[] = [
     { kind: "local", command: "agent outcome", sha: delivery.sha, date, limitations: ["partial_coverage"],
-      result: outcome === "needs_review" ? "BLOCKED" : outcome === "ok" ? "PASS" : "NOT_RUN" },
+      // The agent finishing is not a local check: the plugin holds no local check results, so this never reads as PASS.
+      result: outcome === "needs_review" ? "BLOCKED" : "NOT_RUN" },
     { kind: "ci", command: "pull request checks", sha: delivery.sha, date, limitations: [],
       result: CHECKS_PASSED.has(delivery.state) ? "PASS" : delivery.state === "blocked" ? "BLOCKED" : "NOT_RUN" },
   ];

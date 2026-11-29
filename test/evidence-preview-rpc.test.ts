@@ -80,7 +80,7 @@ describe("evidence.preview RPC", () => {
         available: true, deliveryState: "integrated", prUrl: "https://github.com/o/r/pull/1",
         projection: {
           candidateSha: SHA, ready: true,
-          evidence: { local: [{ status: "PASS", limitations: ["partial_coverage"] }], ci: [{ status: "PASS" }] },
+          evidence: { local: [{ status: "NOT_RUN", limitations: ["partial_coverage"] }], ci: [{ status: "PASS" }] },
         },
       },
     });
