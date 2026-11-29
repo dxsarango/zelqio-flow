@@ -3323,6 +3323,15 @@
           "date": "2026-11-29",
           "notes": "Compatibilidad con Paseo 0.18.0 y 0.18.1 verificada sin cambios de código del plugin; rango del manifiesto >=0.17.4 <0.19.0 respaldado por docs/paseo-compatibility.json y una prueba que impide declarar rangos sin evidencia; política en docs/COMPATIBILITY.md",
           "limitations": "No se probó la interfaz en un cliente 0.18.0 ni la combinación exacta cliente 0.18.0 con daemon 0.17.4; la comprobación visual queda para el propietario"
+        },
+        {
+          "kind": "manual",
+          "command": "Validación del propietario en el cliente iOS 0.18.0 con el daemon habitual 0.17.4 tras la recarga del plugin en ad36901",
+          "result": "PASS",
+          "sha": "ad36901d448a23ef903c70789f2ef1f43fbad36b",
+          "date": "2026-11-29",
+          "notes": "El propietario confirmó que Zelqio Flow vuelve a funcionar correctamente desde iOS 0.18.0: cierra la comprobación visual y la combinación cliente 0.18.0 con daemon 0.17.4",
+          "limitations": "Sin captura ni detalle por pantalla; el cliente de escritorio y el daemon 0.18.x no se probaron con interfaz real"
         }
       ],
       "owner": "orchestrator",

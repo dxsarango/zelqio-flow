@@ -40,8 +40,12 @@ Hallazgo del arnés (no de Paseo): desde #99 una reanudación exige una muestra 
 
 Compositor y routing (S5, Automatic nativo y selección), delegación (D1–D7), RPC (todos los `zelqio.*` usados por los escenarios), cuotas (S2–S7, D4, D7), hooks (`agent.create.before/after`, `agent.open.before` con herramientas, `agent.turn.after`) y SDK de servidor: probados en daemon real. Componentes de interfaz: **compilan y se empaquetan contra los tipos de cliente 0.18.x**, pero no se ejecutó la interfaz en un cliente 0.18.0.
 
+## Validación del propietario
+
+2026-11-29: el propietario confirmó que Zelqio Flow vuelve a funcionar correctamente desde el cliente iOS 0.18.0 con el daemon habitual 0.17.4, tras la recarga del plugin en `ad36901`. Queda cerrada la comprobación visual y la combinación exacta cliente 0.18.0 con daemon 0.17.4.
+
 ## Limitaciones
 
-- El cliente iOS 0.18.0 no se puede automatizar aquí. Hace falta la comprobación visual del propietario tras la recarga del plugin (que el plugin deje de aparecer como fallido y que los ajustes y la lista de ejecuciones se abran).
-- El daemon habitual sigue en 0.17.4: la combinación cliente 0.18.0 con daemon 0.17.4 se apoya en que el rango del manifiesto incluye ambos, no en una prueba de esa combinación exacta.
+- La confirmación del propietario es general (el plugin deja de aparecer como fallido y funciona); no hay detalle por pantalla ni captura.
+- El cliente de escritorio y un daemon 0.18.x con interfaz real no se probaron; el daemon 0.18.x se probó por RPC y E2E aislados.
 - Los parches futuros de 0.18 quedan cubiertos por el rango y deben verificarse con `tools/check-paseo-compat.mjs` y el procedimiento de `docs/COMPATIBILITY.md`.
