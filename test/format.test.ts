@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dateFormatter, groupRunsUnderParents } from "../client/format";
+import { dateFormatter, groupRunsUnderParents, ownerDecisionInput } from "../client/format";
 
 describe("date formatting on engines with partial Intl support", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -46,5 +46,20 @@ describe("grouping delegated runs under their coordinator", () => {
   it("indents nested levels and never drops or repeats a run, even with a cycle", () => {
     expect(order([run("g", "c"), run("c", "p"), run("p")])).toEqual(["0:p", "1:c", "2:g"]);
     expect(order([run("a", "b"), run("b", "a")]).sort()).toEqual(["0:a", "1:b"].sort());
+  });
+});
+
+describe("ownerDecisionInput", () => {
+  const sha = "a".repeat(40);
+  const waiting = { id: "run-1", delivery: { state: "review", reason: "human_approval_required", sha, approval: { id: "ap-1", policyRevision: "rev-1" } } };
+  it("builds the RPC input from the run's delivery", () => {
+    expect(ownerDecisionInput(waiting, "rejected")).toEqual({ runId: "run-1", outcome: "rejected", candidateSha: sha, policyRevision: "rev-1", approvalId: "ap-1" });
+  });
+  it("offers nothing for other states or incomplete deliveries", () => {
+    expect(ownerDecisionInput({ id: "r" }, "approved")).toBeNull();
+    expect(ownerDecisionInput({ id: "r", delivery: { ...waiting.delivery, state: "checks" } }, "approved")).toBeNull();
+    expect(ownerDecisionInput({ id: "r", delivery: { ...waiting.delivery, reason: "review_deferred" } }, "approved")).toBeNull();
+    expect(ownerDecisionInput({ id: "r", delivery: { state: "review", reason: "human_approval_required", sha } }, "approved")).toBeNull();
+    expect(ownerDecisionInput({ id: "r", delivery: { ...waiting.delivery, sha: undefined } }, "approved")).toBeNull();
   });
 });
