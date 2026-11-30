@@ -4,8 +4,10 @@ import { ZelqioError } from "../shared/errors";
 import type { PurgeResult } from "../shared/local-state";
 import type { RunRecord, RunsState } from "../shared/runs";
 import type { RetentionPolicy } from "../shared/settings";
+import { ApprovalRequests } from "./approval-requests";
 import type { AttemptJournal } from "./attempt-journal";
 import { evaluateRetention, exportFixtures, type ExportResult } from "./export-retention";
+import { GitOperationJournal } from "./git-operation-journal";
 import type { VersionedStore } from "./store";
 
 const DAY = 86_400_000;
@@ -78,6 +80,10 @@ export function planRetention(input: {
 export interface PurgeDeps {
   store: VersionedStore<RunsState>;
   attempts: AttemptJournal;
+  /** When given, resolved (applied or aborted) intents older than the finished-run limit are dropped. */
+  gitJournal?: GitOperationJournal;
+  /** When given, settled approvals older than the finished-run limit are dropped. */
+  approvals?: ApprovalRequests;
   policy: RetentionPolicy;
   now: number;
 }
@@ -103,8 +109,15 @@ export async function purgeFinished(deps: PurgeDeps): Promise<PurgeResult> {
     return { result: { removed: remove.size, cleared: clear.size, live }, next: { runs } };
   });
   const removedAttempts = await deps.attempts.forget(task => !outcome.live.has(task));
-  // The store keeps one previous copy; rewrite once so it no longer holds the prompts and results that were just removed.
-  if (outcome.removed || outcome.cleared) await deps.store.update(state => ({ result: undefined, next: state }));
+  // The store keeps one previous copy. Every pass (not only one that changed something) rewrites it when it still holds
+  // a run or a result the main file no longer has, so a pass interrupted between the two writes is finished by the next.
+  await deps.store.refreshBackup((backup, current) => {
+    const results = new Map(current.runs.map(run => [run.id, run.result]));
+    return backup.runs.some(run => !results.has(run.id) || (run.result !== null && results.get(run.id) === null));
+  });
+  const age = deps.policy.finishedDays * DAY;
+  await deps.gitJournal?.forgetResolved(age);
+  await deps.approvals?.forgetSettled(age);
   return { removedRuns: outcome.removed, clearedResults: outcome.cleared, removedAttempts };
 }
 
@@ -133,10 +146,23 @@ export function isStateFile(name: string): boolean {
  * Call it through `RunManager.maintain`. Paseo agents, worktrees, branches and the user's authorizations are untouched.
  */
 export async function deleteLocalState(deps: { directory: string; store: VersionedStore<RunsState>; attempts: AttemptJournal }) {
-  const [{ data }, journal] = await Promise.all([deps.store.load(), deps.attempts.read()]);
+  // A clean, valid read of every operational journal, without repair: an unreadable file or one from a newer version
+  // must never look like an empty one. Any failure refuses before anything is deleted.
+  let data: RunsState, journal: Awaited<ReturnType<AttemptJournal["read"]>>, intents: Awaited<ReturnType<GitOperationJournal["read"]>>;
+  try {
+    [data, journal, intents] = await Promise.all([
+      deps.store.update(current => ({ result: current })), deps.attempts.read(), new GitOperationJournal(deps.directory).read(),
+    ]);
+    await new ApprovalRequests(deps.directory).read();
+  } catch {
+    throw new ZelqioError("disabled", "Local state cannot be read cleanly (unreadable or written by a newer version), so nothing was deleted.");
+  }
   const unsettledTasks = new Set(journal.entries.filter(entry => entry.status !== "settled").map(entry => entry.task));
   if (unsettledTasks.size || data.runs.some(run => isBusy(run, unsettledTasks))) {
     throw new ZelqioError("disabled", "Runs are still active. Stop them or wait until they finish before deleting local data.");
+  }
+  if (intents.operations.some(operation => operation.status === "pending")) {
+    throw new ZelqioError("disabled", "A Git operation is still pending. Let it resolve before deleting local data.");
   }
   let deletedFiles = 0;
   for (const entry of await readdir(deps.directory, { withFileTypes: true })) {

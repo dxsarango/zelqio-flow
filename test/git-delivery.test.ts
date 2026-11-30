@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
-import { GitDelivery } from "../server/git-delivery";
+import { DeliveryBlocked, GitDelivery } from "../server/git-delivery";
 import { runGitCommand, type GitRunner } from "../server/git-runner";
 
 const runner = runGitCommand(60_000);
@@ -424,5 +424,48 @@ describe("Git delivery recovery of an interrupted retirement", { timeout: 240_00
     const second = await worktree(restarted, root, task("second", source));
     await writeFile(join(second.gitPlan.cwd!, "README.md"), "second change\n");
     expect(await restarted.deliver(second, defaultSettings())).toMatchObject({ state: "local" });
+  });
+});
+
+describe("pre-dispatch failures and uncertain polling", () => {
+  const open = async () => {
+    const state = await folder();
+    return { state, delivery: new GitDelivery(state, runner) };
+  };
+  const proposed = { repository: "repo", targetRef: "refs/heads/work", previousSha: "a".repeat(40), expectedSha: "b".repeat(40) };
+
+  it("aborts the intent when a check refuses before dispatch, so the next operation of the repository is not blocked", async () => {
+    const { state, delivery } = await open();
+    const effect = (id: string, observe: () => Promise<string>, apply: () => Promise<void>) =>
+      (delivery as unknown as { effect: (...args: unknown[]) => Promise<unknown> }).effect(id, proposed, observe, apply);
+    const status = async () => (JSON.parse(await readFile(join(state, "git-operation-intents.json"), "utf8")).data.operations as Array<{ status: string }>).map(entry => entry.status);
+
+    // The target moved after the intent was recorded.
+    await expect(effect("op-a", async () => "c".repeat(40), async () => undefined)).rejects.toThrow("operation_target_changed");
+    expect(await status()).toEqual(["aborted"]);
+    // The last check inside the operation refuses before the command runs.
+    await expect(effect("op-b", async () => proposed.previousSha, async () => { throw new DeliveryBlocked("remote_changed"); })).rejects.toThrow("remote_changed");
+    expect(await status()).toEqual(["aborted", "aborted"]);
+    // A command that failed after dispatch stays pending: its outcome is unknown.
+    await expect(effect("op-c", async () => proposed.previousSha, async () => { throw new Error("boom"); })).rejects.toThrow("operation_uncertain");
+    expect(await status()).toEqual(["aborted", "aborted", "pending"]);
+  });
+
+  it("stops polling an uncertain outcome after the retry budget, blocked with a clear reason and no nextAt", async () => {
+    const { delivery } = await open();
+    const outcome = (run: RunRecord) =>
+      (delivery as unknown as { outcome: (run: RunRecord, reason: string) => { reason: string; nextAt?: number; polls?: number } })
+        .outcome(run, "operation_uncertain");
+    let run = task("run-poll", await folder());
+    let last = outcome(run);
+    let looks = 0;
+    while (last.nextAt !== undefined && looks < 100) {
+      looks++;
+      run = { ...run, delivery: { state: "blocked", ...last } };
+      last = outcome(run);
+    }
+    expect(looks).toBe(10);
+    expect(last.reason).toBe("uncertain_retries_exhausted");
+    expect(last.nextAt).toBeUndefined();
   });
 });

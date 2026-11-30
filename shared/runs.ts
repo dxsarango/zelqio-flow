@@ -33,6 +33,8 @@ const runDelivery = z.strictObject({
   /** For a manual delivery: the exact commands the owner can run in the agent's checkout. */
   next: z.string().max(400).optional(),
   nextAt: epoch.optional(),
+  /** Consecutive looks at an uncertain outcome; bounded so the delivery cannot be polled forever. */
+  polls: z.number().int().nonnegative().optional(),
   retired: z.boolean().optional(),
   retained: z.boolean().optional(),
   /** The owner approval requested for this exact candidate and policy revision. Local confirmation: it does not verify who decided. */

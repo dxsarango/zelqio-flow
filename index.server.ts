@@ -9,6 +9,7 @@ import { delegationTools, type ChildSummary } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
+import { GitOperationJournal } from "./server/git-operation-journal";
 import { paseoAgentPort } from "./server/paseo-agent-port";
 import { platformPowerAdapter, PowerManager } from "./server/power-manager";
 import { paseoSnapshotSource, readCatalog } from "./server/providers";
@@ -75,10 +76,12 @@ export default function contribute(server: PluginServerContext) {
   const directory = stateDirectory();
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
+  const approvals = new ApprovalRequests(directory);
+  const gitJournal = new GitOperationJournal(directory);
   const git = new GitDelivery(directory, undefined, undefined, undefined, async run => {
     const saved = await readSettings();
     return saved ? settingsForRun(saved, run) : null;
-  }, new ApprovalRequests(directory));
+  }, approvals);
   const runs = new RunManager({
     port: paseoAgentPort(api),
     store: runStore,
@@ -118,7 +121,7 @@ export default function contribute(server: PluginServerContext) {
   const purgeNow = async () => {
     const saved = await readSettings();
     if (!saved) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return runs.maintain(() => purgeFinished({ store: runStore, attempts, policy: saved.retention, now: Date.now() }));
+    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, policy: saved.retention, now: Date.now() }));
   };
   let lastPurge = 0;
   const purgeWhenDue = async () => {
