@@ -2122,6 +2122,15 @@
           "date": "2026-11-29",
           "notes": "Aprobación local del propietario en Review First: decisión ligada al SHA candidato, la revisión de política y el id de la aprobación; rechazo terminal; cabeza movida, caducidad o denegación de política detienen la fusión; el RPC deliveries.decide no acepta aprobador; acciones Aprobar y Rechazar en la lista",
           "limitations": "La confirmación es local y no verifica quién decide (límite documentado); falta la ruta verificada por revisión nativa de GitHub (Tier 1) y la validación visual del propietario"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #117 y #126 con CI sobre el SHA exacto; revisión independiente de Claude sobre el trabajo escrito por Codex (sin bloqueadores, cuatro hallazgos medios corregidos)",
+          "result": "PASS",
+          "sha": "573bd0b0c65af126d83a57370c48c8174104f4d7",
+          "date": "2026-11-30",
+          "notes": "Aprobaciones verificadas mediante revisiones nativas de GitHub: evaluador puro y cableado en la fusión (SHA exacto, cuentas de usuario distintas de la autora y de la de gh, permiso de escritura, relectura dentro del efecto de fusión); githubApprovalSuffices desactivado por defecto; la aprobación local requiere localApproval",
+          "limitations": "Probado con un gh simulado; no se puede distinguir a una persona de una cuenta de máquina con escritura; falta una prueba contra un repositorio real con revisiones requeridas"
         }
       ],
       "owner": "orchestrator",
@@ -2232,7 +2241,7 @@
       "role": "Developer",
       "risk": "high",
       "acceptance": "Flujo resultado-first y mínimos bloqueos autorizados; no publicación o gasto implícito",
-      "status": "todo",
+      "status": "in_progress",
       "evidence": [
         {
           "kind": "audit",
@@ -2242,9 +2251,18 @@
           "date": "2026-11-28",
           "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
           "limitations": "Lectura de código; sin ejecución"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #119 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow",
+          "result": "PASS",
+          "sha": "ea5152d60a42b0a49adf48d1d8d9e02a22f655bd",
+          "date": "2026-11-30",
+          "notes": "Paso 1 de Autopilot: es más estricto que Auto Merge (un cambio sin clasificar se detiene en revisión) y el texto de confirmación lista sus límites",
+          "limitations": "Faltan las iteraciones acotadas sobre bloqueos recuperables"
         }
       ],
-      "owner": null,
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
@@ -2483,6 +2501,15 @@
           "date": "2026-11-29",
           "notes": "8 hallazgos: corregidos el override de modo de sesión que saltaba Review First, la redacción de secretos (nombres con prefijo, JSON, URL con credenciales, más formatos de token), cwd absoluto y local en runs.submit, búsqueda de git, gh y powershell solo en PATH y bloqueo de entregas cuando la configuración del repositorio puede ejecutar programas; aceptados y documentados: estado local sin integridad frente a un agente del mismo usuario y aprobación local sin autenticación",
           "limitations": "Pasada 1 por lectura de código (no se leyeron git-operation-journal, coordination-journal, watchdog ni la interfaz línea a línea); queda una segunda pasada con otro proveedor; la búsqueda de ejecutables se probó con rutas simuladas y una entrega real en Windows"
+        },
+        {
+          "kind": "audit",
+          "command": "Auditoría de seguridad pasada 2, de solo lectura, ejecutada por un agente Codex independiente; correcciones en #121, #122 y #123 con CI sobre el SHA exacto",
+          "result": "PASS",
+          "sha": "05ad3ec2da7f35687d7504f51243fea641d66daf",
+          "date": "2026-11-30",
+          "notes": "10 hallazgos: corregidos la limpieza de residuos que podía seguir una junction, la adopción de agentes con padre como raíz, los intentos reservados tras un fallo de lanzamiento, el borrado total de estado ilegible, la purga interrumpida que dejaba datos en el respaldo y las intenciones Git sin ejecutar que bloqueaban el repositorio; la aprobación local solo autoriza con la concesión localApproval; aceptados y documentados el cambio de rama base del PR (límite de la API de GitHub); pendientes el SHA previo del push directo y el listado paginado sin conversaciones (S08-T04)",
+          "limitations": "Revisión estática; sin prueba contra un remoto real"
         }
       ],
       "owner": "orchestrator",
@@ -2501,9 +2528,19 @@
       "role": "QA",
       "risk": "high",
       "acceptance": "Crash, reinicio, timeouts, ediciones externas, relevo fallido, reset y suspensión. Sin duplicación o pérdida, journal reconciliado, lease obsoleto rechazado y bloqueo de energía liberado.",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "local",
+          "command": "npm run check; PR #125 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow",
+          "result": "PASS",
+          "sha": "203d0ff88d7a9599616395a8eb7444e87c5856a5",
+          "date": "2026-11-30",
+          "notes": "Inyección de fallos en los límites de persistencia de ejecuciones, reanudación, store, entrega, fusión y retirada, con aserciones sobre el número de efectos; encontró y corrigió dos defectos reales: una reanudación confirmada con el agente ya en marcha no registraba el evento, y un runs.json corrupto sin respaldo se sustituía en silencio por un estado vacío",
+          "limitations": "Simulaciones sobre fakes y Git real local; sin remoto real ni caídas reales del proceso"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
