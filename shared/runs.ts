@@ -163,7 +163,10 @@ export const runSubmitInput = z.strictObject({
 });
 
 export const runsSubmitRpc = defineZelqioRpc({ name: "runs.submit", input: runSubmitInput, data: runRecord });
-export const runsListRpc = defineZelqioRpc({ name: "runs.list", input: z.strictObject({}), data: z.strictObject({ runs: z.array(runRecord) }) });
+export const runsListRpc = defineZelqioRpc({
+  name: "runs.list", input: z.strictObject({}),
+  data: z.strictObject({ runs: z.array(runRecord), storageRecovery: z.literal("recovered_from_backup").optional() }),
+});
 export const runsCancelRpc = defineZelqioRpc({ name: "runs.cancel", input: z.strictObject({ id: reference }), data: runRecord });
 
 /** The caller never names the approver: the server records the decision as the local owner's, which is unverified. */
