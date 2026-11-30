@@ -132,7 +132,7 @@ export function exportRuns(runs: readonly RunRecord[]): ExportResult {
 
 /** The plugin's own state files. Settings live in Paseo; the Git project authorizations are the user's own and stay. */
 const STATE_STEMS = [
-  "runs", "attempts", "git-operation-intents", "git-delivery-plans", "routing-decisions", "approval-requests", "coordination-lease",
+  "runs", "attempts", "git-operation-intents", "git-delivery-plans", "routing-decisions", "approval-requests", "coordination-lease", "provider-exhaustion",
 ] as const;
 const VARIANT = /^(?:|\.bak|\.restore|\.tmp-.*|\.bak\.tmp-.*|\.corrupt-.*)$/;
 

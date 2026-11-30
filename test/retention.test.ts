@@ -289,7 +289,7 @@ describe("delete all local state", () => {
 
   it("recognizes only the plugin's state files, with their backups, temporary and corrupt copies", () => {
     for (const name of ["runs.json", "runs.json.bak", "runs.json.restore", "runs.json.tmp-1-2-3", "runs.json.bak.tmp-1-2-3", "runs.json.corrupt-123",
-      "attempts.json", "git-operation-intents.json.bak", "git-delivery-plans.json", "routing-decisions.json", "approval-requests.json", "coordination-lease.json"]) {
+      "attempts.json", "git-operation-intents.json.bak", "git-delivery-plans.json", "routing-decisions.json", "approval-requests.json", "coordination-lease.json", "provider-exhaustion.json", "provider-exhaustion.json.bak"]) {
       expect(isStateFile(name), name).toBe(true);
     }
     for (const name of ["git-projects.json", "runs.jsonx", "runs.txt", "notes.json", "myruns.json", "attempts", "runs.json.other"]) {

@@ -8,6 +8,7 @@ import type { SessionOverride, ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
 import type { AttemptJournal } from "./attempt-journal";
 import { chooseEffort, estimateComplexity } from "./effort";
+import type { ProviderExhaustion } from "./provider-exhaustion";
 import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
 import { classifyFailure, limitFromReply, redactSecrets } from "./quota-signal";
@@ -100,6 +101,8 @@ export interface RunManagerDeps {
   port: AgentPort;
   store: VersionedStore<RunsState>;
   attempts: AttemptJournal;
+  /** Providers found exhausted by earlier runs, so a new run does not start on one. Optional. */
+  exhaustion?: ProviderExhaustion;
   git?: GitDelivery;
   readCatalog(): Promise<ProviderCatalogData>;
   readUsage(): Promise<UsageSnapshot | null>;
@@ -481,7 +484,24 @@ export class RunManager {
   private async context() {
     const [settings, catalog, usage, roles] = await Promise.all([this.deps.readSettings(), this.deps.readCatalog(), this.deps.readUsage(), this.roles()]);
     if (!settings) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return { settings, catalog, usage, roles };
+    return { settings, catalog, usage, roles, remembered: await this.rememberedLimits(usage) };
+  }
+
+  /** Providers an earlier run found exhausted that are still excluded, unless Paseo has since reported fresh quota for them. */
+  private async rememberedLimits(usage: UsageSnapshot | null): Promise<Record<string, number>> {
+    if (!this.deps.exhaustion) return {};
+    try {
+      const active = await this.deps.exhaustion.active();
+      const quotas = providerQuotas(usage, this.clock());
+      const recovered = Object.keys(active).filter(id => {
+        const quota = quotas.get(id);
+        return quota?.status === "fresh" && quota.observedAt !== undefined && quota.observedAt > active[id] && (quota.remainingPct ?? 0) > 0;
+      });
+      if (recovered.length) await this.deps.exhaustion.clear(recovered);
+      return Object.fromEntries(Object.entries(active).filter(([id]) => !recovered.includes(id)));
+    } catch {
+      return {}; // An unreadable record never blocks routing.
+    }
   }
 
   private choose(
@@ -492,8 +512,11 @@ export class RunManager {
     const role = resolveRoles(ctx.roles).find(entry => entry.id === run.role);
     if (!role) throw new ZelqioError("invalid_input", `Unknown role: ${run.role}`);
     const settings = settingsForRun(ctx.settings, run);
+    // The provider a run is continuing on is judged by the run's own record (its wait), not by what earlier runs saw.
+    const { [options.continuity?.provider ?? ""]: _own, ...remembered } = ctx.remembered;
+    void _own;
     const models = deriveModelFacts({
-      catalog: ctx.catalog, settings, usage: ctx.usage, now: this.clock(), suspended: options.suspended ?? run.suspended,
+      catalog: ctx.catalog, settings, usage: ctx.usage, now: this.clock(), suspended: { ...remembered, ...(options.suspended ?? run.suspended) },
     });
     return route({
       catalog: ctx.catalog, settings, role, capability: run.capability, models,
@@ -907,6 +930,8 @@ ${childReport(children)}` : "");
     // A short margin after the reset, so the first request is not sent at the very second the window opens.
     const resumeAt = base + (hintedReset !== undefined || reportedReset !== undefined ? 30_000 : 0);
     const suspended = { ...run.suspended, [current.provider]: now };
+    // A transient rate limit says nothing about the plan's quota, so only a real limit is remembered for the next runs.
+    if (!transient) await this.deps.exhaustion?.remember(current.provider, hintedReset ?? reportedReset).catch(() => undefined);
     let working = this.note({ ...run, suspended, handledError: redactSecrets(message) }, "exhausted", {
       provider: current.provider, model: current.model, agentId: current.agentId, ...(fromReply ? { note: "from the last reply" } : {}),
     });
@@ -997,6 +1022,7 @@ ${childReport(children)}` : "");
         await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
         return;
       }
+      await this.deps.exhaustion?.clear([current.provider]).catch(() => undefined);
       await this.save(this.confirmResume(marked));
       return;
     }

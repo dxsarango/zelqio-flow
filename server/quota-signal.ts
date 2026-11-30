@@ -21,24 +21,24 @@ const QUOTA_CODE = /^(usage_limit|quota|insufficient_quota)/i;
 const RATE_CODE = /^(rate_limit|too_many_requests|overloaded)/i;
 
 const UNIT_MS: Record<string, number> = { second: 1000, minute: 60_000, hour: 3_600_000, day: 86_400_000 };
-const MAX_HORIZON_MS = 7 * 86_400_000;
+const MAX_HORIZON_MS = 30 * 86_400_000;
 
-/** Reads "in 2 hours 15 minutes", "in 45m" or an ISO timestamp near a reset hint, up to a week ahead. */
+/** Reads "in 2 hours 15 minutes", "in 45m" or an ISO timestamp near a reset hint, capped at 30 days. */
 function resetTime(text: string, now: number): number | undefined {
   const iso = /(?:reset|resets|retry|available|until)[^0-9]{0,24}(\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)/i.exec(text);
   if (iso) {
     const time = Date.parse(iso[1]);
     if (Number.isFinite(time) && time > now && time - now <= MAX_HORIZON_MS) return time;
   }
-  const relative = /(?:in|after)\s+((?:\d+\s*(?:d|days?|h|hours?|hrs?|m|min|minutes?|s|sec|seconds?)\s*(?:and\s*)?)+)/i.exec(text);
+  const relative = /(?:in|after)\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|min|m|seconds?|sec|s)\s*(?:and\s*)?)+)/i.exec(text);
   if (!relative) return undefined;
   let total = 0;
-  for (const [, amount, unit] of relative[1].matchAll(/(\d+)\s*(d|days?|h|hours?|hrs?|m|min|minutes?|s|sec|seconds?)/gi)) {
+  for (const [, amount, unit] of relative[1].matchAll(/(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|min|m|seconds?|sec|s)/gi)) {
     const lower = unit.toLowerCase();
     const key = lower.startsWith("d") ? "day" : lower.startsWith("h") ? "hour" : lower.startsWith("m") ? "minute" : "second";
     total += Number(amount) * UNIT_MS[key];
   }
-  return total > 0 && total <= MAX_HORIZON_MS ? now + total : undefined;
+  return total > 0 ? now + Math.min(total, MAX_HORIZON_MS) : undefined;
 }
 
 /**
