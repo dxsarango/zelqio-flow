@@ -155,6 +155,8 @@ export function route(request: RoutingRequest): RoutingDecision {
       ranked.push({
         target,
         score: [
+          // A role that prefers its own order ranks by candidate position before any quota or provider tier.
+          ...(role.preferOrder && role.candidates.length > 0 ? [Math.max(0, preference)] : []),
           fresh ? 0 : 1,
           setting.use === "primary" ? 0 : 1,
           ...score,

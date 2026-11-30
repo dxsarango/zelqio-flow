@@ -166,6 +166,70 @@ describe("deterministic routing", () => {
   });
 });
 
+describe("a role that prefers its own candidate order", () => {
+  // "cheap" is auxiliary with unknown quota; "main" is primary with fresh quota.
+  const preferring = (strategy: "economy" | "balanced" | "quality_first" | "custom", preferOrder: boolean, candidates = [{ provider: "cheap" }, { provider: "main" }]) =>
+    request({
+      allowUnknownQuota: true,
+      catalog: { providers: [provider("main", "m"), provider("cheap", "c")], generatedAt: "2026-11-26" },
+      settings: { ...defaultSettings(), strategy, providers: { main: { use: "primary", funding: "free" }, cheap: { use: "auxiliary", funding: "free" } } },
+      role: { ...developer, candidates, ...(preferOrder ? { preferOrder } : {}) },
+      models: new Map([
+        ["main", new Map<string, RoutingModelFacts>([["m", { ...verified, quality: 1 }]])],
+        ["cheap", new Map<string, RoutingModelFacts>([["c", { ...verified, quota: undefined }]])],
+      ]),
+    });
+  const order = (input: RoutingRequest) => route(input).ranked.map(({ provider: id }) => id);
+
+  it("puts the auxiliary provider with unknown quota first and keeps the fresh primary as fallback", () => {
+    expect(order(preferring("balanced", true))).toEqual(["cheap", "main"]);
+  });
+
+  it("keeps today's ranking when the flag is absent or false", () => {
+    expect(order(preferring("balanced", false))).toEqual(["main", "cheap"]);
+    const explicitFalse = preferring("balanced", false);
+    explicitFalse.role = { ...explicitFalse.role, preferOrder: false };
+    expect(route(explicitFalse)).toEqual(route(preferring("balanced", false)));
+  });
+
+  it("skips an excluded first candidate and still enforces the unknown-quota rule", () => {
+    const exhausted = preferring("balanced", true);
+    exhausted.models = new Map([...exhausted.models, ["cheap", new Map([["c", { ...verified, quota: { status: "exhausted" as const, remainingPct: 0 } }]])]]);
+    expect(route(exhausted).selected?.provider).toBe("main");
+    const off = preferring("balanced", true);
+    off.settings.providers.cheap = { use: "off", funding: "free" };
+    expect(route(off).selected?.provider).toBe("main");
+    const strict = preferring("balanced", true);
+    strict.allowUnknownQuota = false;
+    expect(route(strict).selected?.provider).toBe("main");
+    expect(route(strict).excluded).toContainEqual({ target: { provider: "cheap", model: "c" }, reason: "quota_unknown" });
+  });
+
+  it("behaves the same under every strategy and does nothing without candidates", () => {
+    for (const strategy of ["economy", "balanced", "quality_first", "custom"] as const) {
+      expect(order(preferring(strategy, true))).toEqual(["cheap", "main"]);
+      expect(order(preferring(strategy, true, [{ provider: "main" }, { provider: "cheap" }]))).toEqual(["main", "cheap"]);
+      expect(order(preferring(strategy, true, []))).toEqual(order(preferring(strategy, false, [])));
+    }
+  });
+
+  it("is carried by resolveRoles only for roles with candidates, and old settings still parse", () => {
+    const roles = resolveRoles({
+      overrides: { reviewer: { candidates: [{ provider: "cheap" }], preferOrder: true }, qa: { preferOrder: true }, developer: {} },
+      custom: [
+        { id: "scout", kind: "custom", label: "Scout", capabilities: ["review"], candidates: [{ provider: "cheap" }], preferOrder: true },
+        { id: "empty", kind: "custom", label: "Empty", capabilities: ["review"], candidates: [], preferOrder: true },
+      ],
+    });
+    const flag = (id: string) => roles.find((role) => role.id === id)?.preferOrder;
+    expect(flag("reviewer")).toBe(true);
+    expect(flag("scout")).toBe(true);
+    expect(flag("qa")).toBeUndefined();
+    expect(flag("empty")).toBeUndefined();
+    expect(flag("developer")).toBeUndefined();
+  });
+});
+
 describe("a ready provider without valid models", () => {
   it("is reported as having no models and is never a target, whatever the role or settings say", () => {
     const input = request({
