@@ -30,7 +30,7 @@ class FakePaseo implements AgentPort {
   failCreate = false;
 
   async create(input: CreateAgentInput) {
-    if (this.failCreate) throw new Error("create failed");
+    if (this.failCreate) throw Object.assign(new Error("create failed"), { name: "DaemonRpcError" });
     const known = this.byKey.get(input.key);
     if (known) return { id: known };
     this.created.push(input);
