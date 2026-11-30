@@ -602,8 +602,9 @@ export class GitDelivery {
       !/(?:^|\/)(?:setup|config|hooks|fixtures\/credentials)(?:[./]|$)/i.test(path));
     const sensitive = files.some(path => /^(?:\.github\/|\.git|\.paseo|package(?:-lock)?\.json|.*(?:^|\/)(?:auth|security|payments?|migrations?)(?:[./_-]|$))/i.test(path));
     const experience = settings.mode === "smart_review" && files.some(path => /^(?:client|ui|frontend)\/|\.css$/i.test(path));
+    // Autopilot keeps an unclassifiable non-documentation file "unknown", so it is stricter than Auto Merge, where it counts as low.
     const risk: DeliveryDecisionInput["risk"] = sensitive ? "sensitive" : low ? "low" : experience ? "reversible_experience"
-      : settings.mode === "smart_review" ? "unknown" : "low";
+      : settings.mode === "smart_review" || settings.mode === "autopilot" ? "unknown" : "low";
     const deferred = target.grant.deferred;
     const bound = deferred?.taskId === run.id && deferred.sha === candidate && deferred.destination === destination && deferred.expiresAt > now
       ? { scope, state: "active" as const, expiresAt: deferred.expiresAt } : null;
