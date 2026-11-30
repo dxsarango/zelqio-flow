@@ -156,8 +156,11 @@ describe("resolveSettings: session > project > global", () => {
     // Without a project mode the global mode is the ceiling.
     expect(resolveSettings(settings(), { session: { mode: "auto_merge" } }).values.mode).toBe("review_first");
     expect(resolveSettings(settings({ mode: "autopilot" }), { session: { mode: "auto_merge" } }).values.mode).toBe("auto_merge");
-    // A mode that is not elevated is always allowed.
-    expect(resolveSettings(settings(), { session: { mode: "smart_review" } }).values.mode).toBe("smart_review");
+    // Smart Review acts without a person for some deliveries, so it is above Review First too.
+    expect(resolveSettings(settings(), { session: { mode: "smart_review" } }).values.mode).toBe("review_first");
+    expect(resolveSettings(settings({ mode: "smart_review" }), { session: { mode: "smart_review" } }).values.mode).toBe("smart_review");
+    expect(resolveSettings(settings({ mode: "auto_merge" }), { session: { mode: "smart_review" } }).values.mode).toBe("smart_review");
+    expect(resolveSettings(settings({ mode: "smart_review" }), { session: { mode: "auto_merge" } }).values.mode).toBe("smart_review");
   });
 
   it("an unconfirmed project elevation does not become a ceiling for a session either", () => {
@@ -174,7 +177,7 @@ describe("resolveSettings: session > project > global", () => {
   });
 
   it("builds the settings a run uses and the values it records", () => {
-    const global = settings({ remoteAuthorization: "per_project", projects: { [WORK]: project({ git: { workflow: "pull_request" }, strategy: "economy" }) } });
+    const global = settings({ mode: "auto_merge", remoteAuthorization: "per_project", projects: { [WORK]: project({ git: { workflow: "pull_request" }, strategy: "economy" }) } });
     const run = { cwd: WORK, overrides: { mode: "smart_review" as const } };
     const used = settingsForRun(global, run);
     expect(used).toMatchObject({ strategy: "economy", mode: "smart_review", git: { workflow: "pull_request" }, remoteAuthorization: "per_project", providers: global.providers });

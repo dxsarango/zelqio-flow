@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  MODES,
   gitWorkflow,
   isElevatedMode,
   remoteAuthorization,
@@ -62,7 +61,9 @@ export function normalizeProjectKey(directory: string): string {
   return windows ? path.toLowerCase() : path;
 }
 
-const rank = (mode: ZelqioSettings["mode"]) => MODES.indexOf(mode);
+/** How much a mode acts without a person, lowest first. It is not the order of the picker (`MODES`). */
+const AUTONOMY: ReadonlyArray<ZelqioSettings["mode"]> = ["review_first", "smart_review", "auto_merge", "autopilot"];
+const rank = (mode: ZelqioSettings["mode"]) => AUTONOMY.indexOf(mode);
 
 /**
  * Looks the project up by its normalized key. A directory inside a project belongs to it; when projects are nested the
@@ -100,7 +101,7 @@ export function resolveSettings(
     else { mode = project.mode; sources.mode = "project"; }
   }
   if (session.mode) {
-    if (isElevatedMode(session.mode) && rank(session.mode) > rank(mode)) notes.push({ field: "mode", code: "session_elevation_blocked" });
+    if (rank(session.mode) > rank(mode)) notes.push({ field: "mode", code: "session_elevation_blocked" });
     else { mode = session.mode; sources.mode = "session"; }
   }
 

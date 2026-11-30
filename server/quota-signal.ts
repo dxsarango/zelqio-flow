@@ -77,6 +77,12 @@ export function redactSecrets(text: string): string {
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[redacted]")
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[redacted]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, "Bearer [redacted]")
-    .replace(/\b(api[_-]?key|secret|token|password)\s*[:=]\s*["']?[^\s"']{8,}/gi, "$1=[redacted]")
+    .replace(/\b(\w*(?:api[_-]?key|secret|token|password|passwd)\w*)["']?\s*[:=]\s*["']?[^\s"',;]{8,}/gi, "$1=[redacted]")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@/gi, "[redacted-url]@")
+    .replace(/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]")
+    .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "[redacted]")
+    .replace(/\bnpm_[A-Za-z0-9]{30,}/g, "[redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/\b(?:ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b/g, "[redacted]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted]");
 }
