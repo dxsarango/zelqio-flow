@@ -165,3 +165,30 @@ describe("deterministic routing", () => {
     expect(route(input).selected?.provider).toBe("a");
   });
 });
+
+describe("a ready provider without valid models", () => {
+  it("is reported as having no models and is never a target, whatever the role or settings say", () => {
+    const input = request({
+      catalog: { providers: [provider("empty"), provider("blank", " "), provider("mixed", "free")], generatedAt: "2026-11-30" },
+      settings: { ...defaultSettings(), providers: { empty: { use: "primary", funding: "free" }, blank: { use: "primary", funding: "free" }, mixed: { use: "auxiliary", funding: "free" } } },
+      models: new Map([["mixed", new Map([["free", { ...verified }]])]]),
+    });
+    input.role = { ...developer, candidates: [{ provider: "empty" }, { provider: "blank" }, { provider: "mixed" }] };
+    const decision = route(input);
+    expect(decision.selected).toEqual({ provider: "mixed", model: "free" });
+    expect(decision.ranked).toEqual([{ provider: "mixed", model: "free" }]);
+    expect(decision.excluded).toEqual(expect.arrayContaining([
+      { target: { provider: "empty", model: "" }, reason: "no_models" },
+      { target: { provider: "blank", model: "" }, reason: "no_models" },
+    ]));
+  });
+
+  it("leaves no selection when it is the only authorized provider, instead of inventing a model", () => {
+    const input = request({
+      catalog: { providers: [provider("empty")], generatedAt: "2026-11-30" },
+      settings: { ...defaultSettings(), providers: { empty: { use: "primary", funding: "free" } } },
+      models: new Map(),
+    });
+    expect(route(input).selected).toBeNull();
+  });
+});

@@ -36,7 +36,7 @@ export interface RoutingRequest {
 }
 
 type Exclusion =
-  | "ambiguous_catalog" | "provider_unavailable" | "provider_off" | "model_unselectable" | "outside_role"
+  | "ambiguous_catalog" | "provider_unavailable" | "provider_off" | "no_models" | "model_unselectable" | "outside_role"
   | "not_permitted" | "funding_unknown" | "funding_mismatch" | "explicit_consumption_required" | "spend_not_authorized"
   | "quota_exhausted" | "quota_reset_unconfirmed" | "quota_unknown" | "quota_reserved";
 
@@ -98,7 +98,14 @@ export function route(request: RoutingRequest): RoutingDecision {
 
   for (const provider of catalog.providers) {
     const setting = Object.hasOwn(settings.providers, provider.id) ? settings.providers[provider.id] : undefined;
+    // A provider that is ready but publishes no valid model has nothing a request could name: it is never a target, and
+    // no agent is ever asked for with an empty model. Nothing here knows which provider it is.
+    if (!provider.models.some(model => model.id.trim() !== "")) {
+      if (!ambiguousProviders.has(provider.id)) excluded.push({ target: { provider: provider.id, model: "" }, reason: "no_models" });
+      continue;
+    }
     for (const model of provider.models) {
+      if (model.id.trim() === "") continue;
       const target = { provider: provider.id, model: model.id };
       const exclude = (reason: Exclusion) => { excluded.push({ target, reason }); };
       const preference = role.candidates.findIndex((entry) =>
