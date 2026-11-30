@@ -244,6 +244,22 @@ export class VersionedStore<T> {
     return this.enqueue(() => this.saveNow(data));
   }
 
+  /**
+   * Rewrites the current document (which rotates it into the backup) when the readable backup still holds something
+   * `stale` rejects. Lets a purge finish after an interruption between replacing the file and rewriting the backup.
+   * Returns whether it rewrote. A missing, unreadable or newer backup is left alone.
+   */
+  refreshBackup(stale: (backup: T, current: T) => boolean): Promise<boolean> {
+    return this.enqueue(async () => {
+      const current = await this.loadNow(false);
+      if (current.status === "unsupported_version") throw new ZelqioError("disabled", "Stored data was written by a newer version.");
+      const backup = this.decode(await this.fs.readFile(this.path(".bak")));
+      if (!backup || backup === "newer" || !stale(backup.data, current.data)) return false;
+      await this.saveNow(current.data);
+      return true;
+    });
+  }
+
   /** Serializes read, decision and save for all instances using the same file in this process. */
   update<R>(change: (current: T) => { result: R; next?: T }): Promise<R> {
     return this.enqueue(async () => {

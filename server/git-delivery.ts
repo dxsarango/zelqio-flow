@@ -76,7 +76,7 @@ const queueStatus = z.object({ data: z.object({
   repository: z.object({ pullRequest: z.object({ isMergeQueueEnabled: z.boolean() }) }),
 }) });
 
-class DeliveryBlocked extends Error {}
+export class DeliveryBlocked extends Error {}
 const block = (reason: string): never => { throw new DeliveryBlocked(reason); };
 const errorCode = (error: unknown, code: number | string) =>
   error instanceof GitCommandError ? error.code === code : (error as NodeJS.ErrnoException)?.code === code;
@@ -165,6 +165,9 @@ interface Destination {
 function remoteIdentity(repository: string, target: Destination) {
   return digest(JSON.stringify([repository, target.url, target.origin, target.repository, target.base]));
 }
+
+/** How many times in a row an uncertain delivery is looked at again (one per minute) before it stays blocked. */
+const MAX_UNCERTAIN_POLLS = 10;
 
 export class GitDelivery {
   private readonly journal: GitOperationJournal;
@@ -352,8 +355,18 @@ export class GitDelivery {
       };
     } catch (error) {
       const reason = error instanceof DeliveryBlocked ? error.message : "git_evidence_unavailable";
-      return { delivery: { state: "blocked", reason, ...(["operation_uncertain", "git_evidence_unavailable"].includes(reason) ? { nextAt: this.clock() + 60_000 } : {}) } };
+      return { delivery: { state: "blocked", ...this.outcome(run, reason) } };
     }
+  }
+
+  /**
+   * Reason and schedule of a blocked delivery. An uncertain outcome is looked at again every minute, but only
+   * `MAX_UNCERTAIN_POLLS` times in a row: after that it stays blocked with a clear reason and no `nextAt`.
+   */
+  private outcome(run: RunRecord, reason: string): { reason: string; nextAt?: number; polls?: number } {
+    if (!["operation_uncertain", "git_evidence_unavailable"].includes(reason)) return { reason };
+    const polls = (run.delivery?.polls ?? 0) + 1;
+    return polls > MAX_UNCERTAIN_POLLS ? { reason: "uncertain_retries_exhausted", polls } : { reason, nextAt: this.clock() + 60_000, polls };
   }
 
   async attach(plan: RunGitPlan, path: string, workspaceId: string): Promise<RunGitPlan> {
@@ -407,10 +420,17 @@ export class GitDelivery {
     if (started === "recorded") {
       if (await observe(intent) !== intent.previousSha) {
         if ((await reconcile()).status === "applied") return intent;
+        // Refused before anything was dispatched: release the repository instead of leaving the intent pending.
+        await this.journal.abort(id);
         return block("operation_target_changed");
       }
-      try { await apply(intent); } catch {
+      try { await apply(intent); } catch (error) {
         if ((await reconcile()).status === "applied") return intent;
+        // A pre-dispatch check refused (the command never ran): abort. A failed command stays uncertain.
+        if (error instanceof DeliveryBlocked && error.message !== "operation_uncertain") {
+          await this.journal.abort(id);
+          throw error;
+        }
         return block("operation_uncertain");
       }
     }
@@ -720,9 +740,9 @@ export class GitDelivery {
       const reason = error instanceof DeliveryBlocked ? error.message
         : error instanceof GitCommandError && /permission denied|authentication required|HTTP (?:401|403)/i.test(error.message)
           ? "remote_access_denied" : "git_evidence_unavailable";
-      return { state: "blocked", sha: candidate, prUrl, reason,
-        ...(["operation_uncertain", "git_evidence_unavailable"].includes(reason)
-          ? { nextAt: this.clock() + 60_000, approval: run.delivery?.approval } : {}) };
+      const next = this.outcome(run, reason);
+      return { state: "blocked", sha: candidate, prUrl, ...next,
+        ...(next.nextAt !== undefined ? { approval: run.delivery?.approval } : {}) };
     }
   }
 

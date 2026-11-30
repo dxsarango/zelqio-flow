@@ -50,3 +50,40 @@ describe("Git operation intent fixture", () => {
     await expect(new GitOperationJournal(directory).recordIntent(second)).rejects.toMatchObject({ code: "disabled" });
   });
 });
+
+describe("aborted and resolved Git intents", () => {
+  let directory: string;
+  let now = 1_000;
+  let journal: GitOperationJournal;
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "zelqio-git-abort-"));
+    journal = new GitOperationJournal(directory, () => now);
+  });
+  afterEach(() => rm(directory, { recursive: true, force: true }));
+
+  it("an aborted intent no longer blocks the repository, and the same operation can be tried again", async () => {
+    await journal.recordIntent(initial);
+    expect(await journal.recordIntent(second)).toBe("blocked");
+    expect(await journal.abort(initial.id)).toBe(true);
+    expect((await journal.read()).operations[0]).toMatchObject({ status: "aborted", resolvedAt: 1_000 });
+    expect(await journal.abort(initial.id)).toBe(false);
+    expect(await journal.recordIntent(second)).toBe("recorded");
+    expect(await journal.abort(second.id)).toBe(true);
+    expect(await journal.recordIntent(initial)).toBe("recorded");
+    expect((await journal.read()).operations.find(entry => entry.intent.id === initial.id)?.status).toBe("pending");
+  });
+
+  it("drops applied and aborted entries only after the retention age, and never a pending one", async () => {
+    await journal.recordIntent(initial);
+    await journal.reconcile(initial.id, observation(initial.expectedSha));
+    await journal.recordIntent(second);
+    await journal.abort(second.id);
+    await journal.recordIntent({ ...initial, id: "op-3", targetRef: "refs/heads/third" });
+    expect(await journal.forgetResolved(500)).toBe(0);
+    now += 499;
+    expect(await journal.forgetResolved(500)).toBe(0);
+    now += 1;
+    expect(await journal.forgetResolved(500)).toBe(2);
+    expect((await journal.read()).operations.map(entry => entry.intent.id)).toEqual(["op-3"]);
+  });
+});

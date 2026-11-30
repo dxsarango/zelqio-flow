@@ -77,6 +77,23 @@ export class ApprovalRequests {
     });
   }
 
+  /** Strict read for callers that must not repair or guess: throws when the file is unreadable or from a newer version. */
+  read(): Promise<State> {
+    return this.store.update(current => ({ result: current }));
+  }
+
+  /** Drops requests settled (rejected, expired or invalidated) at least `maxAgeMs` ago. Open and approved ones stay. */
+  forgetSettled(maxAgeMs: number): Promise<number> {
+    return this.store.update<number>(({ entries }) => {
+      const now = this.clock();
+      const kept = entries.filter(item => {
+        const at = item.closure?.closedAt ?? (item.decision?.outcome === "rejected" ? item.decision.decidedAt : null);
+        return at === null || now - at < maxAgeMs;
+      });
+      return kept.length === entries.length ? { result: 0 } : { result: entries.length - kept.length, next: { entries: kept } };
+    });
+  }
+
   /** Replays return the stored snapshot. Use reconcile to check the current candidate and expiry. */
   create(input: z.input<typeof request>): Promise<Creation> {
     return this.store.update<Creation>(current => {

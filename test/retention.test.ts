@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApprovalRequests } from "../server/approval-requests";
 import { AttemptJournal } from "../server/attempt-journal";
+import { GitOperationJournal } from "../server/git-operation-journal";
 import { deleteLocalState, exportRuns, isBusy, isStateFile, planRetention, purgeFinished } from "../server/retention";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { nodeFs, VersionedStore, type FsOps } from "../server/store";
@@ -330,6 +332,111 @@ describe("delete all local state", () => {
     expect(await files()).toEqual(["git-projects.json", "notes.txt", "runs.json.tmp-dir"]);
     expect(await deleteLocalState({ directory: dir, store: store(), attempts })).toEqual({ deletedFiles: 0 });
     expect((await store().load()).data.runs).toEqual([]);
+  });
+});
+
+describe("purge: an interrupted pass is finished by the next one", () => {
+  let dir: string;
+  const open = (fs?: FsOps) => new VersionedStore({ dir, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }), fs });
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "zelqio-resume-"));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it("rewrites a backup that still holds a purged run or result, even when the main file has nothing left to purge", async () => {
+    const runs = [run("old", 60), run("kept", 10), run("recent", 2)];
+    await open().save({ runs });
+    await open().save({ runs });
+    // The second write of a purge (the one that rewrites the backup) is cut off.
+    let writes = 0;
+    const interrupted: FsOps = { ...nodeFs, writeFileSynced: (path, data) => (++writes === 2 ? Promise.reject(new Error("daemon stopped")) : nodeFs.writeFileSynced(path, data)) };
+    await expect(purgeFinished({ store: open(interrupted), attempts: new AttemptJournal(dir), policy: policy({ resultDays: 5 }), now: NOW })).rejects.toThrow("daemon stopped");
+    expect(await readFile(join(dir, "runs.json"), "utf8")).not.toContain("prompt-of-old");
+    expect(await readFile(join(dir, "runs.json.bak"), "utf8")).toContain("prompt-of-old");
+    expect(await readFile(join(dir, "runs.json.bak"), "utf8")).toContain("result-of-kept");
+
+    const again = await purgeFinished({ store: open(), attempts: new AttemptJournal(dir), policy: policy({ resultDays: 5 }), now: NOW });
+    expect(again).toMatchObject({ removedRuns: 0, clearedResults: 0 });
+    const backup = await readFile(join(dir, "runs.json.bak"), "utf8");
+    for (const gone of ["prompt-of-old", "result-of-old", "result-of-kept"]) expect(backup).not.toContain(gone);
+    expect(backup).toContain("prompt-of-kept");
+  });
+});
+
+describe("delete all local state: refuses unless every journal reads cleanly", () => {
+  let dir: string;
+  const store = () => new VersionedStore({ dir, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+  const files = async () => (await readdir(dir)).sort();
+  const intent = { id: "op-1", repository: "repo", targetRef: "refs/heads/main", previousSha: "a".repeat(40), expectedSha: "b".repeat(40) };
+  const del = () => deleteLocalState({ directory: dir, store: store(), attempts: new AttemptJournal(dir) });
+  const newer = (name: string) => writeFile(join(dir, `${name}.json`), JSON.stringify({ schemaVersion: 99, data: {} }), "utf8");
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "zelqio-delete-clean-"));
+    await store().save({ runs: [run("old", 90)] });
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it("refuses when the runs file is from a newer version, instead of reading it as empty", async () => {
+    await newer("runs");
+    const before = await files();
+    await expect(del()).rejects.toMatchObject({ code: "disabled" });
+    expect(await files()).toEqual(before);
+  });
+
+  it.each(["attempts", "git-operation-intents", "approval-requests"])("refuses when %s is from a newer version or unreadable", async name => {
+    await newer(name);
+    const before = await files();
+    await expect(del()).rejects.toMatchObject({ code: "disabled" });
+    await writeFile(join(dir, `${name}.json`), "{not json", "utf8");
+    await expect(del()).rejects.toMatchObject({ code: "disabled" });
+    expect(await files()).toContain("runs.json");
+    expect(before).toContain(`${name}.json`);
+  });
+
+  it("refuses without repairing from a backup when the main file of a journal is gone", async () => {
+    const journal = new GitOperationJournal(dir);
+    await journal.recordIntent(intent);
+    await journal.abort(intent.id);
+    await journal.recordIntent({ ...intent, id: "op-2" });
+    await rm(join(dir, "git-operation-intents.json"));
+    await expect(del()).rejects.toMatchObject({ code: "disabled" });
+    expect(await files()).toContain("git-operation-intents.json.bak");
+  });
+
+  it("refuses while a Git operation intent is pending, and deletes once it is resolved", async () => {
+    const journal = new GitOperationJournal(dir);
+    await journal.recordIntent(intent);
+    await expect(del()).rejects.toMatchObject({ code: "disabled" });
+    expect(await files()).toContain("git-operation-intents.json");
+    await journal.abort(intent.id);
+    expect((await del()).deletedFiles).toBeGreaterThan(0);
+  });
+});
+
+describe("purge: resolved Git intents and settled approvals", () => {
+  it("drops resolved intents and settled approvals past the finished-run age, and nothing else", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zelqio-purge-git-"));
+    try {
+      let now = NOW;
+      const gitJournal = new GitOperationJournal(dir, () => now);
+      const approvals = new ApprovalRequests(dir, () => now);
+      const intent = { id: "op-1", repository: "repo", targetRef: "refs/heads/main", previousSha: "a".repeat(40), expectedSha: "b".repeat(40) };
+      await gitJournal.recordIntent(intent);
+      await gitJournal.abort(intent.id);
+      await gitJournal.recordIntent({ ...intent, id: "op-2", targetRef: "refs/heads/other" });
+      const binding = { scope: { project: "p", task: "t", action: "pr.merge", target: "x" }, candidateSha: "c".repeat(40), policyRevision: "r1" };
+      await approvals.create({ id: "ap-old", ...binding, requesterRef: "me", expiresAt: now + 1_000 });
+      await approvals.create({ id: "ap-open", ...binding, requesterRef: "me", expiresAt: now + 100 * DAY });
+      now += 2_000;
+      await approvals.reconcile({ id: "ap-old", scope: binding.scope, candidateSha: binding.candidateSha, policyRevision: "r1" });
+      now += 31 * DAY;
+      const store = new VersionedStore({ dir, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+      await purgeFinished({ store, attempts: new AttemptJournal(dir), gitJournal, approvals, policy: policy(), now });
+      expect((await gitJournal.read()).operations.map(entry => entry.intent.id)).toEqual(["op-2"]);
+      expect((await approvals.read()).entries.map(entry => entry.id)).toEqual(["ap-open"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
