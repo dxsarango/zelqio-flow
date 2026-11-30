@@ -1780,6 +1780,15 @@
           "date": "2026-11-29",
           "notes": "Agotamiento natural observado: Claude se agotó a las 00:00:59, el run se reasignó a Codex en 1 s con el relevo registrado y terminó entregado; revisión independiente de Codex a #97-#99 y endurecimientos en #101",
           "limitations": "No se observó todavía la espera con reanudación del mismo agente tras un restablecimiento natural; abiertos: acuse de creación ambiguo que descarta el relevo y relevo persistido que queda inactivo si falla el guardado de pending"
+        },
+        {
+          "kind": "real",
+          "command": "Uso real: un run de QA agotó el cupo individual de Antigravity (sin informe de cuota de Paseo, aviso con reinicio en 159 h) y otros runs agotaron la ventana de Claude",
+          "result": "PASS",
+          "sha": "e07b92e045bda014092beb8c0835619c1a45be9d",
+          "date": "2026-11-30",
+          "notes": "Reasignación inmediata a otro proveedor con el cupo leído de la última respuesta; la exclusión se recuerda entre ejecuciones hasta el reinicio (#133) para no repetir el turno perdido; proveedores gratuitos incluidos",
+          "limitations": "Sigue sin observarse la espera y reanudación del mismo agente tras un restablecimiento natural"
         }
       ],
       "owner": "orchestrator",
@@ -2260,6 +2269,15 @@
           "date": "2026-11-30",
           "notes": "Paso 1 de Autopilot: es más estricto que Auto Merge (un cambio sin clasificar se detiene en revisión) y el texto de confirmación lista sus límites",
           "limitations": "Faltan las iteraciones acotadas sobre bloqueos recuperables"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #130 con CI sobre el SHA exacto; revisión independiente de Claude (sin bloqueadores, cinco hallazgos medios, tres corregidos)",
+          "result": "PASS",
+          "sha": "0f9ac669ed21ae7a36033fb9dda69e5f49039c1b",
+          "date": "2026-11-30",
+          "notes": "Paso 2 de Autopilot: hasta 3 candidatos nuevos sobre la base remota movida mediante merge-tree, sin fuerza y sin reescribir ramas publicadas; conflicto, tope o plan obsoleto detienen para revisión; el resto de modos no cambia",
+          "limitations": "Requiere Git 2.40; sin prueba contra un remoto real; falta la gestión de comprobaciones fallidas con un intento de corrección del agente"
         }
       ],
       "owner": "orchestrator",
@@ -2510,6 +2528,15 @@
           "date": "2026-11-30",
           "notes": "10 hallazgos: corregidos la limpieza de residuos que podía seguir una junction, la adopción de agentes con padre como raíz, los intentos reservados tras un fallo de lanzamiento, el borrado total de estado ilegible, la purga interrumpida que dejaba datos en el respaldo y las intenciones Git sin ejecutar que bloqueaban el repositorio; la aprobación local solo autoriza con la concesión localApproval; aceptados y documentados el cambio de rama base del PR (límite de la API de GitHub); pendientes el SHA previo del push directo y el listado paginado sin conversaciones (S08-T04)",
           "limitations": "Revisión estática; sin prueba contra un remoto real"
+        },
+        {
+          "kind": "audit",
+          "command": "Seguimiento de la pasada 2: PR #130 (no reescribir ramas publicadas), #133 (memoria de agotamiento)",
+          "result": "PASS",
+          "sha": "e07b92e045bda014092beb8c0835619c1a45be9d",
+          "date": "2026-11-30",
+          "notes": "Siguen pendientes el SHA previo exacto del push directo y el listado de runs paginado sin conversaciones (se diseña con S08-T04)",
+          "limitations": "Revisión estática"
         }
       ],
       "owner": "orchestrator",
@@ -2538,6 +2565,15 @@
           "date": "2026-11-30",
           "notes": "Inyección de fallos en los límites de persistencia de ejecuciones, reanudación, store, entrega, fusión y retirada, con aserciones sobre el número de efectos; encontró y corrigió dos defectos reales: una reanudación confirmada con el agente ya en marcha no registraba el evento, y un runs.json corrupto sin respaldo se sustituía en silencio por un estado vacío",
           "limitations": "Simulaciones sobre fakes y Git real local; sin remoto real ni caídas reales del proceso"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #129 con CI sobre el SHA exacto, escrito por Antigravity gemini-3.8-flash mediante Zelqio Flow",
+          "result": "PASS",
+          "sha": "751d2b8eccaae595ecb2ad9f5617f79cccf51802",
+          "date": "2026-11-30",
+          "notes": "29 pruebas de casos límite de Power Management (liberación al terminar, apagado, retención no verificable, doble adquisición y liberación, fallos del adaptador, plataformas sin soporte y ninguna suspensión sin opt-in); sin defectos nuevos",
+          "limitations": "Pruebas con adaptadores simulados; la suspensión al concluir no está implementada"
         }
       ],
       "owner": "orchestrator",
