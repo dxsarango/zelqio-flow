@@ -13,12 +13,17 @@ import { inspectGitPreflight, isFullGitObjectId } from "./git-preflight";
 import type { GitReconciliationOperation } from "./git-reconciliation";
 import { GitCommandError, runGitCommand, type GitRunner } from "./git-runner";
 import { inspectGitHubEvidence } from "./github-evidence";
+import { githubCollaboratorPermission, githubReview, githubUser, inspectGitHubReviews } from "./github-review";
 import { evaluate, validateLayers } from "./policy";
 import { redactSecrets } from "./quota-signal";
 import { VersionedStore } from "./store";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
 
 const sha = z.string().refine(isFullGitObjectId);
+const githubReviewPageSize = 100;
+const githubReviewPages = z.array(z.array(githubReview.extend({
+  commit_id: sha.nullable(), author_association: z.string(),
+})).max(githubReviewPageSize)).min(1);
 const repositoryName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
 const branchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/);
 const projectGrant = z.strictObject({
@@ -35,6 +40,10 @@ const projectGrant = z.strictObject({
    * plugin cannot verify who, so it is off unless the owner turns it on for this destination.
    */
   localApproval: z.boolean().optional(),
+  /**
+   * Lets verified native GitHub approval satisfy Review First for this destination when enabled in git-projects.json.
+   */
+  githubApprovalSuffices: z.boolean().optional(),
   deferred: z.strictObject({
     taskId: z.string(), sha, destination: z.string(), expiresAt: z.int().positive(),
     independentReview: z.literal(true), validationEnvironment: z.literal(true),
@@ -57,6 +66,7 @@ const pull = z.object({
   number: z.int().positive(), html_url: z.string(), state: z.enum(["open", "closed"]),
   merged_at: z.string().nullable(), merge_commit_sha: sha.nullable(), draft: z.boolean(),
   mergeable: z.boolean().nullable().optional(), mergeable_state: z.string().optional(),
+  user: githubUser.pick({ login: true, id: true }).nullable().optional(),
   head: z.object({ ref: branchName, sha, repo: z.object({ full_name: repositoryName }).nullable() }),
   base: z.object({ ref: branchName, sha, repo: z.object({ full_name: repositoryName }) }),
 });
@@ -68,7 +78,13 @@ const protection = z.object({
   }).optional(),
   enforce_admins: z.object({ enabled: z.boolean() }),
   required_linear_history: z.object({ enabled: z.boolean() }),
-  required_pull_request_reviews: z.looseObject({}).optional(),
+  // Preserve GitHub's additional review policy fields in the policy revision.
+  required_pull_request_reviews: z.looseObject({
+    required_approving_review_count: z.int().nonnegative(),
+    dismiss_stale_reviews: z.boolean(),
+    require_code_owner_reviews: z.boolean(),
+    require_last_push_approval: z.boolean(),
+  }).optional(),
 });
 const checkPage = z.object({
   total_count: z.int().nonnegative(),
@@ -598,13 +614,37 @@ export class GitDelivery {
     }));
     const scope = { repository: target.repository, baseRef, headSha: candidate, required };
     return {
-      reviewRequired: !!classic.required_pull_request_reviews,
+      reviewRequired: classic.required_pull_request_reviews !== undefined,
+      reviewCount: classic.required_pull_request_reviews?.required_approving_review_count,
       revision: digest(JSON.stringify([target.grant, classic, rules])),
       result: inspectGitHubEvidence(scope, { ...scope, complete, runs, protections: {
         strict: checks?.strict === true, enforceAdmins: classic.enforce_admins.enabled,
         linearHistory: classic.required_linear_history.enabled, bypassAllowed: !classic.enforce_admins.enabled,
       } }),
     };
+  }
+
+  /** Reads the native reviews of the pull request and evaluates them for the exact candidate. Any failure throws. */
+  private async githubReviews(cwd: string, target: Destination, current: Pull, candidate: string, requiredCount: number) {
+    const root = "repos/" + target.repository;
+    const authorId = current.user?.id;
+    if (!authorId) throw new Error("pull request author unverified");
+    const [pages, actor] = await Promise.all([
+      this.api(cwd, githubReviewPages,
+        root + "/pulls/" + current.number + "/reviews?per_page=" + githubReviewPageSize, "--paginate", "--slurp"),
+      this.api(cwd, githubUser, "user"),
+    ]);
+    const reviews = pages.flat();
+    if (pages.slice(0, -1).some(page => page.length !== githubReviewPageSize) ||
+        pages.length > 1 && pages.at(-1)?.length === 0 ||
+        new Set(reviews.map(review => review.id)).size !== reviews.length) throw new Error("reviews incomplete");
+    const reviewers = new Map(reviews.flatMap(({ user }) => user ? [[user.id, user.login] as const] : []));
+    const permissions = await Promise.all([...reviewers].map(async ([id, login]) => {
+      const permission = await this.api(cwd, githubCollaboratorPermission, root + "/collaborators/" + encodeURIComponent(login) + "/permission");
+      if (permission.user.id !== id) throw new Error("reviewer permission unverified");
+      return permission;
+    }));
+    return inspectGitHubReviews({ reviews, permissions }, { candidate, authorId, actorId: actor.id, requiredCount });
   }
 
   private async mergeQueueEnabled(cwd: string, repository: string, number: number) {
@@ -617,7 +657,7 @@ export class GitDelivery {
 
   private decision(
     run: RunRecord, target: Destination, candidate: string, settings: GitSettings, files: string[],
-    evidence: { ready: boolean; checked: boolean; human: boolean; revision: string; approvalExpiresAt?: number }, action: "pr.merge" | "git.push",
+    evidence: { ready: boolean; checked: boolean; human: boolean; revision: string; approvalExpiresAt?: number; githubApproved?: boolean }, action: "pr.merge" | "git.push",
   ) {
     const now = this.clock();
     const destination = this.resource(target, action, target.base);
@@ -641,7 +681,7 @@ export class GitDelivery {
         integration: evidence.ready ? "ready" : "unknown", independentReview: bound ? "passed" : "unknown",
         validationEnvironment: experience ? bound ? "ready" : "unknown" : "not_required" },
       authorization: this.allowed(target, action, target.base) ? {
-        scope, kind: evidence.approvalExpiresAt === undefined ? "automatic" : "human",
+        scope, kind: evidence.approvalExpiresAt === undefined && !evidence.githubApproved ? "automatic" : "human",
         expiresAt: Math.min(now + 30_000, evidence.approvalExpiresAt ?? Infinity),
       } : null,
       deferredReview: bound,
@@ -713,8 +753,7 @@ export class GitDelivery {
         return { state: "direct", sha: candidate };
       }
 
-      const observeMovedHead = run.delivery?.approval || run.delivery?.reason === "approval_invalidated";
-      let pr = await this.exactPull(cwd, target, plan.branch, candidate, observeMovedHead ? prUrl : undefined);
+      let pr = await this.exactPull(cwd, target, plan.branch, candidate, prUrl);
       if (prUrl && (!pr || pr.html_url.toLowerCase() !== prUrl.toLowerCase())) return block("pull_request_changed");
       const previous = await this.remoteSha(cwd, target.url, branchRef(plan.branch));
       if (!pr) {
@@ -780,7 +819,8 @@ export class GitDelivery {
       return { ...review("approval_invalidated"), approval: undefined };
     }
     const pending = await this.plans.update(state => ({ result: state.plans[run.id + "-merge"] }));
-    if (pending) {
+    // Only a confirmed pre-dispatch abort can return to the full authorization and evidence checks.
+    if (pending && !(await this.journal.read()).operations.some(entry => entry.intent.id === pending.id && entry.status === "aborted")) {
       const intent = await this.effect(run.id + "-merge", proposed, observe, async () => block("operation_uncertain"));
       return { state: "merged", sha: candidate, prUrl, reason: intent.deferred ? "review_deferred" : undefined };
     }
@@ -797,7 +837,6 @@ export class GitDelivery {
       if (entry?.decision?.outcome === "rejected") return rejected(stored);
       return { ...review("merge_not_authorized"), approval: undefined };
     }
-    if (owner && !this.approvals) return review("human_approval_required");
     if (pr.draft || pr.mergeable === false || !remoteBase || pr.base.sha !== remoteBase ||
         !await this.ancestor(cwd, remoteBase, candidate)) return review("integration_unverified");
     const [evidence, detailed, repository, queued] = await Promise.all([
@@ -806,19 +845,31 @@ export class GitDelivery {
       this.api(cwd, githubRepo, "repos/" + target.repository),
       this.mergeQueueEnabled(cwd, target.repository, pr.number),
     ]).catch(() => [null, null, null, null] as const);
-    if (!evidence || !detailed || !repository || queued === null) return review("protections_unverified");
+    if (!evidence || !detailed || detailed.number !== pr.number || !repository || queued === null) return review("protections_unverified");
+    const github = evidence.reviewCount !== undefined
+      ? await this.githubReviews(cwd, target, detailed, candidate, evidence.reviewCount).catch(() => null) : undefined;
+    if (github === null) return review("protections_unverified");
+    const githubWaiting = github && github.status !== "approved"
+      ? github.status === "changes_requested" ? "github_changes_requested"
+        : github.status === "stale" ? "github_approval_stale" : "awaiting_github_review"
+      : undefined;
+    // A verified GitHub approval stands in for the local click only in Review First and only with the explicit grant.
+    const suffices = github?.status === "approved" && settings.mode === "review_first" &&
+      target.grant.githubApprovalSuffices === true && target.grant.requireOwnerReview !== true;
     let approval: RunDelivery["approval"];
-    // A pending approval from a stricter mode does not hold a run once its mode no longer asks for one.
-    // Without the explicit grant the person merges from GitHub: a local click is not verified and decides nothing.
-    if (owner && (!this.approvals || target.grant.localApproval !== true)) return review("human_approval_required");
-    if (this.approvals && owner) {
+    // Reconcile any existing local binding, including a rejection, and request a new one when it can authorize delivery.
+    const localGranted = target.grant.localApproval === true;
+    if (this.approvals && owner && (stored || (localGranted && !suffices && !githubWaiting))) {
       const asked = await this.ownerApproval(run, prUrl, candidate, detailed.head.sha, evidence.revision);
       if (asked.state === "rejected") return rejected(asked.approval);
-      if (asked.state === "approved") approval = asked.approval;
-      else return { ...review(asked.reason), approval: asked.approval };
+      if (localGranted && asked.state === "approved") approval = asked.approval;
+      if (localGranted && !suffices && asked.state !== "approved") {
+        return { ...review(githubWaiting ?? asked.reason), approval: asked.approval };
+      }
     }
+    if (githubWaiting) return review(githubWaiting);
+    if (owner && !suffices && !approval) return review("human_approval_required");
     if (queued) return review("merge_queue_required");
-    if (evidence.reviewRequired) return review("human_approval_required");
     if (evidence.result.status === "checks_blocked") {
       const waiting = evidence.result.checks.some(check => check.status === "pending" || check.status === "missing") &&
         evidence.result.checks.every(check => ["missing", "pending", "passed"].includes(check.status));
@@ -832,20 +883,36 @@ export class GitDelivery {
     if (detailed.mergeable === null && evidence.result.status === "checks_verified") return { state: "checks", sha: candidate, prUrl, nextAt: at, approval };
     const decision = this.decision(run, target, candidate, settings, files, {
       ready: mergeReady(detailed) && repository.allow_squash_merge === true && repository.permissions?.push === true,
-      checked: evidence.result.status === "checks_verified", human: false, revision: evidence.revision, approvalExpiresAt: owner ? approval?.expiresAt : undefined,
+      checked: evidence.result.status === "checks_verified", human: false, revision: evidence.revision,
+      approvalExpiresAt: suffices ? undefined : approval?.expiresAt,
+      githubApproved: suffices,
     }, "pr.merge");
     if (decision.status !== "allowed") return review(decision.reasons[0]);
-    await this.effect(run.id + "-merge", { ...proposed, deferred: decision.review === "deferred" ? true : undefined }, observe, async () => {
+    const merged = await this.effect(run.id + "-merge", { ...proposed, deferred: decision.review === "deferred" ? true : undefined }, observe, async () => {
       await this.revalidate(run, plan, candidate, settings, target);
       const [fresh, current, queue] = await Promise.all([
         this.prEvidence(cwd, target, candidate),
         this.api(cwd, pull, "repos/" + target.repository + "/pulls/" + pr.number),
         this.mergeQueueEnabled(cwd, target.repository, pr.number),
-      ]);
+      ]).catch(() => block("protections_unverified"));
       if (fresh.revision !== evidence.revision || fresh.result.status !== "checks_verified" ||
-          queue || fresh.reviewRequired || !mergeReady(current) || this.clock() >= decision.validUntil) block("merge_evidence_changed");
+          queue || fresh.reviewCount !== evidence.reviewCount || !mergeReady(current)) block("merge_evidence_changed");
+      if (github && fresh.reviewCount !== undefined) {
+        // A dismissal, a new change request or a lost permission between the first read and the merge removes the evidence.
+        const again = await this.githubReviews(cwd, target, current, candidate, fresh.reviewCount)
+          .catch(() => block("protections_unverified"));
+        const kept = (before: readonly number[], after: readonly number[]) => before.every(id => after.includes(id));
+        if (again.status !== "approved" || !kept(github.reviewerIds, again.reviewerIds) || !kept(github.reviewIds, again.reviewIds)) {
+          block("merge_evidence_changed");
+        }
+      }
+      if (this.clock() >= decision.validUntil) block("merge_evidence_changed");
       await this.run("gh", ["pr", "merge", prUrl, "--repo", target.repository, "--squash", "--match-head-commit", candidate], cwd);
+    }).catch(error => {
+      if (error instanceof DeliveryBlocked && error.message === "protections_unverified") return null;
+      throw error;
     });
+    if (!merged) return review("protections_unverified");
     return { state: "merged", sha: candidate, prUrl, reason: decision.review === "deferred" ? "review_deferred" : undefined };
   }
 

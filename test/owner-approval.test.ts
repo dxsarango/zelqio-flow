@@ -21,7 +21,7 @@ const settings = { git: { workflow: "pull_request" as const }, mode: "review_fir
 const moved = "f".repeat(40);
 
 /** Review First delivery against a real worktree and bare remote, with a fake GitHub. */
-async function scenario(merge = true, localApproval = true) {
+async function scenario(merge = true, localApproval = true, extraGrant: object = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "zelqio-approval-")));
   folders.push(root);
   const source = join(root, "source");
@@ -43,9 +43,22 @@ async function scenario(merge = true, localApproval = true) {
   let pr: {
     number: number; html_url: string; state: string; merged_at: string | null; merge_commit_sha: string | null;
     draft: boolean; mergeable: boolean; mergeable_state: string;
+    user: { login: string; id: number };
     head: { ref: string; sha: string; repo: { full_name: string } };
     base: { ref: string; sha: string; repo: { full_name: string } };
   } | undefined;
+  const reviewing = { required: false, count: 1 };
+  const reviews: object[] = [];
+  const people = {
+    author: { login: "author", id: 1, type: "User" },
+    actor: { login: "actor", id: 11, type: "User" },
+    bot: { login: "helper[bot]", id: 31, type: "Bot" },
+    reviewer: { login: "reviewer", id: 21, type: "User" },
+    second: { login: "second", id: 22, type: "User" },
+  };
+  const permissions: Record<string, string> = Object.fromEntries(Object.values(people).map(({ login }) => [login, "write"]));
+  const hooks: { onReviews?: (calls: number) => object[][] | void; reviewCalls: number; mergeable: string } =
+    { reviewCalls: 0, mergeable: "clean" };
   let branch = "";
   let base = "";
   const adapter: GitRunner = async (command, args, cwd) => {
@@ -65,21 +78,37 @@ async function scenario(merge = true, localApproval = true) {
       full_name: repository, default_branch: "main", fork: false, allow_squash_merge: true, permissions: { push: true },
     });
     if (route.endsWith("/rules/branches/main")) return "[]";
+    if (route === "user") return JSON.stringify(people.actor);
+    if (route.startsWith("repos/" + repository + "/pulls/7/reviews")) {
+      expect(args.slice(4)).toEqual(["--paginate", "--slurp"]);
+      hooks.reviewCalls++;
+      return JSON.stringify(hooks.onReviews?.(hooks.reviewCalls) ?? [reviews]);
+    }
+    const collaborator = decodeURIComponent(/\/collaborators\/([^/]+)\/permission$/.exec(route)?.[1] ?? "");
+    if (collaborator) {
+      const user = Object.values(people).find(entry => entry.login === collaborator);
+      if (!user || !permissions[collaborator]) throw new Error("HTTP 404");
+      return JSON.stringify({ permission: permissions[collaborator], user });
+    }
     if (route.endsWith("/branches/main/protection")) return JSON.stringify({
       required_status_checks: { strict: true, contexts: ["ci"], checks: [{ context: "ci", app_id: 1 }] },
       enforce_admins: { enabled: true }, required_linear_history: { enabled: true },
+      ...(reviewing.required ? { required_pull_request_reviews: {
+        required_approving_review_count: reviewing.count, dismiss_stale_reviews: true,
+        require_code_owner_reviews: false, require_last_push_approval: false,
+      } } : {}),
     });
     if (route.includes("/check-runs?")) return JSON.stringify([{ total_count: 1, check_runs: [
       { head_sha: pr?.head.sha, name: "ci", status: "completed", conclusion: "success", app: { id: 1 } }] }]);
     if (route === "repos/" + repository + "/pulls" && args.includes("POST")) {
       pr = { number: 7, html_url: "https://github.com/" + repository + "/pull/7", state: "open", merged_at: null, merge_commit_sha: null,
-        draft: false, mergeable: true, mergeable_state: "clean",
+        draft: false, mergeable: true, mergeable_state: "clean", user: people.author,
         head: { ref: branch, sha: candidate, repo: { full_name: repository } },
         base: { ref: "main", sha: base, repo: { full_name: repository } } };
       return JSON.stringify(pr);
     }
     if (route.startsWith("repos/" + repository + "/pulls?")) return JSON.stringify([pr ? [pr] : []]);
-    if (route === "repos/" + repository + "/pulls/7") return JSON.stringify(pr);
+    if (route === "repos/" + repository + "/pulls/7") return JSON.stringify(pr && { ...pr, mergeable_state: hooks.mergeable });
     throw new Error("Unexpected forge operation " + route);
   };
   let candidate = "";
@@ -88,7 +117,7 @@ async function scenario(merge = true, localApproval = true) {
   let delivery = open();
   const commonDir = await realpath(join(source, ".git"));
   const grant = (extra: object[] = []) => writeFile(join(state, "git-projects.json"), JSON.stringify([{
-    commonDir, base: "main", origin: repository, ...(localApproval ? { localApproval: true } : {}),
+    commonDir, base: "main", origin: repository, ...(localApproval ? { localApproval: true } : {}), ...extraGrant,
     policy: { project: [
       { effect: "allow", action: "git.push", resource: repository + ":refs/heads/docs/*" },
       { effect: "allow", action: "pr.create", resource: repository + ":refs/heads/main" },
@@ -119,7 +148,7 @@ async function scenario(merge = true, localApproval = true) {
     return result;
   };
   return {
-    cycle, grant, merges, candidate, clock, state,
+    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people,
     get run() { return run; },
     set run(value) { run = value; },
     get delivery() { return delivery; },
@@ -248,5 +277,190 @@ describe("local owner approval for a Review First merge", { timeout: 240_000 }, 
     const valid = { runId: "approval", outcome: "approved", candidateSha: "a".repeat(40), policyRevision: "r1", approvalId: "a1" };
     expect(deliveriesDecideRpc.input.safeParse(valid).success).toBe(true);
     expect(deliveriesDecideRpc.input.safeParse({ ...valid, approverRef: "someone" }).success).toBe(false);
+  });
+});
+
+describe("verified GitHub reviews", { timeout: 240_000 }, () => {
+  type Scenario = Awaited<ReturnType<typeof scenario>>;
+  let id = 100;
+  const review = (s: Scenario, state: string, who: object = s.people.reviewer, over: object = {}) => {
+    s.reviews.push({ id: ++id, user: who, state, commit_id: s.candidate, author_association: "MEMBER", ...over });
+  };
+  const required = async (flag: object = {}, localApproval = true) => {
+    const s = await scenario(true, localApproval, flag);
+    s.reviewing.required = true;
+    return s;
+  };
+  // Outside Review First no local click is asked for, so the GitHub approval is the only human step left.
+  const auto = async (s: Scenario) => {
+    const result = await s.delivery.deliver(s.run, { ...settings, mode: "auto_merge" });
+    s.run = { ...s.run, delivery: result };
+    return result;
+  };
+
+  it("keeps an approval on an older commit in review as stale", async () => {
+    const s = await required();
+    review(s, "APPROVED", s.people.reviewer, { commit_id: moved });
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "github_approval_stale" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("ignores approvals by the author, the gh actor, a bot, or an account without write access", async () => {
+    const s = await required();
+    review(s, "APPROVED", s.people.author);
+    review(s, "APPROVED", s.people.actor);
+    review(s, "APPROVED", s.people.bot);
+    review(s, "APPROVED", s.people.second);
+    s.permissions.second = "read";
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "awaiting_github_review" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("drops a dismissed approval and reports a change request after an approval", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    review(s, "DISMISSED");
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "awaiting_github_review" });
+    review(s, "APPROVED");
+    review(s, "CHANGES_REQUESTED", s.people.second);
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "github_changes_requested" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("merges once with the exact head after a valid approval of a distinct account", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    expect(await auto(s)).toMatchObject({ state: "merged", sha: s.candidate });
+    expect(s.merges).toHaveLength(1);
+    expect(s.merges[0]).toEqual(expect.arrayContaining(["--match-head-commit", s.candidate]));
+  });
+
+  it("needs the required approving count and GitHub's own clean state", async () => {
+    const s = await required();
+    s.reviewing.count = 2;
+    review(s, "APPROVED");
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "awaiting_github_review" });
+    review(s, "APPROVED", s.people.second);
+    s.hooks.mergeable = "blocked";
+    expect((await auto(s)).state).not.toBe("merged");
+    expect(s.merges).toHaveLength(0);
+    s.hooks.mergeable = "clean";
+    expect(await auto(s)).toMatchObject({ state: "merged" });
+  });
+
+  it("treats an API failure as unverified", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    delete s.permissions.reviewer;
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "protections_unverified" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("fails closed on incomplete or overlapping pages", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    const fullPage = Array.from({ length: 100 }, (_, index) => ({
+      ...s.reviews[0], id: index + 1, state: "COMMENTED",
+    }));
+    s.hooks.onReviews = () => [];
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "protections_unverified" });
+    s.hooks.onReviews = () => [fullPage.slice(1), s.reviews];
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "protections_unverified" });
+    s.hooks.onReviews = () => [fullPage, [fullPage[99], ...s.reviews]];
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "protections_unverified" });
+    expect(s.merges).toHaveLength(0);
+    s.hooks.onReviews = () => [fullPage, s.reviews];
+    expect(await auto(s)).toMatchObject({ state: "merged" });
+  });
+
+  it("keeps a failed review revalidation in review and retries after a restart", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    s.hooks.onReviews = calls => { if (calls === 2) throw new Error("HTTP 503"); };
+    expect(await auto(s)).toMatchObject({ state: "review", reason: "protections_unverified" });
+    expect(s.merges).toHaveLength(0);
+    s.restart();
+    expect(await auto(s)).toMatchObject({ state: "merged" });
+    expect(s.merges).toHaveLength(1);
+  });
+
+  it("blocks the merge when the approval is dismissed between the first read and the merge", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    s.hooks.onReviews = calls => { if (calls === 2) review(s, "DISMISSED"); };
+    expect(await auto(s)).toMatchObject({ state: "blocked", reason: "merge_evidence_changed" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("blocks the merge when an approval is replaced even if the count is still met", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    s.hooks.onReviews = calls => {
+      if (calls === 2) review(s, "APPROVED");
+    };
+    expect(await auto(s)).toMatchObject({ state: "blocked", reason: "merge_evidence_changed" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("merges nothing when the head moves after the approval", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "human_approval_required" });
+    expect(await approve(s)).toBe(true);
+    s.moveHead();
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "approval_invalidated" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("invalidates a GitHub approval when the known pull head moves without a local binding", async () => {
+    const s = await required({ githubApprovalSuffices: true }, false);
+    review(s, "APPROVED");
+    s.hooks.mergeable = "blocked";
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "integration_unverified" });
+    s.moveHead();
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "approval_invalidated" });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("merges once across a restart", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    const waiting = s.run;
+    expect(await auto(s)).toMatchObject({ state: "merged" });
+    s.run = waiting;
+    s.restart();
+    expect(await auto(s)).toMatchObject({ state: "merged" });
+    expect(s.merges).toHaveLength(1);
+  });
+
+  it("does not merge in Review First on a GitHub approval alone, nor on a local approval alone", async () => {
+    const s = await required();
+    review(s, "APPROVED");
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "human_approval_required", approval: expect.anything() });
+    expect(s.merges).toHaveLength(0);
+    // The reverse: a local approval without the GitHub one.
+    expect(await approve(s)).toBe(true);
+    s.reviews.length = 0;
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "awaiting_github_review" });
+    expect(s.merges).toHaveLength(0);
+    // Both together merge.
+    review(s, "APPROVED");
+    expect(await s.cycle()).toMatchObject({ state: "merged" });
+    expect(s.merges).toHaveLength(1);
+  });
+
+  it("lets a verified GitHub approval stand in for the local click only with githubApprovalSuffices", async () => {
+    const s = await required({ githubApprovalSuffices: true }, false);
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "awaiting_github_review" });
+    review(s, "APPROVED");
+    expect(await s.cycle()).toMatchObject({ state: "merged" });
+    expect(s.merges).toHaveLength(1);
+  });
+
+  it("still requires the local grant and click when the destination explicitly requires owner review", async () => {
+    const s = await required({ githubApprovalSuffices: true, requireOwnerReview: true }, false);
+    review(s, "APPROVED");
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "human_approval_required" });
+    expect(s.merges).toHaveLength(0);
   });
 });
