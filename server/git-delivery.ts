@@ -190,6 +190,9 @@ function remoteIdentity(repository: string, target: Destination) {
 /** How many times in a row an uncertain delivery is looked at again (one per minute) before it stays blocked. */
 const MAX_UNCERTAIN_POLLS = 10;
 
+/** How many new candidates Autopilot produces for one delivery after the remote base moved, before it stops for review. */
+const MAX_AUTOPILOT_ITERATIONS = 3;
+
 export class GitDelivery {
   private readonly journal: GitOperationJournal;
   private readonly plans: VersionedStore<z.infer<typeof effectPlans>>;
@@ -698,17 +701,97 @@ export class GitDelivery {
     }, this.clock);
   }
 
+  /**
+   * An Autopilot iteration moves the branch to a new candidate commit on the moved base. The branch is unpublished and the
+   * checkout is clean, so only the local ref and files change. The plan is recorded before it is applied.
+   */
+  private rebaseEffect(plan: RunGitPlan, tree: Checkout, id: string, previousSha: string, expectedSha: string) {
+    return this.effect(id, { repository: tree.repository, targetRef: tree.ref, previousSha, expectedSha },
+      () => this.revision(tree.cwd, tree.ref), async operation => {
+        const fresh = await this.managed(plan);
+        if (fresh.operation || fresh.head !== operation.previousSha || fresh.tracked.length || fresh.untracked.length) block("operation_target_changed");
+        await this.git(tree.cwd, "reset", "--hard", operation.expectedSha);
+      });
+  }
+
+  /** The remote base moved ahead of a candidate that was never published: it can be rebuilt on top of the new base. */
+  private async baseAdvanced(cwd: string, url: string, ref: string, since: string, candidate: string, remoteBase: string) {
+    if (!await this.git(cwd, "cat-file", "-e", remoteBase + "^{commit}").then(() => true, () => false)) {
+      await this.git(cwd, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", url, ref);
+    }
+    return !await this.ancestor(cwd, remoteBase, candidate) && await this.ancestor(cwd, since, remoteBase);
+  }
+
+  /**
+   * Autopilot only. Produces ONE new candidate: a single commit with the same net change on top of the new base, computed
+   * with merge-tree so the checkout stays untouched until it moves. Nothing is forced and no published ref is rewritten
+   * (nothing was published). A conflict stops for review with the checkout as it was; a restart never repeats the rebase.
+   */
+  private async rebase(run: RunRecord, plan: RunGitPlan, tree: Checkout, candidate: string, since: string, remoteBase: string): Promise<RunDelivery> {
+    const stop = (reason: string): RunDelivery => ({ state: "review", sha: candidate, reason });
+    const dispatched = await this.plans.update(state => ({
+      result: ["-push", "-pr", "-merge"].some(suffix => Object.hasOwn(state.plans, run.id + suffix)),
+    }));
+    if (dispatched) return block("remote_base_changed");
+    const iteration = run.delivery?.iteration ?? 0;
+    if (iteration >= MAX_AUTOPILOT_ITERATIONS) return stop("autopilot_exhausted");
+    const id = run.id + "-rebase-" + (iteration + 1);
+    const saved = await this.plans.update(state => ({ result: state.plans[id] }));
+    if (saved && saved.previousSha !== candidate) return block("operation_target_changed");
+    let expected = saved?.expectedSha;
+    if (!expected) {
+      const contents = await this.git(tree.cwd, "merge-tree", "--write-tree", "--merge-base=" + since, remoteBase, candidate)
+        .catch(error => {
+          if (errorCode(error, 1)) return null;
+          throw error;
+        });
+      if (contents === null) return stop("autopilot_conflict");
+      const merged = sha.parse(contents.trim());
+      // The net change is already in the new base: nothing is left to deliver.
+      if (merged === sha.parse((await this.git(tree.cwd, "rev-parse", remoteBase + "^{tree}")).trim())) return { state: "no_changes", sha: candidate };
+      const { type, subject } = gitLabel(run.title, run.capability);
+      expected = sha.parse((await this.git(tree.cwd, "commit-tree", merged, "-p", remoteBase, "-m", type + ": " + subject)).trim());
+    }
+    await this.rebaseEffect(plan, tree, id, candidate, expected);
+    if (await this.revision(tree.cwd, tree.ref) !== expected) return block("worktree_changed");
+    // A new candidate has no approval, authorization or evidence yet: the next cycle runs the whole pipeline for it.
+    return { state: "pending", sha: expected, iteration: iteration + 1 };
+  }
+
   async deliver(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
+    const result = await this.attempt(run, settings);
+    const iteration = run.delivery?.iteration;
+    return iteration !== undefined && result.iteration === undefined ? { ...result, iteration } : result;
+  }
+
+  private async attempt(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
     if (run.delivery?.state === "blocked" && run.delivery.reason === "rejected_by_owner") return run.delivery;
     const plan = run.gitPlan!;
     let candidate = run.delivery?.sha;
     let prUrl = run.delivery?.prUrl;
+    const autopilot = settings.mode === "autopilot";
     try {
       const cwd = plan.cwd!;
       candidate ??= await this.commit(run, plan);
       const tree = await this.managed(plan);
+      if (autopilot && tree.head !== candidate && !tree.operation && !tree.tracked.length && !tree.untracked.length) {
+        // The rebase was applied but its result was not saved: continue from the recorded plan instead of repeating it.
+        const iteration = (run.delivery?.iteration ?? 0) + 1;
+        const id = run.id + "-rebase-" + iteration;
+        const saved = await this.plans.update(state => ({ result: state.plans[id] }));
+        if (saved?.previousSha === candidate && saved.expectedSha === tree.head) {
+          await this.rebaseEffect(plan, tree, id, saved.previousSha, saved.expectedSha);
+          return { state: "pending", sha: saved.expectedSha, iteration };
+        }
+      }
       if (tree.head !== candidate || tree.operation || tree.tracked.length || tree.untracked.length) return block("worktree_changed");
       if (candidate === plan.baseSha) return { state: "no_changes", sha: candidate };
+      // The base this candidate sits on: the recorded one, or for an Autopilot iteration the parent of its single commit.
+      let since = plan.baseSha;
+      if (run.delivery?.iteration) {
+        since = sha.parse((await this.git(cwd, "rev-parse", "--verify", "--end-of-options", candidate + "^")).trim());
+        if (!await this.ancestor(cwd, plan.baseSha, since)) return block("base_diverged");
+      }
       if (run.parentRunId || settings.git.workflow === "local_only") {
         if (prUrl) return { state: "review", sha: candidate, prUrl, reason: "delivery_settings_changed" };
         return { state: "local", sha: candidate };
@@ -725,9 +808,9 @@ export class GitDelivery {
         return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
           : { state: "remote_denied", sha: candidate };
       }
-      const files = await this.scan(cwd, [plan.baseSha, candidate], true);
+      const files = await this.scan(cwd, [since, candidate], true);
       // Inspect each published commit, including content added and subsequently removed inside the run.
-      const commits = (await this.git(cwd, "rev-list", "--max-count=201", plan.baseSha + ".." + candidate)).trim().split("\n");
+      const commits = (await this.git(cwd, "rev-list", "--max-count=201", since + ".." + candidate)).trim().split("\n");
       if (commits.length > 200) return block("unverified_content");
       for (const object of commits) {
         const line = (await this.git(cwd, "show", "-s", "--format=%P%n%B", sha.parse(object))).trim();
@@ -742,7 +825,8 @@ export class GitDelivery {
       if (origin && settings.git.workflow === "fork" &&
           (!origin.fork || origin.parent?.full_name.toLowerCase() !== target.repository)) return block("fork_unverified");
       if (!direct && (plan.branch === origin?.default_branch || plan.branch === target.base)) return block("publication_branch_unverified");
-      const remoteBase = await this.remoteSha(cwd, target.repository === target.origin ? target.url : "https://github.com/" + target.repository + ".git", baseRef);
+      const baseUrl = target.repository === target.origin ? target.url : "https://github.com/" + target.repository + ".git";
+      const remoteBase = await this.remoteSha(cwd, baseUrl, baseRef);
       if (direct && remoteBase === candidate) {
         const saved = await this.plans.update(state => ({ result: state.plans[run.id + "-push"] }));
         if (!saved || saved.expectedSha !== candidate) return block("remote_ref_changed");
@@ -750,7 +834,12 @@ export class GitDelivery {
         return { state: "direct", sha: candidate };
       }
       if (direct) {
-        if (!remoteBase || remoteBase !== plan.baseSha || !await this.ancestor(cwd, remoteBase, candidate)) return block("remote_base_changed");
+        if (!remoteBase || remoteBase !== since || !await this.ancestor(cwd, remoteBase, candidate)) {
+          if (autopilot && remoteBase && remoteBase !== since && await this.baseAdvanced(cwd, baseUrl, baseRef, since, candidate, remoteBase)) {
+            return await this.rebase(run, plan, tree, candidate, since, remoteBase);
+          }
+          return block("remote_base_changed");
+        }
         const evidence = target.local
           ? { result: { status: "checks_verified" }, reviewRequired: false, revision: digest(JSON.stringify(target.grant)) }
           : await this.prEvidence(cwd, target, candidate);
@@ -767,7 +856,12 @@ export class GitDelivery {
       if (prUrl && (!pr || pr.html_url.toLowerCase() !== prUrl.toLowerCase())) return block("pull_request_changed");
       const previous = await this.remoteSha(cwd, target.url, branchRef(plan.branch));
       if (!pr) {
-        if (!remoteBase || remoteBase !== plan.baseSha) return block("remote_base_changed");
+        if (!remoteBase || remoteBase !== since) {
+          if (autopilot && remoteBase && !previous && await this.baseAdvanced(cwd, baseUrl, baseRef, since, candidate, remoteBase)) {
+            return await this.rebase(run, plan, tree, candidate, since, remoteBase);
+          }
+          return block("remote_base_changed");
+        }
         if (previous && previous !== candidate) return block("remote_ref_changed");
         await this.push(run, plan, candidate, settings, target, plan.branch, null);
         const ref = "refs/zelqio/pr/" + run.id;

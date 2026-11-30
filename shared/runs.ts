@@ -35,6 +35,8 @@ const runDelivery = z.strictObject({
   nextAt: epoch.optional(),
   /** Consecutive looks at an uncertain outcome; bounded so the delivery cannot be polled forever. */
   polls: z.number().int().nonnegative().optional(),
+  /** Autopilot only: new candidates produced after the remote base moved. Only a new candidate SHA increments it; capped. */
+  iteration: z.number().int().nonnegative().optional(),
   retired: z.boolean().optional(),
   retained: z.boolean().optional(),
   /** The owner approval requested for this exact candidate and policy revision. Local confirmation: it does not verify who decided. */
