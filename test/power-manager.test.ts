@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { platformPowerAdapter, PowerManager, type PowerAdapter } from "../server/power-manager";
+import { platformPowerAdapter, PowerManager, windowsPowerShellPath, type PowerAdapter } from "../server/power-manager";
 
 function fakeAdapter(options: { supported?: boolean; failAcquire?: boolean } = {}) {
   const state = { acquired: 0, released: 0 };
@@ -68,6 +68,12 @@ describe("power management", () => {
     await power.release();
     await power.release();
     expect(state.released).toBe(1);
+  });
+
+  it("starts Windows PowerShell from the system directory and never from a bare name", () => {
+    expect(windowsPowerShellPath(String.raw`C:\Windows`)).toBe(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
+    expect(() => windowsPowerShellPath("")).toThrow(/system directory/);
+    expect(() => windowsPowerShellPath("Windows")).toThrow(/system directory/);
   });
 
   it("offers an adapter for the supported platforms and none for others", () => {

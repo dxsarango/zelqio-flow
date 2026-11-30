@@ -90,6 +90,30 @@ const privatePath = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.gitmodules|\.git|\.npmrc|\
 const privateText = /(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|\/(?:Users|home|private|tmp|var\/folders)\/|mailto:|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:ai[- ]generated|co-authored-by|generated (?:by|with)|chatgpt|claude code|copilot|codex)\b)/i;
 const secretText = (line: string) => redactSecrets(line) !== line || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line);
 
+/**
+ * Repository and worktree config can name programs that a later daemon Git call would start: content filters, merge and
+ * diff drivers, transports, proxies, credential helpers, pagers, editors and URL rewrites. User and system config belong
+ * to the owner and stay allowed.
+ */
+const unsafeConfigKey = new RegExp("^(?:" + [
+  String.raw`filter\..+\.(?:clean|smudge|process)`, String.raw`merge\..+\.driver`,
+  String.raw`diff\.(?:external|.+\.(?:textconv|command))`, String.raw`core\.(?:sshcommand|gitproxy|askpass|pager|editor)`,
+  String.raw`sequence\.editor`, String.raw`gpg\.(?:.+\.)?program`, String.raw`credential\.(?:.+\.)?helper`,
+  String.raw`remote\..+\.(?:proxy|uploadpack|receivepack|vcs)`, String.raw`url\..+\.(?:push)?insteadof`,
+  String.raw`http\.(?:.+\.)?proxy`,
+].join("|") + ")$");
+
+/** Reads `git config --show-scope --show-origin --null --list`: every entry is `scope NUL origin NUL key LF value NUL`. */
+function unsafeRepositoryConfig(listing: string) {
+  const fields = listing.split(String.fromCharCode(0));
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    const scope = fields[index];
+    if (scope !== "local" && scope !== "worktree") continue;
+    if (unsafeConfigKey.test(fields[index + 2].split("\n", 1)[0].toLowerCase())) return true;
+  }
+  return false;
+}
+
 function gitLabel(title: string | null, capability: RunRecord["capability"]) {
   const type = capability === "docs" ? "docs" : capability === "test" ? "test" : "feat";
   const first = (title ?? "").split(/\r?\n/, 1)[0].trim().replace(/^[a-z]+(?:\([^)]*\))?!?:\s+/i, "");
@@ -187,6 +211,9 @@ export class GitDelivery {
   private async checkout(path: string): Promise<Checkout> {
     const root = (await this.git(path, "rev-parse", "--show-toplevel")).trim();
     const cwd = await realpath(root);
+    // Before any command that can run a configured filter, driver or transport (status, add, merge, push...).
+    // The listing is read as the daemon sees it, so the `-c` overrides of git() are deliberately absent.
+    if (unsafeRepositoryConfig(await this.run("git", ["config", "--show-scope", "--show-origin", "--null", "--list"], cwd))) block("unsafe_git_config");
     const [common, dir, ref, head, tracked, untracked] = await Promise.all([
       this.git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
       this.git(cwd, "rev-parse", "--absolute-git-dir"),

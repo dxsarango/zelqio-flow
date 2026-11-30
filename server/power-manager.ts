@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { win32 } from "node:path";
 import { evaluatePowerPolicy } from "./power-policy";
 
 /** A running prevention of system sleep. Releasing it restores the normal behaviour of the computer. */
@@ -18,6 +19,12 @@ Add-Type -Namespace Zelqio -Name Power -MemberDefinition '[DllImport("kernel32.d
 [void][Zelqio.Power]::SetThreadExecutionState(0x80000001)
 while (Get-Process -Id ${parentPid} -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 5 }
 `;
+
+/** The Windows PowerShell of the system directory, never a bare name that the working directory could shadow. */
+export function windowsPowerShellPath(systemRoot: string | undefined = process.env.SystemRoot ?? process.env.windir): string {
+  if (!systemRoot || !win32.isAbsolute(systemRoot)) throw new Error("the Windows system directory is unavailable; powershell.exe was not started");
+  return win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
 
 function holdOf(child: ChildProcess): Promise<PowerHold> {
   return new Promise((resolve, reject) => {
@@ -46,7 +53,7 @@ export function platformPowerAdapter(platform: NodeJS.Platform = process.platfor
   if (platform === "win32") {
     return {
       supported: true,
-      acquire: () => holdOf(spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WINDOWS_SCRIPT(pid)], { stdio: "ignore", windowsHide: true })),
+      acquire: async () => holdOf(spawn(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WINDOWS_SCRIPT(pid)], { stdio: "ignore", windowsHide: true })),
     };
   }
   if (platform === "darwin") {
