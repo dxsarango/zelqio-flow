@@ -161,7 +161,7 @@ export const resources = {
           review_first: "You approve every final integration. Recommended default.",
           auto_merge: "Integrates automatically once authorized and checks pass. Elevated: needs your confirmation.",
           smart_review: "Asks for your review only when the impact requires it.",
-          autopilot: "Stops only for security, permission or external blockers. Elevated: needs your confirmation.",
+          autopilot: "Keeps going on its own within limits: bounded iterations, no spending beyond your grants, stops on sensitive or unclassified changes and never bypasses protections. Elevated: needs your confirmation.",
         },
         workflow: {
           local_only: "No push and no pull request.",
@@ -500,7 +500,7 @@ export const resources = {
           review_first: "Tú apruebas cada integración final. Valor recomendado.",
           auto_merge: "Integra automáticamente cuando está autorizado y pasan los checks. Elevado: requiere tu confirmación.",
           smart_review: "Pide tu revisión solo cuando el impacto lo exige.",
-          autopilot: "Solo se detiene por bloqueos de seguridad, permisos o externos. Elevado: requiere tu confirmación.",
+          autopilot: "Avanza por sí solo dentro de límites: iteraciones acotadas, sin gastar más allá de tus permisos, se detiene ante cambios sensibles o sin clasificar y nunca salta las protecciones. Elevado: requiere tu confirmación.",
         },
         workflow: {
           local_only: "Sin push ni pull request.",

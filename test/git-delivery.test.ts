@@ -120,6 +120,54 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
   });
 
+  describe("Autopilot direct delivery", () => {
+    /** Delivers one change directly with a destination grant and counts the pushes the delivery makes. */
+    async function direct(mode: "autopilot" | "auto_merge", files: Record<string, string>, grant = true) {
+      const pushes: string[][] = [];
+      const counting: GitRunner = async (command, args, cwd) => {
+        if (args.includes("push")) pushes.push([...args]);
+        return runner(command, args, cwd);
+      };
+      const { root, source, remote, delivery, authorize } = await fixture(counting);
+      const run = await worktree(delivery, root, task(`${mode}-${grant ? "grant" : "none"}`, source));
+      for (const [path, text] of Object.entries(files)) {
+        await mkdir(join(run.gitPlan.cwd!, path, ".."), { recursive: true });
+        await writeFile(join(run.gitPlan.cwd!, path), text);
+      }
+      await delivery.deliver(run, defaultSettings()); // create the state directory and commit
+      if (grant) await authorize();
+      const result = await delivery.deliver(run, { git: { workflow: "direct" }, mode, remoteAuthorization: "per_project" });
+      return { result, pushes, remote, base: run.gitPlan.baseSha };
+    }
+    const unclassified = { "src/feature.ts": "export const value = 1;\n" };
+
+    it("stops for review on a file it cannot classify while Auto Merge integrates the same change", async () => {
+      const stopped = await direct("autopilot", unclassified);
+      expect(stopped.result).toMatchObject({ state: "review", reason: "unknown_risk" });
+      expect(stopped.pushes).toEqual([]);
+      expect(await git(stopped.remote, "rev-parse", "main")).toBe(stopped.base);
+
+      const merged = await direct("auto_merge", unclassified);
+      expect(merged.result).toMatchObject({ state: "direct" });
+      expect(merged.pushes).toHaveLength(1);
+      expect(await git(merged.remote, "rev-parse", "main")).toBe(merged.result.sha);
+    });
+
+    it("still integrates a documentation-only change", async () => {
+      const { result, pushes, remote } = await direct("autopilot", { "docs/notes.md": "notes\n" });
+      expect(result).toMatchObject({ state: "direct" });
+      expect(pushes).toHaveLength(1);
+      expect(await git(remote, "rev-parse", "main")).toBe(result.sha);
+    });
+
+    it("denies the delivery and pushes nothing without a destination grant", async () => {
+      const { result, pushes, remote, base } = await direct("autopilot", { "docs/notes.md": "notes\n" }, false);
+      expect(result).toMatchObject({ state: "remote_denied" });
+      expect(pushes).toEqual([]);
+      expect(await git(remote, "rev-parse", "main")).toBe(base);
+    });
+  });
+
   it("blocks a repository whose config names a content filter and stages nothing", async () => {
     const { root, source, delivery } = await fixture();
     const run = await worktree(delivery, root, task("filter", source));

@@ -77,6 +77,40 @@ describe("delivery modes", () => {
   });
 });
 
+describe("Autopilot decision matrix", () => {
+  const mode = "autopilot" as const;
+
+  it("never allows publication, whatever the outcome", () => {
+    const outcomes = [
+      decide({ mode }),
+      decide({ mode, authorization: null }),
+      decide({ mode, authorization: humanApproval }),
+      decide({ mode, risk: "sensitive" }),
+      decide({ mode, risk: "unknown" }),
+      decide({ mode, ownerReviewRequested: true }),
+      decide({ mode, evidence: { ...evidence, checks: "pending" } }),
+    ];
+    for (const outcome of outcomes) expect(outcome).toMatchObject({ publicationAllowed: false });
+  });
+
+  it("keeps sensitive or owner-requested changes in human review", () => {
+    const restricted = { ...restrictions, humanApprovalRequired: true };
+    for (const input of [{ risk: "sensitive" }, { ownerReviewRequested: true }, { restrictions: restricted }] as const) {
+      expect(decide({ mode, ...input })).toMatchObject({ status: "blocked", next: "human_review", reasons: ["human_approval_required"] });
+      expect(decide({ mode, ...input, authorization: null })).toMatchObject({
+        status: "blocked", next: "human_review", reasons: ["human_approval_required", "authorization_required"],
+      });
+    }
+  });
+
+  it("stops on unknown risk even with automatic or human authorization", () => {
+    for (const grant of [authorization, humanApproval, null]) {
+      expect(decide({ mode, risk: "unknown", authorization: grant }))
+        .toMatchObject({ status: "blocked", next: "none", reasons: ["unknown_risk"] });
+    }
+  });
+});
+
 describe("required evidence", () => {
   it.each(MODES)("blocks missing, unknown and incomplete checks or protections in %s even with approval", (mode) => {
     for (const protections of ["missing", "unknown"] as const) {
