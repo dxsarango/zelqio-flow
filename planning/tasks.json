@@ -1817,6 +1817,15 @@
           "date": "2026-11-28",
           "notes": "La lista de ejecuciones muestra las tareas delegadas bajo su coordinador (agrupación pura con pruebas)",
           "limitations": "projectActivity sigue sin consumirse en producción"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; PR #113 con CI sobre el SHA exacto, desarrollado mediante Zelqio Flow",
+          "result": "PASS",
+          "sha": "c152fe7aee7259a15e2041ea364e5e247feb442a",
+          "date": "2026-11-29",
+          "notes": "RPC de solo lectura activity.get: ids y estados de las ejecuciones y relaciones padre-hijo, sin texto de prompts, títulos, resultados ni errores; el escaneo de entrega de Zelqio Flow detuvo la primera entrega por una constante de prueba que parecía una credencial",
+          "limitations": "Sin interfaz que lo muestre todavía (S08-T04)"
         }
       ],
       "owner": "orchestrator",
@@ -2464,9 +2473,19 @@
       "role": "Reviewer",
       "risk": "high",
       "acceptance": "Amenazas, symlink/junctions, inyección, permisos, rutas, secretos y recursión; hallazgos resueltos",
-      "status": "todo",
-      "evidence": [],
-      "owner": null,
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "audit",
+          "command": "Auditoría de seguridad pasada 1, de solo lectura, ejecutada con Zelqio Flow (run reviewer, Claude Sonnet 5.5); correcciones en #112 y #114 con CI sobre el SHA exacto; prueba real de escritura y entrega tras la recarga",
+          "result": "PASS",
+          "sha": "6da09c27023d209d330e0fbe9dd78a090ec253a3",
+          "date": "2026-11-29",
+          "notes": "8 hallazgos: corregidos el override de modo de sesión que saltaba Review First, la redacción de secretos (nombres con prefijo, JSON, URL con credenciales, más formatos de token), cwd absoluto y local en runs.submit, búsqueda de git, gh y powershell solo en PATH y bloqueo de entregas cuando la configuración del repositorio puede ejecutar programas; aceptados y documentados: estado local sin integridad frente a un agente del mismo usuario y aprobación local sin autenticación",
+          "limitations": "Pasada 1 por lectura de código (no se leyeron git-operation-journal, coordination-journal, watchdog ni la interfaz línea a línea); queda una segunda pasada con otro proveedor; la búsqueda de ejecutables se probó con rutas simuladas y una entrega real en Windows"
+        }
+      ],
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []
