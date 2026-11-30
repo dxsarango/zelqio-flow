@@ -13,6 +13,8 @@ function entriesOf(payload: unknown): TimelineEntry[] {
 export function paseoAgentPort(api: () => PaseoApi): AgentPort {
   return {
     async create(input) {
+      // Paseo needs a provider and a model: asking for an agent without one is an invalid call, whatever the provider.
+      if (!input.provider.trim() || !input.model.trim()) throw Object.assign(new Error("An agent needs a provider and a model."), { name: "DaemonRpcError" });
       const options = {
         idempotencyKey: input.key,
         config: {

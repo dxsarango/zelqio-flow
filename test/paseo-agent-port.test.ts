@@ -45,3 +45,14 @@ it("stops the live turn without reopening an idle or closed session", async () =
   for (const id of ["running-agent", "idle-agent", "closed-agent"]) await port.stop(id);
   expect(reload).toHaveBeenCalledTimes(1);
 });
+
+it("never asks Paseo for an agent without a provider and a model", async () => {
+  const create = vi.fn(async () => ({ id: "agent-1" }));
+  const api = { agents: { create } } as unknown as PaseoApi;
+  const port = paseoAgentPort(() => api);
+  const base = { key: "run-1-a1", cwd: "/fixture", title: "Title", prompt: "Task", metadata: {} };
+  await expect(port.create({ ...base, provider: "any-provider", model: "" })).rejects.toThrow(/provider and a model/);
+  await expect(port.create({ ...base, provider: "any-provider", model: "  " })).rejects.toThrow(/provider and a model/);
+  await expect(port.create({ ...base, provider: "", model: "m" })).rejects.toThrow(/provider and a model/);
+  expect(create).not.toHaveBeenCalled();
+});
