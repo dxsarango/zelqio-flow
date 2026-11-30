@@ -380,6 +380,10 @@ export class RunManager {
       await this.deps.attempts.recoverAfterRestart();
       for (const run of await this.list()) {
         if (TERMINAL.has(run.status)) {
+          const stale = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
+          if (stale?.status === "ambiguous") {
+            await this.deps.attempts.resolveAmbiguous({ key: stale.key, outcome: stale.agentRef ? "failed" : "not_launched", evidenceRef: "restart-reconciled" }).catch(() => undefined);
+          }
           await this.advanceDelivery(run).catch(() => undefined);
           continue;
         }
@@ -643,7 +647,8 @@ export class RunManager {
         await this.save({ ...working, status: "running", pending: { kind: "create", key }, createFailures: { key, count: failures } });
         return;
       }
-      await this.deps.attempts.settle({ key, outcome: "failed", evidenceRef: "create-failed" }).catch(() => undefined);
+      // No agent exists yet, so the attempt is still "reserved": a confirmed no-launch failure frees its slot.
+      await this.deps.attempts.settle({ key, outcome: "not_launched", evidenceRef: "create-failed" }).catch(() => undefined);
       await this.save(this.note({ ...working, status: "failed", pending: null, handoff: undefined,
         ...(working.gitPlan ? { delivery: { state: "blocked" as const, reason: "isolation_unverified", retained: true } } : {}),
         error: working.gitPlan ? "Could not create the agent in its verified worktree." :

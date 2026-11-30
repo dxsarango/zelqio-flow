@@ -240,6 +240,8 @@ export default function contribute(server: PluginServerContext) {
   const removeCreateAfter = server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     await ready(paseo);
     if (draftOrchestration(agent.metadata) !== "automatic" || Object.hasOwn(agent.metadata, "zelqio.run")) return;
+    // An agent created with a parent (a worker or any native agent spawning descendants) is never a root run.
+    if (agent.parentAgentId) return;
     const routing = agent.metadata["zelqio-flow.routing"] as { provider?: string; model?: string } | undefined;
     const provider = routing?.provider ?? agent.provider;
     await runs.adopt({ agentId: agent.id, provider, model: routing?.model ?? "", cwd: agent.cwd }).catch(() => undefined);

@@ -81,7 +81,9 @@ export class AttemptJournal {
     return this.change(input.key, ["reserved"], item => ({ ...item, status: "running", agentRef: input.agentRef }));
   }
 
-  settle(input: { key: string; outcome: "succeeded" | "failed"; evidenceRef: string }): Promise<Transition> {
+  /** "not_launched" is a confirmed no-launch failure: it settles a reserved attempt that never had an agent. */
+  settle(input: { key: string; outcome: "succeeded" | "failed" | "not_launched"; evidenceRef: string }): Promise<Transition> {
+    if (input.outcome === "not_launched") return this.change(input.key, ["reserved"], item => settled(item, input.outcome, input.evidenceRef));
     if (input.outcome !== "succeeded" && input.outcome !== "failed") return Promise.resolve({ status: "blocked" });
     return this.change(input.key, ["running"], item => settled(item, input.outcome, input.evidenceRef));
   }

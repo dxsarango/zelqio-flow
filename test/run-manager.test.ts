@@ -765,6 +765,29 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.list())[0].status).toBe("cancelled");
   });
 
+  it("settles a failed creation as not_launched so repeated failures do not consume attempt slots", async () => {
+    use("alpha", "primary");
+    paseo.failCreate = true;
+    const manager = build({ maxConcurrent: 1 });
+    for (let index = 0; index < 3; index++) expect((await submit(manager)).status).toBe("failed");
+    const entries = (await new AttemptJournal(directory, () => now).read()).entries;
+    expect(entries).toHaveLength(3);
+    expect(entries.every(item => item.status === "settled" && item.outcome === "not_launched")).toBe(true);
+    paseo.failCreate = false;
+    expect((await submit(manager)).status).toBe("running");
+  });
+
+  it("reconciles a reserved attempt of a terminal run after a restart", async () => {
+    use("alpha", "primary");
+    paseo.failCreate = true;
+    vi.spyOn(AttemptJournal.prototype, "settle").mockResolvedValueOnce({ status: "blocked" });
+    const manager = build({ maxConcurrent: 1 });
+    expect((await submit(manager)).status).toBe("failed");
+    expect((await new AttemptJournal(directory, () => now).read()).entries[0].status).toBe("reserved");
+    await build({ maxConcurrent: 1 }).recoverAfterRestart();
+    expect((await new AttemptJournal(directory, () => now).read()).entries[0]).toMatchObject({ status: "settled", outcome: "not_launched" });
+  });
+
   it("adopts an agent created natively and then handles its limit like any other run", async () => {
     use("alpha", "primary");
     use("beta", "auxiliary");
