@@ -270,3 +270,9 @@ Para los motivos de entrega se requieren traducciones funcionales del apartado a
 **Cadenas EN/ES necesarias:** un texto por motivo anterior y «iteración N de 3».
 
 **Límite:** requiere Git 2.40 o posterior (`merge-tree --merge-base`); con uno anterior la entrega termina en `uncertain_retries_exhausted`.
+
+## Orden de candidatos del rol y memoria de agotamiento (añadido por el supervisor)
+
+**Orden de candidatos (`preferOrder`):** campo opcional de un rol (integrado o propio) en los ajustes de roles (`settings.roles`). Con `true`, el enrutador sigue el orden de los candidatos del rol antes que la cuota y el nivel primario o auxiliar; cada exclusión (autorización, financiación, cuota, reserva, gasto) sigue vigente y un candidato excluido pasa al siguiente. Hace falta un interruptor por rol en el editor de roles, con una explicación de que sirve para que los proveedores gratuitos hagan el trabajo de bajo riesgo.
+
+**Proveedores agotados recordados (`provider-exhaustion`):** estado local, sin RPC: guarda el id del proveedor, cuándo se observó el límite y cuándo se restablece (máximo 30 días; 6 horas si no se conoce). La interfaz de recursos debería poder mostrar «agotado hasta …» por proveedor, o «desconocido» cuando Paseo no publica cuota, y que se borra con los datos locales.
