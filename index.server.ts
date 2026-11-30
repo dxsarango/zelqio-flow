@@ -20,6 +20,7 @@ import { resolveRoles } from "./server/roles";
 import { registerZelqioSettings } from "./server/settings";
 import { deleteLocalState, exportRuns, purgeFinished } from "./server/retention";
 import { getStatus } from "./server/status";
+import { ProviderExhaustion } from "./server/provider-exhaustion";
 import { VersionedStore } from "./server/store";
 import { UsageCache } from "./server/usage";
 import { providersListRpc } from "./shared/providers";
@@ -76,6 +77,7 @@ export default function contribute(server: PluginServerContext) {
   const directory = stateDirectory();
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
+  const exhaustion = new ProviderExhaustion(directory);
   const approvals = new ApprovalRequests(directory);
   const gitJournal = new GitOperationJournal(directory);
   const git = new GitDelivery(directory, undefined, undefined, undefined, async run => {
@@ -86,6 +88,7 @@ export default function contribute(server: PluginServerContext) {
     port: paseoAgentPort(api),
     store: runStore,
     attempts,
+    exhaustion,
     git,
     readRoles,
     // Test-only overrides; production keeps the defaults.
