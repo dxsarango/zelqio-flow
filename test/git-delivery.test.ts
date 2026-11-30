@@ -120,6 +120,46 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
   });
 
+  it("blocks a repository whose config names a content filter and stages nothing", async () => {
+    const { root, source, delivery } = await fixture();
+    const run = await worktree(delivery, root, task("filter", source));
+    const cwd = run.gitPlan.cwd!;
+    await writeFile(join(cwd, "README.md"), "changed\n");
+    await git(source, "config", "filter.x.clean", "echo planted > planted.txt");
+    expect(await delivery.deliver(run, defaultSettings())).toMatchObject({ state: "blocked", reason: "unsafe_git_config" });
+    expect(await git(cwd, "diff", "--cached", "--name-only")).toBe("");
+    expect(await git(cwd, "rev-parse", "HEAD")).toBe(run.gitPlan.baseSha);
+    expect(await access(join(cwd, "planted.txt")).then(() => true, () => false)).toBe(false);
+  });
+
+  it("blocks worktree-level config too, and a clean repository still delivers", async () => {
+    const { root, source, delivery } = await fixture();
+    const run = await worktree(delivery, root, task("clean", source));
+    await writeFile(join(run.gitPlan.cwd!, "README.md"), "changed\n");
+    expect(await delivery.deliver(run, defaultSettings())).toMatchObject({ state: "local" });
+    await git(source, "config", "extensions.worktreeConfig", "true");
+    await git(run.gitPlan.cwd!, "config", "--worktree", "core.editor", "planted");
+    expect(await delivery.deliver(run, defaultSettings())).toMatchObject({ state: "blocked", reason: "unsafe_git_config" });
+  });
+
+  it("blocks a push when the repository config sets core.sshCommand", async () => {
+    const pushes: string[][] = [];
+    const counting: GitRunner = async (command, args, cwd) => {
+      if (args.includes("push")) pushes.push([...args]);
+      return runner(command, args, cwd);
+    };
+    const { root, source, remote, delivery, authorize } = await fixture(counting);
+    const run = await worktree(delivery, root, task("ssh", source));
+    await writeFile(join(run.gitPlan.cwd!, "README.md"), "direct change\n");
+    const settings = { git: { workflow: "direct" as const }, mode: "auto_merge" as const, remoteAuthorization: "per_project" as const };
+    await delivery.deliver(run, defaultSettings()); // create the state directory and commit
+    await authorize();
+    await git(source, "config", "core.sshCommand", "planted-program");
+    expect(await delivery.deliver(run, settings)).toMatchObject({ state: "blocked", reason: "unsafe_git_config" });
+    expect(pushes).toEqual([]);
+    expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
+  });
+
   it.each(["pull_request", "direct"] as const)("denies a remote %s delivery and pushes nothing without a destination grant", async workflow => {
     const pushes: string[][] = [];
     const counting: GitRunner = async (command, args, cwd) => {
