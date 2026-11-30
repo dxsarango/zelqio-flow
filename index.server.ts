@@ -31,6 +31,8 @@ import { usageListRpc } from "./shared/usage";
 import { routingPreviewRpc } from "./shared/routing-preview";
 import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
+import { activityGetRpc } from "./shared/activity";
+import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
 /** How often waiting and running runs are looked at. Overridable only through the environment, for tests. */
@@ -188,6 +190,12 @@ export default function contribute(server: PluginServerContext) {
     const run = (await runs.list()).find(item => item.id === input.runId);
     if (!run) throw new ZelqioError("not_found", "The run does not exist.");
     return projectRunEvidence(run, Date.now) ?? { available: false, reason: "no_candidate" } as const;
+  });
+
+  // Read-only: projects only the run records the plugin holds. The only caller input is an optional limit.
+  handleZelqio(server, activityGetRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    return buildActivityView(await runs.list(), input.limit, Date.now);
   });
 
   // The server records an unverified local owner confirmation.
