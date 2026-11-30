@@ -163,11 +163,12 @@ export class VersionedStore<T> {
     return parsed.success ? { data: parsed.data, migrated: envelope.schemaVersion !== this.options.version } : null;
   }
 
-  load(): Promise<LoadResult<T>> {
-    return this.enqueue(() => this.loadNow());
+  /** With backupOnly, a damaged store requires a readable backup before it can be repaired. */
+  load(options?: { backupOnly?: boolean }): Promise<LoadResult<T>> {
+    return this.enqueue(() => this.loadNow(options?.backupOnly ? "backup" : "all"));
   }
 
-  private async loadNow(repair = true): Promise<LoadResult<T>> {
+  private async loadNow(repair: "all" | "backup" | "none" = "all"): Promise<LoadResult<T>> {
     await this.fs.mkdir(this.options.dir);
     this.checked = true;
     this.writable = true;
@@ -185,7 +186,7 @@ export class VersionedStore<T> {
       this.writable = false;
       return { data: this.options.defaults(), status: "unsupported_version" };
     }
-    if (!repair && (mainText !== null || backupText !== null)) {
+    if ((repair === "none" || (repair === "backup" && !backup)) && (mainText !== null || backupText !== null)) {
       throw new ZelqioError("disabled", "Stored state requires reconciliation before updating.");
     }
     let preserved: string | undefined;
@@ -251,7 +252,7 @@ export class VersionedStore<T> {
    */
   refreshBackup(stale: (backup: T, current: T) => boolean): Promise<boolean> {
     return this.enqueue(async () => {
-      const current = await this.loadNow(false);
+      const current = await this.loadNow("none");
       if (current.status === "unsupported_version") throw new ZelqioError("disabled", "Stored data was written by a newer version.");
       const backup = this.decode(await this.fs.readFile(this.path(".bak")));
       if (!backup || backup === "newer" || !stale(backup.data, current.data)) return false;
@@ -263,7 +264,7 @@ export class VersionedStore<T> {
   /** Serializes read, decision and save for all instances using the same file in this process. */
   update<R>(change: (current: T) => { result: R; next?: T }): Promise<R> {
     return this.enqueue(async () => {
-      const current = await this.loadNow(false);
+      const current = await this.loadNow("none");
       if (current.status === "unsupported_version") {
         throw new ZelqioError("disabled", "Stored data was written by a newer version.");
       }

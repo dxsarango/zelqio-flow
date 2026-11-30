@@ -694,7 +694,7 @@ export class RunManager {
       return;
     }
     if (snapshot.status === "initializing" || snapshot.status === "running") {
-      const confirmed = run.pending?.kind === "resume" && !pendingReport ? { ...run, pending: null } : run;
+      const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(snapshot);
       const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined;
@@ -718,7 +718,7 @@ export class RunManager {
     if (run.pending?.kind === "resume") {
       // The resume was recorded but the agent is not running: send it again with the same message id.
       await this.deps.port.send(run.current.agentId, "The usage limit was restored. Continue the task from where you stopped.", run.pending.key);
-      await this.confirmResume(run);
+      await this.save(this.confirmResume(run));
       return;
     }
     if ((snapshot.status === "idle" || canRestoreForReport) && !snapshot.lastError && !hint?.error) {
@@ -938,16 +938,16 @@ ${childReport(children)}` : "");
     return true;
   }
 
-  private async confirmResume(run: RunRecord): Promise<void> {
+  private confirmResume(run: RunRecord): RunRecord {
     const current = run.current!;
     const { [current.provider]: _removed, ...remaining } = run.suspended;
     void _removed;
     const confirmed: RunRecord = { ...run, pending: null, suspended: remaining, handledError: null };
     // Older state could persist the history entry while still leaving the resume pending.
     const alreadyRecorded = run.history.at(-1)?.kind === "resumed";
-    await this.save(alreadyRecorded ? confirmed : this.note(confirmed, "resumed", {
+    return alreadyRecorded ? confirmed : this.note(confirmed, "resumed", {
       provider: current.provider, model: current.model, agentId: current.agentId,
-    }));
+    });
   }
 
   /** A waiting run reached its check time: resume the same agent when its provider recovered, or hand the work over. */
@@ -997,7 +997,7 @@ ${childReport(children)}` : "");
         await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
         return;
       }
-      await this.confirmResume(marked);
+      await this.save(this.confirmResume(marked));
       return;
     }
     const alternative = decision.selected;
