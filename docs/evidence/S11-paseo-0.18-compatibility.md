@@ -44,6 +44,16 @@ Compositor y routing (S5, Automatic nativo y selección), delegación (D1–D7),
 
 2026-11-29: el propietario confirmó que Zelqio Flow vuelve a funcionar correctamente desde el cliente iOS 0.18.0 con el daemon habitual 0.17.4, tras la recarga del plugin en `ad36901`. Queda cerrada la comprobación visual y la combinación exacta cliente 0.18.0 con daemon 0.17.4.
 
+## Actualización del propietario a 0.18.1 (2026-11-30)
+
+El propietario actualizó Paseo a 0.18.1 y volvió a usarlo desde el escritorio. Versiones efectivas: daemon 0.18.1 (iniciado 2026-11-30 02:23 UTC), CLI 0.18.1, cliente de escritorio 0.18.1, iOS 0.18.0. Zelqio Flow aparece en escritorio y el dashboard y el asistente de configuración funcionan (confirmación del propietario: evidencia visual parcial).
+
+Con la instalación real (`ad36901` y después `6da09c2`, sin reinstalar):
+- **Preservación:** 37 ejecuciones (34 entregadas, 2 canceladas, 1 fallida), onboarding completado, modo Smart Review, estrategia equilibrada, proveedores Claude y Codex como primarios y OpenCode como auxiliar, Power Management sin activar y los 7 roles.
+- **Escritura con entrega Git:** run real en worktree propio, commit local, retirada del worktree y rama conservada.
+- **Delegación multiagente:** coordinador con dos hijos de rol reviewer que contaron 42 y 18 archivos (correcto) y devolvieron el informe.
+- **Cliente antiguo:** un cliente SDK 0.17.4 también se conecta y usa los RPC del plugin contra el daemon 0.18.1.
+
 ## Limitaciones
 
 - La confirmación del propietario es general (el plugin deja de aparecer como fallido y funciona); no hay detalle por pantalla ni captura.
