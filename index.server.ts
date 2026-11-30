@@ -131,9 +131,14 @@ export default function contribute(server: PluginServerContext) {
   };
 
   let recovered: Promise<void> | undefined;
+  let storageRecovery: "recovered_from_backup" | undefined;
   const ready = (paseo: PaseoApi) => {
     remember(paseo);
-    recovered ??= runs.recoverAfterRestart().then(purgeWhenDue).catch(() => undefined);
+    recovered ??= runStore.load({ backupOnly: true }).then(async loaded => {
+      if (loaded.status === "recovered_from_backup") storageRecovery = loaded.status;
+      await runs.recoverAfterRestart();
+      await purgeWhenDue();
+    }).catch(() => undefined);
     return recovered;
   };
 
@@ -180,7 +185,7 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     await runs.tick();
     await syncPower().catch(() => undefined);
-    return { runs: await runs.list() };
+    return { runs: await runs.list(), ...(storageRecovery ? { storageRecovery } : {}) };
   });
   handleZelqio(server, runsCancelRpc, async (input, { paseo }) => {
     await ready(paseo);
