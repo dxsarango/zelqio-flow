@@ -148,7 +148,9 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
     return result;
   };
   return {
-    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people,
+    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people, source, remote,
+    /** The fake forge opens its pull request for this candidate on this base from now on. */
+    follow: (head: string, onto: string) => { candidate = head; base = onto; },
     get run() { return run; },
     set run(value) { run = value; },
     get delivery() { return delivery; },
@@ -463,6 +465,44 @@ describe("verified GitHub reviews", { timeout: 240_000 }, () => {
     const s = await required({ githubApprovalSuffices: true, requireOwnerReview: true }, false);
     review(s, "APPROVED");
     expect(await s.cycle()).toMatchObject({ state: "review", reason: "human_approval_required" });
+    expect(s.merges).toHaveLength(0);
+  });
+});
+
+describe("Autopilot after the base moved before the pull request exists", { timeout: 240_000 }, () => {
+  const mode = (name: "autopilot" | "auto_merge" | "review_first") => ({ ...settings, mode: name });
+  /** The base branch of the remote moves ahead of the committed candidate. */
+  const moveBase = async (s: Awaited<ReturnType<typeof scenario>>) => {
+    await writeFile(join(s.source, "other.md"), "other\n");
+    await git(s.source, "add", "--", "other.md");
+    await git(s.source, "commit", "-m", "docs: upstream");
+    await git(s.source, "push", s.remote, "main");
+    return git(s.source, "rev-parse", "HEAD");
+  };
+
+  it("builds one new candidate on the new base and merges that exact head once", async () => {
+    const s = await scenario();
+    const newBase = await moveBase(s);
+    const first = await s.delivery.deliver(s.run, mode("autopilot"));
+    expect(first).toMatchObject({ state: "pending", iteration: 1 });
+    expect(first.sha).not.toBe(s.candidate);
+    expect(first.prUrl).toBeUndefined();
+    expect(s.merges).toHaveLength(0);
+    s.run = { ...s.run, delivery: first };
+    s.follow(first.sha!, newBase);
+    const second = await s.delivery.deliver(s.run, mode("autopilot"));
+    expect(second).toMatchObject({ state: "merged", sha: first.sha, iteration: 1 });
+    expect(s.merges).toHaveLength(1);
+    expect(s.merges[0]).toContain(first.sha);
+    expect(s.merges[0]).not.toContain(s.candidate);
+  });
+
+  it.each(["auto_merge", "review_first"] as const)("leaves %s blocked on the moved base", async name => {
+    const s = await scenario();
+    await moveBase(s);
+    const result = await s.delivery.deliver(s.run, mode(name));
+    expect(result).toMatchObject({ state: "blocked", reason: "remote_base_changed", sha: s.candidate });
+    expect(result.iteration).toBeUndefined();
     expect(s.merges).toHaveLength(0);
   });
 });

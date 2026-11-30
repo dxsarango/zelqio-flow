@@ -168,6 +168,174 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     });
   });
 
+  describe("Autopilot bounded iterations after the remote base moved", () => {
+    const direct = (mode: "autopilot" | "auto_merge" | "smart_review" | "review_first") =>
+      ({ git: { workflow: "direct" as const }, mode, remoteAuthorization: "per_project" as const });
+    const autopilot = direct("autopilot");
+
+    /** A direct delivery that is committed and authorized; `land` moves the remote base from a separate clone. */
+    async function moving(files: Record<string, string> = { "docs/notes.md": "notes\n" }) {
+      const pushes: string[][] = [];
+      const counting: GitRunner = async (command, args, cwd) => {
+        if (args.includes("push")) pushes.push([...args]);
+        return runner(command, args, cwd);
+      };
+      const f = await fixture(counting);
+      let run = await worktree(f.delivery, f.root, task("moving", f.source));
+      const cwd = run.gitPlan!.cwd!;
+      for (const [path, text] of Object.entries(files)) {
+        await mkdir(join(cwd, path, ".."), { recursive: true });
+        await writeFile(join(cwd, path), text);
+      }
+      const committed = await f.delivery.deliver(run, defaultSettings());
+      run = { ...run, delivery: { state: "pending", sha: committed.sha } };
+      await f.authorize();
+      const other = join(f.root, "other");
+      await git(f.root, "clone", f.remote, other);
+      await git(other, "config", "user.name", "Other");
+      await git(other, "config", "user.email", "other@example.invalid");
+      const land = async (path: string, text: string) => {
+        await mkdir(join(other, path, ".."), { recursive: true });
+        await writeFile(join(other, path), text);
+        await git(other, "add", "--", path);
+        await git(other, "commit", "-m", "docs: upstream " + path);
+        await git(other, "push", "origin", "main");
+        return git(other, "rev-parse", "HEAD");
+      };
+      const cycle = async (settings = autopilot, using = f.delivery) => {
+        const result = await using.deliver(run, settings);
+        run = { ...run, delivery: result };
+        return result;
+      };
+      return { ...f, pushes, cwd, land, cycle, committed: committed.sha!, get run() { return run; } };
+    }
+
+    it("builds one new candidate on the moved base, bumps the counter and then delivers it", async () => {
+      const t = await moving();
+      const newBase = await t.land("docs/other.md", "other\n");
+      const first = await t.cycle();
+      expect(first).toMatchObject({ state: "pending", iteration: 1 });
+      expect(first.nextAt).toBeUndefined();
+      expect(first.sha).not.toBe(t.committed);
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(first.sha);
+      expect(await git(t.cwd, "rev-parse", "HEAD^")).toBe(newBase);
+      expect(await git(t.cwd, "status", "--porcelain")).toBe("");
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+
+      const second = await t.cycle();
+      expect(second).toMatchObject({ state: "direct", sha: first.sha, iteration: 1 });
+      expect(t.pushes).toHaveLength(1);
+      expect(t.pushes[0].join(" ")).not.toMatch(/--force|\+refs|--force-with-lease/);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(first.sha);
+      expect(await git(t.remote, "show", "main:docs/other.md")).toBe("other");
+      expect(await git(t.remote, "show", "main:docs/notes.md")).toBe("notes");
+    });
+
+    it("never rewrites a branch that already exists on the remote, even without a recorded plan", async () => {
+      const t = await moving();
+      const branch = await git(t.cwd, "rev-parse", "--abbrev-ref", "HEAD");
+      await git(t.cwd, "push", "origin", `HEAD:refs/heads/${branch}`);
+      const newBase = await t.land("docs/other.md", "other\n");
+      const result = await t.cycle();
+      expect(result).toMatchObject({ state: "blocked", reason: "remote_ref_changed" });
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("stops for review and leaves the checkout untouched when the rebase conflicts", async () => {
+      const t = await moving({ "README.md": "mine\n" });
+      const newBase = await t.land("README.md", "upstream\n");
+      const result = await t.cycle();
+      expect(result).toMatchObject({ state: "review", reason: "autopilot_conflict", sha: t.committed });
+      expect(result.nextAt).toBeUndefined();
+      expect(result.iteration).toBeUndefined();
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(await git(t.cwd, "status", "--porcelain")).toBe("");
+      expect(await readFile(join(t.cwd, "README.md"), "utf8")).toBe("mine\n");
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("ends in review with autopilot_exhausted and no schedule after three new candidates", async () => {
+      const t = await moving();
+      for (const index of [1, 2, 3]) {
+        await t.land(`docs/moved-${index}.md`, "moved\n");
+        expect(await t.cycle()).toMatchObject({ state: "pending", iteration: index });
+      }
+      const last = t.run.delivery!.sha;
+      const newBase = await t.land("docs/moved-4.md", "moved\n");
+      const result = await t.cycle();
+      expect(result).toMatchObject({ state: "review", reason: "autopilot_exhausted", iteration: 3, sha: last });
+      expect(result.nextAt).toBeUndefined();
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(last);
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("does not repeat a rebase after a restart, even when its result was not saved", async () => {
+      const t = await moving();
+      await t.land("docs/other.md", "other\n");
+      const stale = t.run;
+      const first = await t.cycle();
+      const restarted = new GitDelivery(t.state, runner);
+      // The saved result is used as it is.
+      expect(await restarted.deliver(t.run, autopilot)).toMatchObject({ state: "direct", sha: first.sha, iteration: 1 });
+      expect(await git(t.remote, "rev-parse", "main")).toBe(first.sha);
+      // The rebase was applied but the manager lost its result: the recorded plan is continued, not run again.
+      const again = await new GitDelivery(t.state, runner).deliver(stale, autopilot);
+      expect(again).toMatchObject({ state: "pending", sha: first.sha, iteration: 1 });
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(first.sha);
+      expect(await git(t.cwd, "rev-list", "--count", "HEAD")).toBe("3");
+    });
+
+    it("never retries a hard stop and spends no iteration on it", async () => {
+      const unknown = await moving({ "src/feature.ts": "export const value = 1;\n" });
+      expect(await unknown.cycle()).toMatchObject({ state: "review", reason: "unknown_risk" });
+      expect(unknown.run.delivery!.nextAt).toBeUndefined();
+      expect(unknown.run.delivery!.iteration).toBeUndefined();
+      expect(await unknown.cycle()).toMatchObject({ state: "review", reason: "unknown_risk", sha: unknown.committed });
+
+      const sensitive = await moving({ ".github/workflows/ci.yml": "name: ci\n" });
+      expect(await sensitive.cycle()).toMatchObject({ state: "review", reason: "human_approval_required", sha: sensitive.committed });
+      expect(sensitive.run.delivery!.nextAt).toBeUndefined();
+
+      // After an iteration the hard stop of the new candidate is final: no further candidate is produced for it.
+      const after = await moving({ "src/feature.ts": "export const value = 1;\n" });
+      await after.land("docs/other.md", "other\n");
+      const rebased = await after.cycle();
+      expect(rebased).toMatchObject({ state: "pending", iteration: 1 });
+      expect(await after.cycle()).toMatchObject({ state: "review", reason: "unknown_risk", sha: rebased.sha, iteration: 1 });
+      expect(await after.cycle()).toMatchObject({ state: "review", reason: "unknown_risk", sha: rebased.sha, iteration: 1 });
+      expect(after.pushes).toEqual([]);
+
+      const unsafe = await moving();
+      await unsafe.land("docs/other.md", "other\n");
+      await git(unsafe.source, "config", "filter.x.clean", "echo planted");
+      expect(await unsafe.cycle()).toMatchObject({ state: "blocked", reason: "unsafe_git_config" });
+      expect(await git(unsafe.cwd, "rev-parse", "HEAD")).toBe(unsafe.committed);
+    });
+
+    it.each(["auto_merge", "smart_review", "review_first"] as const)("leaves %s exactly as it was when the base moved", async mode => {
+      const t = await moving();
+      const newBase = await t.land("docs/other.md", "other\n");
+      const result = await t.cycle(direct(mode));
+      expect(result).toMatchObject({ state: "blocked", reason: "remote_base_changed", sha: t.committed });
+      expect(result.iteration).toBeUndefined();
+      expect(result.nextAt).toBeUndefined();
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("keeps a delivery without a destination grant denied after the base moved", async () => {
+      const t = await moving();
+      await rm(join(t.state, "git-projects.json"));
+      await t.land("docs/other.md", "other\n");
+      expect(await t.cycle()).toMatchObject({ state: "remote_denied", sha: t.committed });
+    });
+  });
+
   it("blocks a repository whose config names a content filter and stages nothing", async () => {
     const { root, source, delivery } = await fixture();
     const run = await worktree(delivery, root, task("filter", source));
