@@ -32,6 +32,8 @@ export const roleDefinition = z.object({
   candidates: z.array(candidate).max(20),
   /** Extra guidance for the role. Text only: it cannot change permissions, tools or policy. */
   instructions: z.string().max(2000).optional(),
+  /** When true, the router follows the candidate order before quota and provider tiers. Absent means false. */
+  preferOrder: z.boolean().optional(),
 });
 export type RoleDefinition = z.infer<typeof roleDefinition>;
 
@@ -43,7 +45,11 @@ export const rolesConfig = z.object({
   overrides: z
     .record(
       z.string(),
-      z.object({ candidates: z.array(candidate).max(20).optional(), instructions: z.string().max(2000).optional() }),
+      z.object({
+        candidates: z.array(candidate).max(20).optional(),
+        instructions: z.string().max(2000).optional(),
+        preferOrder: z.boolean().optional(),
+      }),
     )
     .default({}),
 });

@@ -36,14 +36,20 @@ export function resolveRoles(configInput: RolesConfig): RoleDefinition[] {
   const config = rolesConfig.parse(configInput);
   const builtin = BUILTIN_ROLE_IDS.map((id): RoleDefinition => {
     const override = Object.prototype.hasOwnProperty.call(config.overrides, id) ? config.overrides[id] : undefined;
+    const candidates = override?.candidates ?? [];
     return {
       ...BUILTIN[id],
       kind: "builtin",
-      candidates: override?.candidates ?? [],
+      candidates,
       ...(override?.instructions ? { instructions: override.instructions } : {}),
+      ...(override?.preferOrder && candidates.length > 0 ? { preferOrder: true } : {}),
     };
   });
-  return [...builtin, ...config.custom];
+  // preferOrder only means something for a role that lists candidates.
+  const custom = config.custom.map(({ preferOrder, ...role }): RoleDefinition =>
+    preferOrder && role.candidates.length > 0 ? { ...role, preferOrder: true } : role
+  );
+  return [...builtin, ...custom];
 }
 
 function candidateIssues(roleId: string, candidates: Candidate[], catalog: ProviderCatalogData | undefined): RoleIssue[] {
