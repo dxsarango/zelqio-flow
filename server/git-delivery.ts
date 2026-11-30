@@ -710,7 +710,8 @@ export class GitDelivery {
       () => this.revision(tree.cwd, tree.ref), async operation => {
         const fresh = await this.managed(plan);
         if (fresh.operation || fresh.head !== operation.previousSha || fresh.tracked.length || fresh.untracked.length) block("operation_target_changed");
-        await this.git(tree.cwd, "reset", "--hard", operation.expectedSha);
+        // --keep refuses to overwrite any local change that appeared after the check (it never discards work).
+        await this.git(tree.cwd, "reset", "--keep", operation.expectedSha);
       });
   }
 
@@ -727,17 +728,23 @@ export class GitDelivery {
    * with merge-tree so the checkout stays untouched until it moves. Nothing is forced and no published ref is rewritten
    * (nothing was published). A conflict stops for review with the checkout as it was; a restart never repeats the rebase.
    */
-  private async rebase(run: RunRecord, plan: RunGitPlan, tree: Checkout, candidate: string, since: string, remoteBase: string): Promise<RunDelivery> {
+  private async rebase(run: RunRecord, plan: RunGitPlan, tree: Checkout, candidate: string, since: string, remoteBase: string, remoteUrl: string): Promise<RunDelivery> {
     const stop = (reason: string): RunDelivery => ({ state: "review", sha: candidate, reason });
     const dispatched = await this.plans.update(state => ({
       result: ["-push", "-pr", "-merge"].some(suffix => Object.hasOwn(state.plans, run.id + suffix)),
     }));
     if (dispatched) return block("remote_base_changed");
+    // The candidate must be unpublished in every mode: a branch that exists on the remote is never rewritten.
+    if (await this.remoteSha(tree.cwd, remoteUrl, branchRef(plan.branch))) return block("remote_ref_changed");
     const iteration = run.delivery?.iteration ?? 0;
     if (iteration >= MAX_AUTOPILOT_ITERATIONS) return stop("autopilot_exhausted");
     const id = run.id + "-rebase-" + (iteration + 1);
     const saved = await this.plans.update(state => ({ result: state.plans[id] }));
     if (saved && saved.previousSha !== candidate) return block("operation_target_changed");
+    // A recorded plan built on a base that has moved again is not applied: a person decides.
+    if (saved && (await this.git(tree.cwd, "rev-parse", "--verify", "--end-of-options", saved.expectedSha + "^").catch(() => "")).trim() !== remoteBase) {
+      return stop("autopilot_stale_plan");
+    }
     let expected = saved?.expectedSha;
     if (!expected) {
       const contents = await this.git(tree.cwd, "merge-tree", "--write-tree", "--merge-base=" + since, remoteBase, candidate)
@@ -836,7 +843,7 @@ export class GitDelivery {
       if (direct) {
         if (!remoteBase || remoteBase !== since || !await this.ancestor(cwd, remoteBase, candidate)) {
           if (autopilot && remoteBase && remoteBase !== since && await this.baseAdvanced(cwd, baseUrl, baseRef, since, candidate, remoteBase)) {
-            return await this.rebase(run, plan, tree, candidate, since, remoteBase);
+            return await this.rebase(run, plan, tree, candidate, since, remoteBase, baseUrl);
           }
           return block("remote_base_changed");
         }
@@ -858,7 +865,7 @@ export class GitDelivery {
       if (!pr) {
         if (!remoteBase || remoteBase !== since) {
           if (autopilot && remoteBase && !previous && await this.baseAdvanced(cwd, baseUrl, baseRef, since, candidate, remoteBase)) {
-            return await this.rebase(run, plan, tree, candidate, since, remoteBase);
+            return await this.rebase(run, plan, tree, candidate, since, remoteBase, baseUrl);
           }
           return block("remote_base_changed");
         }

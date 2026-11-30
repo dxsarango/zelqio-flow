@@ -232,6 +232,17 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
       expect(await git(t.remote, "show", "main:docs/notes.md")).toBe("notes");
     });
 
+    it("never rewrites a branch that already exists on the remote, even without a recorded plan", async () => {
+      const t = await moving();
+      const branch = await git(t.cwd, "rev-parse", "--abbrev-ref", "HEAD");
+      await git(t.cwd, "push", "origin", `HEAD:refs/heads/${branch}`);
+      const newBase = await t.land("docs/other.md", "other\n");
+      const result = await t.cycle();
+      expect(result).toMatchObject({ state: "blocked", reason: "remote_ref_changed" });
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
     it("stops for review and leaves the checkout untouched when the rebase conflicts", async () => {
       const t = await moving({ "README.md": "mine\n" });
       const newBase = await t.land("README.md", "upstream\n");
