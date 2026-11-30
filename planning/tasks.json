@@ -3351,6 +3351,15 @@
           "date": "2026-11-29",
           "notes": "El propietario confirmó que Zelqio Flow vuelve a funcionar correctamente desde iOS 0.18.0: cierra la comprobación visual y la combinación cliente 0.18.0 con daemon 0.17.4",
           "limitations": "Sin captura ni detalle por pantalla; el cliente de escritorio y el daemon 0.18.x no se probaron con interfaz real"
+        },
+        {
+          "kind": "manual",
+          "command": "Daemon y CLI actualizados por el propietario a Paseo 0.18.1; validación visual en escritorio, preservación de estado y pruebas funcionales reales con la instalación en 6da09c2",
+          "result": "PASS",
+          "sha": "6da09c27023d209d330e0fbe9dd78a090ec253a3",
+          "date": "2026-11-30",
+          "notes": "Versiones efectivas: daemon 0.18.1, CLI 0.18.1 (reinicio 2026-11-30 02:23 UTC por la actualización del propietario), cliente de escritorio 0.18.1 e iOS 0.18.0. El propietario confirmó que Zelqio Flow aparece, el dashboard y el asistente de configuración funcionan. Preservado tras la actualización: 37 ejecuciones (34 entregadas, 2 canceladas, 1 fallida), onboarding completado, modo Smart Review, estrategia equilibrada, proveedores y 7 roles. Pruebas reales en 0.18.1: escritura con entrega Git local y retirada del worktree, y coordinador con dos hijos de rol reviewer que respondieron 42 y 18 correctamente",
+          "limitations": "La validación visual de escritorio es parcial: confirmación general del propietario, sin revisión pantalla por pantalla; la espera y reanudación natural de cuota sigue sin observarse"
         }
       ],
       "owner": "orchestrator",
