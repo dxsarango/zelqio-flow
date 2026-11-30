@@ -925,8 +925,13 @@ export class GitDelivery {
    */
   private async dropDependencyResidue(cwd: string): Promise<void> {
     try {
+      // A reused path may be a junction or symlink to another project: only real directories are ever walked.
+      const root = await lstat(cwd);
+      if (!root.isDirectory() || root.isSymbolicLink()) return;
       const entries = await readdir(cwd);
       if (entries.includes(".git") || !entries.includes("node_modules")) return;
+      const modules = await lstat(join(cwd, "node_modules"));
+      if (!modules.isDirectory() || modules.isSymbolicLink()) return;
       await rm(join(cwd, "node_modules"), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
     } catch { /* the residue stays; it never blocks the retirement */ }
   }

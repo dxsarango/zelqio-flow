@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import contribute from "../index.server";
+import { GitDelivery } from "../server/git-delivery";
+import { RunManager } from "../server/run-manager";
+import { createMockServer } from "./mock-sdk";
 import { redactSecrets } from "../server/quota-signal";
 import { runSubmitInput } from "../shared/runs";
 
@@ -49,5 +56,64 @@ describe("redaction of credentials before text is stored, published or handed to
   it("leaves ordinary text alone", () => {
     const text = "Update the token counter and the password field label in the form.";
     expect(redactSecrets(text)).toBe(text);
+  });
+});
+
+describe("dependency residue cleanup never follows a link", () => {
+  it.each([["cwd"], ["node_modules"]])("keeps the target of a linked %s", async which => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "zelqio-residue-")));
+    try {
+      const other = join(base, "other");
+      await mkdir(join(other, "node_modules"), { recursive: true });
+      await writeFile(join(other, "node_modules", "sentinel.txt"), "keep");
+      const type = process.platform === "win32" ? "junction" : "dir";
+      const cwd = join(base, "retired");
+      if (which === "cwd") await symlink(other, cwd, type);
+      else {
+        await mkdir(cwd);
+        await symlink(join(other, "node_modules"), join(cwd, "node_modules"), type);
+      }
+      await (new GitDelivery(base) as unknown as { dropDependencyResidue(cwd: string): Promise<void> }).dropDependencyResidue(cwd);
+      expect(await readFile(join(other, "node_modules", "sentinel.txt"), "utf8")).toBe("keep");
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("still removes a real node_modules in a directory that is no longer a checkout", async () => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "zelqio-residue-")));
+    try {
+      await mkdir(join(base, "node_modules"));
+      await writeFile(join(base, "node_modules", "a.txt"), "x");
+      await (new GitDelivery(base) as unknown as { dropDependencyResidue(cwd: string): Promise<void> }).dropDependencyResidue(base);
+      expect(await readdir(base)).toEqual([]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("native agents created with a parent are not adopted as root runs", () => {
+  it("skips an Automatic agent that has a parent but adopts one without", async () => {
+    const home = await mkdtemp(join(tmpdir(), "zelqio-home-"));
+    const previous = process.env.ZELQIO_FLOW_HOME;
+    process.env.ZELQIO_FLOW_HOME = home;
+    const adopt = vi.spyOn(RunManager.prototype, "adopt").mockResolvedValue({} as never);
+    try {
+      const mock = createMockServer();
+      const dispose = contribute(mock.server);
+      const hook = mock.hooks.get("agent.create.after")!;
+      const paseo = { workspaces: { list: async () => ({ entries: [] }) } } as never;
+      const agent = { id: "a1", provider: "alpha", cwd: home, metadata: { "zelqio-flow.orchestration": { version: 1, mode: "automatic" } }, parentAgentId: null };
+      await hook({ agent: { ...agent, parentAgentId: "agent-parent" } }, { paseo });
+      expect(adopt).not.toHaveBeenCalled();
+      await hook({ agent }, { paseo });
+      expect(adopt).toHaveBeenCalledTimes(1);
+      dispose();
+    } finally {
+      adopt.mockRestore();
+      if (previous === undefined) delete process.env.ZELQIO_FLOW_HOME; else process.env.ZELQIO_FLOW_HOME = previous;
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
