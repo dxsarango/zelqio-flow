@@ -18,3 +18,7 @@ Verificar las capacidades efectivas por repositorio, plan y rama. Si la forja no
 
 ## Evidencia
 Comandos reales y resultados, SHA, checks locales vs CI separados, N/A justificado, missing/pending explícitos. No afirmar pass por ausencia de checks; requerir política local y detección del repositorio. Tests proporcionales. No guardar secretos o prompts en commits/PRs. Reglas específicas de Engram (issue aprobado, type:* labels, fork obligatorio, checks Go) solo si el repo correspondiente las exige.
+
+## Aprobación local del propietario (Review First)
+
+En Review First la fusión de un PR espera una decisión humana. El plugin ofrece **Aprobar** y **Rechazar** en la lista de ejecuciones, pero esa decisión es una confirmación **local que no verifica quién decide**: cualquier cliente con acceso a los RPC del plugin puede enviarla. Por eso solo autoriza la fusión si la concesión del destino en `git-projects.json` lo activa expresamente con `"localApproval": true`. Sin esa clave (valor por defecto) la ejecución queda en revisión y la fusión la hace la persona en GitHub. La vía verificada es la revisión nativa de GitHub (cuenta distinta de la autora, con permiso de escritura y sobre el SHA exacto), que se incorpora por pasos (S07-T01).

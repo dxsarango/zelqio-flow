@@ -30,6 +30,11 @@ const projectGrant = z.strictObject({
   // A filesystem remote can opt in to Git's connectivity and fast-forward checks as its local policy.
   localDirect: z.boolean().optional(),
   requireOwnerReview: z.boolean().optional(),
+  /**
+   * Lets a local confirmation of the owner stand in for the merge click. Any client of the plugin RPC can send it and the
+   * plugin cannot verify who, so it is off unless the owner turns it on for this destination.
+   */
+  localApproval: z.boolean().optional(),
   deferred: z.strictObject({
     taskId: z.string(), sha, destination: z.string(), expiresAt: z.int().positive(),
     independentReview: z.literal(true), validationEnvironment: z.literal(true),
@@ -804,6 +809,8 @@ export class GitDelivery {
     if (!evidence || !detailed || !repository || queued === null) return review("protections_unverified");
     let approval: RunDelivery["approval"];
     // A pending approval from a stricter mode does not hold a run once its mode no longer asks for one.
+    // Without the explicit grant the person merges from GitHub: a local click is not verified and decides nothing.
+    if (owner && (!this.approvals || target.grant.localApproval !== true)) return review("human_approval_required");
     if (this.approvals && owner) {
       const asked = await this.ownerApproval(run, prUrl, candidate, detailed.head.sha, evidence.revision);
       if (asked.state === "rejected") return rejected(asked.approval);

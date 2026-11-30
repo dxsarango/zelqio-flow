@@ -21,7 +21,7 @@ const settings = { git: { workflow: "pull_request" as const }, mode: "review_fir
 const moved = "f".repeat(40);
 
 /** Review First delivery against a real worktree and bare remote, with a fake GitHub. */
-async function scenario(merge = true) {
+async function scenario(merge = true, localApproval = true) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "zelqio-approval-")));
   folders.push(root);
   const source = join(root, "source");
@@ -88,7 +88,7 @@ async function scenario(merge = true) {
   let delivery = open();
   const commonDir = await realpath(join(source, ".git"));
   const grant = (extra: object[] = []) => writeFile(join(state, "git-projects.json"), JSON.stringify([{
-    commonDir, base: "main", origin: repository,
+    commonDir, base: "main", origin: repository, ...(localApproval ? { localApproval: true } : {}),
     policy: { project: [
       { effect: "allow", action: "git.push", resource: repository + ":refs/heads/docs/*" },
       { effect: "allow", action: "pr.create", resource: repository + ":refs/heads/main" },
@@ -137,6 +137,15 @@ describe("local owner approval for a Review First merge", { timeout: 240_000 }, 
     const first = await s.cycle();
     expect(first).toMatchObject({ state: "review", reason: "human_approval_required", sha: s.candidate, approval: { id: expect.any(String) } });
     expect(await s.cycle()).toMatchObject({ state: "review", approval: first.approval });
+    expect(s.merges).toHaveLength(0);
+  });
+
+  it("offers no local approval and never merges without the explicit grant", async () => {
+    const s = await scenario(true, false);
+    const result = await s.cycle();
+    expect(result).toMatchObject({ state: "review", reason: "human_approval_required", sha: s.candidate });
+    expect(result.approval).toBeUndefined();
+    expect(await s.cycle()).toMatchObject({ state: "review", reason: "human_approval_required" });
     expect(s.merges).toHaveLength(0);
   });
 
