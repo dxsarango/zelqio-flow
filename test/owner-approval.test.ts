@@ -392,14 +392,14 @@ describe("verified GitHub reviews", { timeout: 240_000 }, () => {
     expect(s.merges).toHaveLength(0);
   });
 
-  it("blocks the merge when an approval is replaced even if the count is still met", async () => {
+  it("still merges once when the same reviewer approves again on the same commit between the two reads", async () => {
     const s = await required();
     review(s, "APPROVED");
     s.hooks.onReviews = calls => {
       if (calls === 2) review(s, "APPROVED");
     };
-    expect(await auto(s)).toMatchObject({ state: "blocked", reason: "merge_evidence_changed" });
-    expect(s.merges).toHaveLength(0);
+    expect(await auto(s)).toMatchObject({ state: "merged" });
+    expect(s.merges).toHaveLength(1);
   });
 
   it("merges nothing when the head moves after the approval", async () => {
@@ -412,13 +412,15 @@ describe("verified GitHub reviews", { timeout: 240_000 }, () => {
     expect(s.merges).toHaveLength(0);
   });
 
-  it("invalidates a GitHub approval when the known pull head moves without a local binding", async () => {
+  it("stops for a person, without polling, when the known pull head moves without a local binding", async () => {
     const s = await required({ githubApprovalSuffices: true }, false);
     review(s, "APPROVED");
     s.hooks.mergeable = "blocked";
     expect(await s.cycle()).toMatchObject({ state: "review", reason: "integration_unverified" });
     s.moveHead();
-    expect(await s.cycle()).toMatchObject({ state: "review", reason: "approval_invalidated" });
+    const moved = await s.cycle();
+    expect(moved).toMatchObject({ state: "blocked", reason: "pull_request_changed" });
+    expect(moved.nextAt).toBeUndefined();
     expect(s.merges).toHaveLength(0);
   });
 

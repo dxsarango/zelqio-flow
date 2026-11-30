@@ -638,7 +638,17 @@ export class GitDelivery {
     if (pages.slice(0, -1).some(page => page.length !== githubReviewPageSize) ||
         pages.length > 1 && pages.at(-1)?.length === 0 ||
         new Set(reviews.map(review => review.id)).size !== reviews.length) throw new Error("reviews incomplete");
-    const reviewers = new Map(reviews.flatMap(({ user }) => user ? [[user.id, user.login] as const] : []));
+    // Only an account that could count is asked for its permission: the latest decisive review is an approval and the
+    // account is a person-type account that is neither the author nor the one this plugin acts as.
+    const latest = new Map<number, (typeof reviews)[number]>();
+    for (const review of reviews) {
+      if (!review.user || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)) continue;
+      const known = latest.get(review.user.id);
+      if (!known || review.id > known.id) latest.set(review.user.id, review);
+    }
+    const reviewers = new Map([...latest.values()].flatMap(({ user, state }) =>
+      user && state === "APPROVED" && user.type === "User" && !/[bot]$/i.test(user.login) && user.id !== authorId && user.id !== actor.id
+        ? [[user.id, user.login] as const] : []));
     const permissions = await Promise.all([...reviewers].map(async ([id, login]) => {
       const permission = await this.api(cwd, githubCollaboratorPermission, root + "/collaborators/" + encodeURIComponent(login) + "/permission");
       if (permission.user.id !== id) throw new Error("reviewer permission unverified");
@@ -815,8 +825,10 @@ export class GitDelivery {
         const entry = await this.approvals?.reconcile({ id: stored.id, scope: this.approvalScope(run, prUrl),
           candidateSha: pr.head.sha, policyRevision: stored.policyRevision });
         if (entry?.decision?.outcome === "rejected") return rejected(stored);
+        return { ...review("approval_invalidated"), approval: undefined };
       }
-      return { ...review("approval_invalidated"), approval: undefined };
+      // Nobody approved this head and the branch of the pull request no longer matches the candidate: a person decides.
+      return { state: "blocked", sha: candidate, prUrl, reason: "pull_request_changed" };
     }
     const pending = await this.plans.update(state => ({ result: state.plans[run.id + "-merge"] }));
     // Only a confirmed pre-dispatch abort can return to the full authorization and evidence checks.
@@ -902,7 +914,8 @@ export class GitDelivery {
         const again = await this.githubReviews(cwd, target, current, candidate, fresh.reviewCount)
           .catch(() => block("protections_unverified"));
         const kept = (before: readonly number[], after: readonly number[]) => before.every(id => after.includes(id));
-        if (again.status !== "approved" || !kept(github.reviewerIds, again.reviewerIds) || !kept(github.reviewIds, again.reviewIds)) {
+        // Qualifying reviewers must still qualify; a reviewer who approved again on the same commit has a new review id.
+        if (again.status !== "approved" || !kept(github.reviewerIds, again.reviewerIds)) {
           block("merge_evidence_changed");
         }
       }
