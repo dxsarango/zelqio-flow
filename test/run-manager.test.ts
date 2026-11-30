@@ -8,6 +8,7 @@ import type { ProviderCatalogData } from "../shared/providers";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
 import { AttemptJournal } from "../server/attempt-journal";
+import { ProviderExhaustion } from "../server/provider-exhaustion";
 import { classifyCreateFailure, RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 
@@ -66,10 +67,11 @@ describe("run manager: real orchestration loop over native agents", () => {
   let settings: ZelqioSettings;
   let catalog: ProviderCatalogData;
 
-  const build = (extra: { maxConcurrent?: number; maxAttempts?: number; stallMs?: number; roles?: import("../shared/roles").RolesConfig } = {}) => new RunManager({
+  const build = (extra: { maxConcurrent?: number; maxAttempts?: number; stallMs?: number; roles?: import("../shared/roles").RolesConfig; exhaustion?: ProviderExhaustion } = {}) => new RunManager({
     port: paseo,
     store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
     attempts: new AttemptJournal(directory, () => now),
+    exhaustion: extra.exhaustion,
     readCatalog: async () => catalog,
     readUsage: async () => { if (probeFails) throw new Error("probe down"); return usage; },
     readSettings: async () => settings,
@@ -1045,4 +1047,100 @@ describe("run manager: real orchestration loop over native agents", () => {
     await manager.tick();
     expect((await manager.list())[0].prompt).toBe("Document the parser");
   });
+  describe("a limit is remembered across runs", () => {
+    const LIMIT = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 159h47m13s.";
+    const RESET = START + (159 * 3600 + 47 * 60 + 13) * 1000;
+    const remember = () => new ProviderExhaustion(directory, () => now);
+    const exhaustAlpha = async (manager: RunManager) => {
+      await submit(manager);
+      paseo.fail(`agent-${paseo.agents.size}`, LIMIT);
+      await manager.tick();
+    };
+    beforeEach(() => {
+      use("alpha", "primary");
+      use("beta", "auxiliary");
+    });
+
+    it("starts the next run on the next candidate at once, without a wasted turn", async () => {
+      const manager = build({ exhaustion: remember() });
+      await exhaustAlpha(manager);
+      expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta"]);
+      await submit(manager);
+      expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta", "beta"]);
+      expect(await remember().active()).toEqual({ alpha: START });
+    });
+
+    it("admits the provider again once the reset time has passed, and refreshes the record if it is still exhausted", async () => {
+      const manager = build({ exhaustion: remember() });
+      await exhaustAlpha(manager);
+      now = RESET - 1000;
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("beta");
+      now = RESET + 1000;
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("alpha");
+      paseo.fail(`agent-${paseo.agents.size}`, "Quota reached.");
+      await manager.tick();
+      expect(await remember().active()).toEqual({ alpha: now });
+    });
+
+    it("excludes a provider for six hours when no reset time is known", async () => {
+      const manager = build({ exhaustion: remember() });
+      await submit(manager);
+      paseo.fail("agent-1", "Quota reached.");
+      await manager.tick();
+      now = START + 6 * HOUR - 1000;
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("beta");
+      now = START + 6 * HOUR + 1000;
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("alpha");
+    });
+
+    it("is cleared by a Paseo report for the provider that is newer than the record", async () => {
+      const manager = build({ exhaustion: remember() });
+      await exhaustAlpha(manager);
+      now = START + HOUR;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, START - 60_000)] };
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("beta");
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("alpha");
+      expect(await remember().active()).toEqual({});
+    });
+
+    it("keeps providers independent", async () => {
+      catalog = { ...catalog, providers: [...catalog.providers, provider("gamma")] };
+      use("gamma", "auxiliary");
+      const manager = build({ exhaustion: remember() });
+      await exhaustAlpha(manager);
+      paseo.fail(`agent-${paseo.agents.size}`, LIMIT);
+      await manager.tick();
+      expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta", "gamma"]);
+      await submit(manager);
+      expect(paseo.created.at(-1)?.provider).toBe("gamma");
+      expect(Object.keys(await remember().active()).sort()).toEqual(["alpha", "beta"]);
+    });
+
+    it("survives a restart, and old state without the file works", async () => {
+      expect(await readdir(directory)).not.toContain("provider-exhaustion.json");
+      await submit(build({ exhaustion: remember() }));
+      expect(paseo.created.at(-1)?.provider).toBe("alpha");
+      paseo.fail("agent-1", LIMIT);
+      await build({ exhaustion: remember() }).tick();
+      expect(await readdir(directory)).toContain("provider-exhaustion.json");
+      await submit(build({ exhaustion: remember() }));
+      expect(paseo.created.at(-1)?.provider).toBe("beta");
+    });
+
+    it("does not remember a transient rate limit", async () => {
+      const manager = build({ exhaustion: remember() });
+      await submit(manager);
+      paseo.fail("agent-1", "429 Too many requests. Try again in 1 minute.");
+      await manager.tick();
+      expect(await remember().active()).toEqual({});
+    });
+  });
+
 });
