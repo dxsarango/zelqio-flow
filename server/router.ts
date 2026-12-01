@@ -21,6 +21,8 @@ export interface RoutingModelFacts {
   lastSelectedAt?: number;
   /** Position in the user's list of authorized models for the provider; earlier is preferred when scores tie. */
   order?: number;
+  /** Whether the model's own server answers. Absent or "unknown" never excludes; it is not a quota fact. */
+  availability?: "available" | "unavailable" | "unknown";
 }
 
 export interface RoutingRequest {
@@ -38,7 +40,7 @@ export interface RoutingRequest {
 type Exclusion =
   | "ambiguous_catalog" | "provider_unavailable" | "provider_off" | "no_models" | "model_unselectable" | "outside_role"
   | "not_permitted" | "funding_unknown" | "funding_mismatch" | "explicit_consumption_required" | "spend_not_authorized"
-  | "quota_exhausted" | "quota_reset_unconfirmed" | "quota_unknown" | "quota_reserved";
+  | "resource_unavailable" | "quota_exhausted" | "quota_reset_unconfirmed" | "quota_unknown" | "quota_reserved";
 
 interface RankedTarget {
   target: RoutingTarget;
@@ -127,6 +129,8 @@ export function route(request: RoutingRequest): RoutingDecision {
         if (requestedFunding !== "consumption") { exclude("explicit_consumption_required"); continue; }
         if (!settings.consumptionOptIn || facts.spendPermitted !== true) { exclude("spend_not_authorized"); continue; }
       }
+
+      if (facts.availability === "unavailable") { exclude("resource_unavailable"); continue; }
 
       const reserve = facts.reservePct ?? 0;
       const remaining = facts.quota?.remainingPct;

@@ -36,6 +36,8 @@ import { routingPreviewRpc } from "./shared/routing-preview";
 import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
 import { activityGetRpc } from "./shared/activity";
+import { localAvailabilityRpc } from "./shared/local-availability";
+import { ModelAvailability } from "./server/local-availability";
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
 import { buildActivityView } from "./server/activity-view";
@@ -82,6 +84,7 @@ export default function contribute(server: PluginServerContext) {
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
   const exhaustion = new ProviderExhaustion(directory);
+  const availability = new ModelAvailability();
   const approvals = new ApprovalRequests(directory);
   const gitJournal = new GitOperationJournal(directory);
   const git = new GitDelivery(directory, undefined, undefined, undefined, async run => {
@@ -93,6 +96,7 @@ export default function contribute(server: PluginServerContext) {
     store: runStore,
     attempts,
     exhaustion,
+    availability,
     git,
     readRoles,
     // Test-only overrides; production keeps the defaults.
@@ -261,6 +265,16 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, activityGetRpc, async (input, { paseo }) => {
     await ready(paseo);
     return buildActivityView(await runs.list(), input.limit, Date.now);
+  });
+
+  // Read-only: probes (honoring the 15 s cache) only the models whose settings configure a probe URL. Never starts or stops a server.
+  handleZelqio(server, localAvailabilityRpc, async (_input, { paseo }) => {
+    await ready(paseo);
+    const saved = await readSettings();
+    const probes = Object.entries(saved?.providers ?? {}).filter(([, setting]) => setting.use !== "off")
+      .flatMap(([provider, setting]) => Object.entries(setting.availability ?? {}).map(([model, { probeUrl }]) => ({ provider, model, probeUrl })));
+    const models = await Promise.all(probes.map(({ provider, model, probeUrl }) => availability.check(provider, model, probeUrl)));
+    return { models, events: availability.events() };
   });
 
   // The server records an unverified local owner confirmation.
