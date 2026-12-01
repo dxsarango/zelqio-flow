@@ -52,6 +52,9 @@ export function summarizeRun(run: RunRecord): RunSummary {
         sha: delivery.sha ?? null,
         prUrl: delivery.prUrl ?? null,
         iteration: delivery.iteration ?? null,
+        fix: delivery.fix
+          ? { attempts: delivery.fix.attempts, since: delivery.fix.since, previousSha: delivery.fix.previousSha ?? null, checks: delivery.fix.checks ?? [] }
+          : null,
         approval: delivery.approval ? { expiresAt: delivery.approval.expiresAt } : null,
       }
       : null,

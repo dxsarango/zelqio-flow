@@ -37,6 +37,17 @@ const runDelivery = z.strictObject({
   polls: z.number().int().nonnegative().optional(),
   /** Autopilot only: new candidates produced after the remote base moved. Only a new candidate SHA increments it; capped. */
   iteration: z.number().int().nonnegative().optional(),
+  /**
+   * Autopilot only: fixing failed required checks with new commits on the published branch. `since` is the base of the pull
+   * request, fixed for the whole pipeline; `previousSha` is the candidate the pull request pointed to before a fix commit.
+   * `checks` holds only the name and status of the required checks, never any GitHub text.
+   */
+  fix: z.strictObject({
+    attempts: z.number().int().nonnegative(),
+    since: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+    previousSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
+    checks: z.array(z.strictObject({ name: z.string().min(1).max(100), status: z.enum(["passed", "failed"]) })).max(50).optional(),
+  }).optional(),
   retired: z.boolean().optional(),
   retained: z.boolean().optional(),
   /** The owner approval requested for this exact candidate and policy revision. Local confirmation: it does not verify who decided. */
