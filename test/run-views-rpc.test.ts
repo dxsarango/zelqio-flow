@@ -171,7 +171,7 @@ describe("runs.page and runs.get", () => {
     expect(item).toMatchObject({
       id: "r", title: "Visible title", attention: true, stalled: true, attempts: 1,
       outcome: { state: "needs_review" },
-      delivery: { state: "manual", reason: "needs a person", sha: "a".repeat(40), prUrl: "https://github.com/o/r/pull/1", iteration: 2, approval: { expiresAt: NOW + 1000 } },
+      delivery: { state: "manual", reason: "needs a person", sha: "a".repeat(40), prUrl: "https://github.com/o/r/pull/1", iteration: 2, fix: null, approval: { expiresAt: NOW + 1000 } },
       history: { failed: 1, progress: 2 },
     });
     expect(item!.outcome!.notes).toHaveLength(3);

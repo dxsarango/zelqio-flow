@@ -591,7 +591,7 @@ export class GitDelivery {
    * validated previous SHA as an ancestor. It cannot eliminate the window: another actor can still move the ref between
    * the last read and the push. The branch protection of the receiving side is the real backstop for that.
    */
-  private async push(run: RunRecord, plan: RunGitPlan, candidate: string, settings: GitSettings, target: Destination, branch: string, before: string | null) {
+  private async push(run: RunRecord, plan: RunGitPlan, candidate: string, settings: GitSettings, target: Destination, branch: string, before: string | null, id = run.id + "-push") {
     const cwd = plan.cwd!;
     const ref = branchRef(branch);
     const absent = opaque("absent " + ref, candidate);
@@ -600,7 +600,7 @@ export class GitDelivery {
     // A remote that already holds the candidate is a push applied earlier: the intent below reconciles it.
     const now = await observe();
     if (now !== previous && now !== candidate) block("remote_ref_changed");
-    const intent = await this.effect(run.id + "-push", {
+    const intent = await this.effect(id, {
       repository: remoteIdentity(plan.repository, target), targetRef: ref, previousSha: previous, expectedSha: candidate,
     }, observe, async pending => {
       await this.revalidate(run, plan, candidate, settings, target);
@@ -798,8 +798,9 @@ export class GitDelivery {
 
   async deliver(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
     const result = await this.attempt(run, settings);
-    const iteration = run.delivery?.iteration;
-    return iteration !== undefined && result.iteration === undefined ? { ...result, iteration } : result;
+    const { iteration, fix } = run.delivery ?? {};
+    return { ...result, ...(iteration !== undefined && result.iteration === undefined ? { iteration } : {}),
+      ...(fix && !result.fix ? { fix } : {}) };
   }
 
   private async attempt(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
@@ -824,9 +825,14 @@ export class GitDelivery {
       }
       if (tree.head !== candidate || tree.operation || tree.tracked.length || tree.untracked.length) return block("worktree_changed");
       if (candidate === plan.baseSha) return { state: "no_changes", sha: candidate };
-      // The base this candidate sits on: the recorded one, or for an Autopilot iteration the parent of its single commit.
+      // The base this candidate sits on: the recorded one, the one fixed for a fix of failed checks (the candidate may hold
+      // several commits), or for an Autopilot iteration the parent of its single commit.
       let since = plan.baseSha;
-      if (run.delivery?.iteration) {
+      const fix = autopilot ? run.delivery?.fix : undefined;
+      if (fix) {
+        since = fix.since;
+        if (!await this.ancestor(cwd, plan.baseSha, since) || !await this.ancestor(cwd, since, candidate)) return block("base_diverged");
+      } else if (run.delivery?.iteration) {
         since = sha.parse((await this.git(cwd, "rev-parse", "--verify", "--end-of-options", candidate + "^")).trim());
         if (!await this.ancestor(cwd, plan.baseSha, since)) return block("base_diverged");
       }
@@ -893,6 +899,22 @@ export class GitDelivery {
       let pr = await this.exactPull(cwd, target, plan.branch, candidate, prUrl);
       if (prUrl && (!pr || pr.html_url.toLowerCase() !== prUrl.toLowerCase())) return block("pull_request_changed");
       const previous = await this.remoteSha(cwd, target.url, branchRef(plan.branch));
+      if (pr && fix?.previousSha && candidate !== fix.previousSha) {
+        // A fix commit on top of the published candidate: the pull request must still point to the previous candidate and the
+        // remote branch must be its ancestor. The push is a plain fast-forward and an approval of the previous SHA is discarded.
+        if (pr.head.sha !== candidate && pr.head.sha !== fix.previousSha) return block("pull_request_changed");
+        if (previous !== candidate) {
+          if (!previous || previous !== fix.previousSha || !await this.ancestor(cwd, previous, candidate)) return block("remote_ref_changed");
+          await this.push(run, plan, candidate, settings, target, plan.branch, previous, run.id + "-push-" + candidate.slice(0, 16));
+        }
+        const stored = run.delivery?.approval;
+        if (stored) {
+          await this.approvals?.reconcile({ id: stored.id, scope: this.approvalScope(run, prUrl!), candidateSha: candidate, policyRevision: stored.policyRevision });
+          run = { ...run, delivery: { ...run.delivery!, approval: undefined } };
+        }
+        pr = await this.exactPull(cwd, target, plan.branch, candidate, prUrl);
+        if (!pr) return block("pull_request_changed");
+      }
       if (!pr) {
         if (!remoteBase || remoteBase !== since) {
           if (autopilot && remoteBase && !previous && await this.baseAdvanced(cwd, baseUrl, baseRef, since, candidate, remoteBase)) {
@@ -921,7 +943,7 @@ export class GitDelivery {
       if (!pr) return block("pull_request_unverified");
       prUrl = "https://github.com/" + target.repository + "/pull/" + pr.number;
       if (pr.html_url.toLowerCase() !== prUrl.toLowerCase()) return block("pull_request_unverified");
-      return await this.finishPull(run, plan, settings, target, pr, files, candidate, prUrl, remoteBase);
+      return await this.finishPull(run, plan, settings, target, pr, files, candidate, prUrl, remoteBase, since);
     } catch (error) {
       const reason = error instanceof DeliveryBlocked ? error.message
         : error instanceof GitCommandError && /permission denied|authentication required|HTTP (?:401|403)/i.test(error.message)
@@ -934,7 +956,7 @@ export class GitDelivery {
 
   private async finishPull(
     run: RunRecord, plan: RunGitPlan, settings: GitSettings, target: Destination, pr: Pull, files: string[],
-    candidate: string, prUrl: string, remoteBase: string | null,
+    candidate: string, prUrl: string, remoteBase: string | null, since: string,
   ): Promise<RunDelivery> {
     const cwd = plan.cwd!;
     const at = this.clock() + 60_000;
@@ -1017,7 +1039,18 @@ export class GitDelivery {
     if (evidence.result.status === "checks_blocked") {
       const waiting = evidence.result.checks.some(check => check.status === "pending" || check.status === "missing") &&
         evidence.result.checks.every(check => ["missing", "pending", "passed"].includes(check.status));
-      return waiting ? { state: "checks", sha: candidate, prUrl, nextAt: at, approval } : review("checks_unverified");
+      if (waiting) return { state: "checks", sha: candidate, prUrl, nextAt: at, approval };
+      // Autopilot: only terminated checks (passed or failed) with at least one failure are a failure to fix. Only the name and
+      // status of each required check are read: no log, annotation or output summary ever reaches the state.
+      const done = evidence.result.checks.every(check => check.status === "passed" || check.status === "failed");
+      if (settings.mode === "autopilot" && done && evidence.result.checks.length <= 50) {
+        const checks = evidence.result.checks.map(check => ({
+          name: check.name.replace(/\s+/g, " ").trim().slice(0, 100), status: check.status as "passed" | "failed" }));
+        if (checks.every(check => check.name)) {
+          return { ...review("checks_failed"), fix: { attempts: run.delivery?.fix?.attempts ?? 0, since: run.delivery?.fix?.since ?? since, checks } };
+        }
+      }
+      return review("checks_unverified");
     }
     const mergeReady = (current: Pull) => current.number === pr.number && current.head.sha === candidate &&
       current.head.repo?.full_name.toLowerCase() === target.origin && current.head.ref === plan.branch &&

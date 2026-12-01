@@ -46,6 +46,12 @@ export const runSummary = z.strictObject({
     sha: sha.nullable(),
     prUrl: z.string().nullable(),
     iteration: epoch.nullable(),
+    fix: z.strictObject({
+      attempts: epoch,
+      since: sha,
+      previousSha: sha.nullable(),
+      checks: z.array(z.strictObject({ name: text(100), status: z.enum(["passed", "failed"]) })).max(50),
+    }).nullable(),
     approval: z.strictObject({ expiresAt: epoch }).nullable(),
   }).nullable(),
   current: z.strictObject({ provider: z.string(), model: z.string(), agentId: reference }).nullable(),
