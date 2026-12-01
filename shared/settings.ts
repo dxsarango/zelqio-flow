@@ -77,8 +77,8 @@ export const zelqioSettings = z
     git: z.strictObject({ workflow: gitWorkflow.default("local_only") }).default({ workflow: "local_only" }),
     /** Publication stays denied until the user configures it; per-project grants live in the policy layers. */
     remoteAuthorization: remoteAuthorization.default("denied"),
-    /** Power Management: keep the computer awake only while work is in progress. Off until the user turns it on. */
-    power: z.strictObject({ preventSleep: z.boolean().default(false) }).default({ preventSleep: false }),
+    /** Power Management: keep the computer awake only while work is in progress; `suspendOnFinish` is a separate opt-in, off until the user turns it on. */
+    power: z.strictObject({ preventSleep: z.boolean().default(false), suspendOnFinish: z.boolean().optional() }).default({ preventSleep: false, suspendOnFinish: false }),
     /** Reasoning level Automatic uses when it cannot see the request (the creation hook gets no prompt). */
     automaticEffort: z.enum(["low", "medium", "high"]).default("medium"),
     /**
@@ -109,7 +109,7 @@ export function defaultSettings(): ZelqioSettings {
     mode: "review_first",
     git: { workflow: "local_only" },
     remoteAuthorization: "denied",
-    power: { preventSleep: false },
+    power: { preventSleep: false, suspendOnFinish: false },
     automaticEffort: "medium",
     nativePermissionReview: true,
     projects: {},

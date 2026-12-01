@@ -12,6 +12,7 @@ import { GitDelivery } from "./server/git-delivery";
 import { GitOperationJournal } from "./server/git-operation-journal";
 import { paseoAgentPort } from "./server/paseo-agent-port";
 import { platformPowerAdapter, PowerManager } from "./server/power-manager";
+import { runsActivity, stubSuspendAdapter, SuspendPlanner } from "./server/power-suspend";
 import { paseoSnapshotSource, readCatalog } from "./server/providers";
 import { handleZelqio } from "./server/rpc";
 import { RunManager } from "./server/run-manager";
@@ -29,6 +30,7 @@ import { rolesListRpc, rolesSettingsDefinition } from "./shared/roles";
 import { deliveriesDecideRpc, runsCancelRpc, runsListRpc, runsState, runsSubmitRpc } from "./shared/runs";
 import { projectsListRpc, stateDeleteRpc, stateExportRpc, statePurgeRpc } from "./shared/local-state";
 import { statusRpc } from "./shared/status";
+import { powerCancelSuspendRpc, powerStateRpc, type PowerState } from "./shared/power";
 import { usageListRpc } from "./shared/usage";
 import { routingPreviewRpc } from "./shared/routing-preview";
 import { ZelqioError } from "./shared/errors";
@@ -120,7 +122,35 @@ export default function contribute(server: PluginServerContext) {
     adapter: platformPowerAdapter(),
     enabled: async () => (await readSettings())?.power.preventSleep ?? false,
   });
-  const syncPower = async () => { await power.sync(await runs.hasWork()); };
+  // Suspend when finished: the production adapter is a stub (unsupported), so no request is ever created and nothing is suspended.
+  const suspendAdapter = stubSuspendAdapter();
+  const suspendPlanner = new SuspendPlanner({
+    adapter: suspendAdapter,
+    observe: async () => ({
+      optionEnabled: (await readSettings())?.power.suspendOnFinish === true,
+      runs: runsActivity((await runs.list()).map(run => run.status)),
+      holdActive: power.holding,
+      // Nothing observes other agents or the user's own processes yet; unknown never allows a suspension.
+      agents: "unknown",
+      userProcesses: "unknown",
+    }),
+  });
+  const syncPower = async () => {
+    await power.sync(await runs.hasWork());
+    await suspendPlanner.sync();
+  };
+  const powerView = async (): Promise<PowerState> => {
+    const settings = await readSettings();
+    const preventSleep = settings?.power.preventSleep ?? false;
+    return {
+      preventSleep,
+      suspendOnFinish: settings?.power.suspendOnFinish === true,
+      holdRequested: preventSleep && await runs.hasWork(),
+      holdActive: power.holding,
+      suspendSupported: suspendAdapter.supported,
+      request: suspendPlanner.current,
+    };
+  };
 
   /** Applies the retention policy from the settings. Runs between the manager's own mutations, never during one. */
   const purgeNow = async () => {
@@ -205,6 +235,14 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, runsGetRpc, async (input, { paseo }) => {
     await fresh(paseo);
     return buildRunDetail(await runs.list(), input.id, Date.now);
+  });
+  handleZelqio(server, powerStateRpc, async (_input, { paseo }) => {
+    await ready(paseo);
+    return powerView();
+  });
+  handleZelqio(server, powerCancelSuspendRpc, async () => {
+    const cancelled = suspendPlanner.cancel();
+    return { cancelled, state: await powerView() };
   });
   handleZelqio(server, runsCancelRpc, async (input, { paseo }) => {
     await ready(paseo);
