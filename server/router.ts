@@ -35,12 +35,15 @@ export interface RoutingRequest {
   /** An explicit funding choice or the original funding on a retry. Omission never permits consumption. */
   requestedFunding?: Funding;
   allowUnknownQuota?: boolean;
+  /** The one target the owner authorized for this run only. A local-funded target is never eligible without it. */
+  localAllowed?: RoutingTarget;
 }
 
 type Exclusion =
   | "ambiguous_catalog" | "provider_unavailable" | "provider_off" | "no_models" | "model_unselectable" | "outside_role"
   | "not_permitted" | "funding_unknown" | "funding_mismatch" | "explicit_consumption_required" | "spend_not_authorized"
-  | "resource_unavailable" | "quota_exhausted" | "quota_reset_unconfirmed" | "quota_unknown" | "quota_reserved";
+  | "resource_unavailable" | "quota_exhausted" | "quota_reset_unconfirmed" | "quota_unknown" | "quota_reserved"
+  | "local_authorization_required" | "local_role_excluded";
 
 interface RankedTarget {
   target: RoutingTarget;
@@ -54,6 +57,8 @@ export interface RoutingDecision {
   strategy: ZelqioSettings["strategy"];
 }
 
+/** Built-in roles that never run on a local-inference model. A custom role is the owner's explicit choice. */
+const LOCAL_EXCLUDED_ROLES: readonly string[] = ["orchestrator", "senior_developer", "ui_developer"];
 const fundingRank: Record<Funding, number> = { free: 0, local: 0, subscription: 1, consumption: 2 };
 const validPercent = (value: number | null | undefined): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
@@ -87,7 +92,7 @@ function compareTargets(a: RankedTarget, b: RankedTarget): number {
 
 /** Evaluates and ranks concrete targets without launching agents, choosing a provider-side default or spending. */
 export function route(request: RoutingRequest): RoutingDecision {
-  const { catalog, settings, role, capability, models, continuity, requestedFunding, allowUnknownQuota = false } = request;
+  const { catalog, settings, role, capability, models, continuity, requestedFunding, allowUnknownQuota = false, localAllowed } = request;
   const ranked: RankedTarget[] = [];
   const excluded: RoutingDecision["excluded"] = [];
   const supportsTask = role.capabilities.includes(capability);
@@ -124,6 +129,11 @@ export function route(request: RoutingRequest): RoutingDecision {
       if (facts.funding === undefined) { exclude("funding_unknown"); continue; }
       if (facts.funding !== modelFundingOf(setting, model.id) || (requestedFunding !== undefined && facts.funding !== requestedFunding)) {
         exclude("funding_mismatch"); continue;
+      }
+      // The single choke point of the owner's policy: no strategy, mode, quota or availability substitutes for it.
+      if (facts.funding === "local") {
+        if (role.kind === "builtin" && LOCAL_EXCLUDED_ROLES.includes(role.id)) { exclude("local_role_excluded"); continue; }
+        if (localAllowed?.provider !== provider.id || localAllowed.model !== model.id) { exclude("local_authorization_required"); continue; }
       }
       if (facts.funding === "consumption") {
         if (requestedFunding !== "consumption") { exclude("explicit_consumption_required"); continue; }

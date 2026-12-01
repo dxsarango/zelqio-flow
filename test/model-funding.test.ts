@@ -48,7 +48,9 @@ describe("funding of individual models", () => {
       catalog, settings: input, role: developer, capability: "implement", allowUnknownQuota: true,
       models: deriveModelFacts({ catalog, settings: input, usage: null, now: 0 }),
     });
-    expect(decision.ranked.map(target => target.model).sort()).toEqual(["cloud/free-model", "local/mimo"]);
+    // The local model is a candidate only with the owner's per-task authorization.
+    expect(decision.ranked.map(target => target.model)).toEqual(["cloud/free-model"]);
+    expect(decision.excluded).toContainEqual({ target: { provider: "hub", model: "local/mimo" }, reason: "local_authorization_required" });
     const fundingOf = (model: string) => modelFundingOf(input.providers.hub, model);
     expect(fundingOf("cloud/free-model")).not.toBe("local");
     expect(decision.excluded.some(item => item.target.model === "cloud/paid-model")).toBe(true);
@@ -57,7 +59,7 @@ describe("funding of individual models", () => {
   it("keeps a request for local funding away from the models funded otherwise", () => {
     const input = settings();
     const decision = route({
-      catalog, settings: input, role: developer, capability: "implement", allowUnknownQuota: true, requestedFunding: "local",
+      catalog, settings: input, role: developer, capability: "implement", allowUnknownQuota: true, requestedFunding: "local", localAllowed: { provider: "hub", model: "local/mimo" },
       models: deriveModelFacts({ catalog, settings: input, usage: null, now: 0 }),
     });
     expect(decision.ranked.map(target => target.model)).toEqual(["local/mimo"]);

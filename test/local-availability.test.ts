@@ -214,7 +214,7 @@ describe("routing with availability", () => {
   const decide = (local: RoutingModelFacts["availability"]) => route({
     catalog: { providers: [provider("alpha", "m"), provider("beta", "n")], generatedAt: "2026-12-01" },
     settings: { ...defaultSettings(), strategy: "economy", providers: { alpha: { use: "primary", funding: "local" }, beta: { use: "primary", funding: "subscription" } } },
-    role: developer, capability: "implement",
+    role: developer, capability: "implement", localAllowed: { provider: "alpha", model: "m" },
     models: new Map([["alpha", new Map([["m", facts(local)]])], ["beta", new Map([["n", facts(undefined, "subscription")]])]]),
   });
 
@@ -300,7 +300,14 @@ describe("RunManager with availability", () => {
   });
   afterEach(() => rm(directory, { recursive: true, force: true }));
 
-  const submit = (runs: RunManager) => runs.submit({ prompt: "Reply with exactly the words: ok.", cwd: "/work/repo" });
+  // The local model runs only with the owner's per-task approval; its server availability never replaces it.
+  const submit = async (runs: RunManager) => {
+    const proposed = await runs.proposeLocal({
+      title: "local", prompt: "Reply with exactly the words: ok.", cwd: "/work/repo", role: "developer", capability: "implement",
+      target: { provider: "alpha", model: "m" }, operations: "write_worktree", budgetMs: 300_000, objective: "ok", acceptance: "the word ok",
+    });
+    return runs.decideLocal({ runId: proposed.id, proposalId: proposed.local!.id, outcome: "approved" });
+  };
 
   it("uses the local model while its server answers", async () => {
     await submit(manager(true).runs);
@@ -312,18 +319,18 @@ describe("RunManager with availability", () => {
     const { runs } = manager(true);
     up = false;
     const first = await submit(runs);
-    expect(port.created[0]).toMatchObject({ provider: "beta", model: "n" });
-    expect(first.suspended).toEqual({});
-    expect(first.status).not.toBe("waiting_quota");
+    // An unavailable server is not a failure: the approved run waits, queued, and nothing else is used in its place.
+    expect(port.created).toHaveLength(0);
+    expect(first).toMatchObject({ status: "queued", suspended: {} });
     expect(await exhaustion.active()).toEqual({});
     up = true;
     now += 15_000;
-    await submit(runs);
-    expect(port.created[1]).toMatchObject({ provider: "alpha", model: "m" });
+    await runs.tick();
+    expect(port.created[0]).toMatchObject({ provider: "alpha", model: "m" });
     expect(await exhaustion.active()).toEqual({});
   });
 
-  it("fails clearly with resource_unavailable when it was the only candidate", async () => {
+  it("keeps the approved run queued, not failed, when its server is unavailable", async () => {
     up = false;
     const only = { ...settings(true), providers: { alpha: settings(true).providers.alpha } };
     const runs = new RunManager({
@@ -333,16 +340,18 @@ describe("RunManager with availability", () => {
       readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => only,
     });
     const run = await submit(runs);
-    expect(run.status).toBe("failed");
-    expect(run.error).toMatch(/resource_unavailable/);
+    expect(run.status).toBe("queued");
+    expect(port.created).toHaveLength(0);
     expect(await exhaustion.active()).toEqual({});
     expect(run.suspended).toEqual({});
   });
 
   it("probes nothing when no model configures a probe URL, and without the dependency behaves as before", async () => {
-    await submit(manager(false).runs);
+    const first = manager(false).runs;
+    const started = await submit(first);
     expect(probes).toBe(0);
     expect(port.created[0]).toMatchObject({ provider: "alpha", model: "m" });
+    await first.cancel(started.id); // one run of Zelqio Flow per local target at a time
     up = false;
     await submit(manager(true, false).runs);
     expect(probes).toBe(0);
@@ -357,7 +366,7 @@ describe("RunManager with availability", () => {
       attempts: new AttemptJournal(directory),
       readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => blocked,
     });
-    await submit(gated);
+    await gated.submit({ prompt: "Reply with exactly the words: ok.", cwd: "/work/repo" });
     expect(probes).toBe(0);
     expect(port.created[0]).toMatchObject({ provider: "beta" });
   });

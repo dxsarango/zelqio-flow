@@ -27,7 +27,7 @@ import { UsageCache } from "./server/usage";
 import { providersListRpc } from "./shared/providers";
 import { draftPreference } from "./shared/orchestration";
 import { rolesListRpc, rolesSettingsDefinition } from "./shared/roles";
-import { deliveriesDecideRpc, runsCancelRpc, runsListRpc, runsState, runsSubmitRpc } from "./shared/runs";
+import { deliveriesDecideRpc, localRunsDecideRpc, localRunsProposeRpc, runsCancelRpc, runsListRpc, runsState, runsSubmitRpc } from "./shared/runs";
 import { projectsListRpc, stateDeleteRpc, stateExportRpc, statePurgeRpc } from "./shared/local-state";
 import { statusRpc } from "./shared/status";
 import { powerCancelSuspendRpc, powerStateRpc, type PowerState } from "./shared/power";
@@ -220,6 +220,16 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     return runs.submit(input);
   });
+  // Proposing and deciding are separate calls: nothing starts until the owner approves exactly this scope. The server records an
+  // unverified local owner confirmation; the caller never names an approver.
+  handleZelqio(server, localRunsProposeRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    return runs.proposeLocal(input);
+  });
+  handleZelqio(server, localRunsDecideRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    return runs.decideLocal(input);
+  });
   handleZelqio(server, runsListRpc, async (_input, { paseo }) => {
     await ready(paseo);
     await runs.tick();
@@ -329,7 +339,8 @@ export default function contribute(server: PluginServerContext) {
   // Only a coordinator gets the delegation tools: a submitted run or an Automatic agent, never a delegated one.
   const removeOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     remember(paseo);
-    const delegated = Object.hasOwn(request.metadata, "zelqio.parent");
+    // A run that asked for a local model is never a coordinator, on any provider.
+    const delegated = Object.hasOwn(request.metadata, "zelqio.parent") || Object.hasOwn(request.metadata, "zelqio.local");
     const coordinator = !delegated && (Object.hasOwn(request.metadata, "zelqio.run") || draftOrchestration(request.metadata) === "automatic");
     if (!coordinator) return request;
     return { ...request, tools: [...request.tools, ...delegation], appendSystemPrompt: [...(request.appendSystemPrompt ?? []), DELEGATION_GUIDANCE] };

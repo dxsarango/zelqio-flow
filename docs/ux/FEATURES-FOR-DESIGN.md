@@ -324,3 +324,32 @@ Un modelo servido por un servidor local puede estar autorizado y aun así no pod
 **Contrato (solo lectura, sin entrada):** `{ models: [{ provider, model, availability: "available" | "unavailable", checkedAt, since }], events: [{ provider, model, from: "unknown" | "available" | "unavailable", to: "available" | "unavailable", at }] }`. Solo aparecen los modelos con sonda de proveedores que no están en `off`; la URL no se devuelve. La llamada sondea solo esos modelos y respeta la caché de 15 s.
 
 **Recuperación:** es automática y no exige cambiar ajustes: la disponibilidad se evalúa en cada decisión de enrutado, así que un modelo que vuelve a responder vuelve a ser elegible. Los cambios quedan en `events` (últimos 20, solo en memoria, se pierden al reiniciar; la primera observación es `unknown` → estado). La interfaz puede mostrarlos como «el servidor de X dejó de responder» y «X volvió a estar disponible».
+
+## Autorización por tarea de modelos de inferencia local (`zelqio.local-runs.propose`, `zelqio.local-runs.decide`)
+
+**Política del propietario (prevalece sobre cualquier estrategia o modo de trabajo):** un modelo cuya financiación declarada es `local` (`settings.providers[p].modelFunding` o `funding`) solo puede ejecutarse con una autorización individual ligada a UNA tarea y a su alcance exacto. Es de un solo uso: no se reutiliza, no se prorroga y no se encadena. Ninguna estrategia (`balanced`, `economy`, `quality_first`, `custom`) ni modo (`review_first`, `auto_merge`, `smart_review`, `autopilot`) la sustituye, y tampoco la sustituyen la disponibilidad del servidor, la presencia en el catálogo, la cuota o la elegibilidad de enrutado. Nada del código nombra modelos, motores ni proveedores concretos.
+
+**Qué es y qué no es:** no es un permiso de herramienta (que decide si un agente puede usar una herramienta dentro de su sesión) ni una aprobación Git (`deliveries.decide`, que autoriza fusionar un candidato concreto). Esta autorización decide únicamente si ESTA tarea puede empezar en ESE modelo local. Aprobarla no concede publicar, abrir PR ni fusionar: una ejecución con `local` entrega siempre en `local_only`, sea cual sea el ajuste. Como en `deliveries.decide`, la decisión es una confirmación local sin verificar: el servidor no recibe aprobador y no verifica quién decide.
+
+**Estados (`run.local.state`) y acciones:**
+
+| Estado | Significado | Acciones posibles |
+|---|---|---|
+| `proposed` | Propuesta pendiente (caduca a los 30 min). La ejecución queda en cola pero retenida: no arranca. | Aprobar, Rechazar, Posponer. |
+| `postponed` | Sigue retenida; no amplía la caducidad. | Aprobar, Rechazar. |
+| `approved` | Aprobada; válida 30 min desde la decisión hasta el lanzamiento. Solo se lanza en el destino aprobado; si el servidor no responde o hay otra ejecución de Zelqio Flow en ese destino, espera en cola (no es un fallo). | — |
+| `consumed` | El agente se creó y se confirmó: la autorización se gastó. Cualquier relanzamiento posterior (reasignación, agente perdido, reintento) ya no puede usar local. | — |
+| `rejected` | El propietario la rechazó. No se marca ni suspende el modelo ni el proveedor. Con `localOnly` la ejecución se cancela con una nota; si no, continúa con enrutado normal sin local. | — |
+| `expired` | Caducó la propuesta o la aprobación sin usarse. Se libera como un rechazo. | — |
+
+Una propuesta pendiente nunca pasa a aprobada por reinicio, recarga, recuperación ni por tiempo. Máximo 3 propuestas abiertas a la vez.
+
+**`local-runs.propose`** — entrada estricta (sin campo de aprobador): `title`, `prompt`, `cwd` (ruta local absoluta), `role`, `capability`, `complexity?`, `target: { provider, model }`, `operations: "read_only" | "write_worktree"`, `budgetMs` (60000–900000), `objective` (≤ 300), `acceptance` (≤ 500), `files?` (≤ 20, cada una ≤ 200), `localOnly?`. Salida: el `RunRecord` con `local`. El nombre usa guion (`local-runs`) porque el SDK solo admite minúsculas. Se rechaza con `invalid_input` si: el destino no está en el catálogo o no está autorizado en los ajustes; su financiación no es `local`; el rol es `orchestrator`, `senior_developer` o `ui_developer`; la capacidad es `coordinate` o `plan` (una ejecución local nunca coordina ni recibe herramientas de delegación); `read_only` y el proveedor no ofrece un modo con id `plan` (la solo lectura la impone el propio modo del proveedor, no el texto del prompt); `write_worktree` sin una capacidad que edite archivos (se aplica el aislamiento de worktree existente); hay ya 3 propuestas abiertas.
+
+**`local-runs.decide`** — entrada estricta: `{ runId, proposalId, outcome: "approved" | "rejected" | "postponed" }`. Salida: el `RunRecord`. Aprobar solo desde `proposed` o `postponed`, sin caducar y con el `scopeDigest` aún coincidente con la ejecución (sha256 de `prompt`, `cwd`, `role`, `capability`, destino, `operations`, `budgetMs` y `acceptance`); si no, `invalid_input`. Posponer mantiene la retención sin ampliar la caducidad.
+
+**Presupuesto y límites:** pasado `budgetMs` desde que arrancó el agente, Zelqio Flow lo detiene y cancela la ejecución con la nota «local time budget reached». Zelqio Flow ejecuta como máximo UNA ejecución por destino local a la vez (las demás esperan en cola); otros usuarios del mismo servidor fuera de Zelqio Flow no se pueden ver ni limitar. Sin reintentos autónomos en local ni delegación desde una ejecución local; una ejecución local terminada no inicia otra. Una ejecución `localOnly` cuya autorización ya se gastó termina en `failed` con «restricted to local inference and no authorization remains».
+
+**Motivos de exclusión del enrutado que la interfaz debe poder explicar:** `local_authorization_required` (el destino es local y la solicitud no trae su autorización) y `local_role_excluded` (el rol no puede usar modelos locales; los roles propios son decisión explícita del propietario).
+
+**Vistas:** `runs.page` y `runs.get` exponen `local: { id, state, target, operations, budgetMs, localOnly, expiresAt } | null`; solo `runs.get` añade `objective`, `acceptance` y `files`. La interfaz debe mostrar el alcance completo (objetivo, criterio de aceptación, archivos, operaciones, presupuesto, destino y caducidad) antes de ofrecer Aprobar.

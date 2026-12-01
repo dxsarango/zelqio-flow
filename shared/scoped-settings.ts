@@ -131,11 +131,17 @@ export interface ScopedRun {
   cwd: string;
   projectKey?: string;
   overrides?: SessionOverride;
+  /** Set on a run that asked to use a local-inference model. */
+  local?: unknown;
 }
 
-/** The global settings with the strategy, mode, workflow and remote authorization this run resolves to. */
+/**
+ * The global settings with the strategy, mode, workflow and remote authorization this run resolves to. A run that uses a
+ * local-inference model always delivers locally, whatever the settings say: a local model never publishes, opens or merges.
+ */
 export function settingsForRun(global: ZelqioSettings, run: ScopedRun): ZelqioSettings {
-  return withResolution(global, resolveSettings(global, { project: run.projectKey ?? run.cwd, session: run.overrides }));
+  const resolved = withResolution(global, resolveSettings(global, { project: run.projectKey ?? run.cwd, session: run.overrides }));
+  return run.local === undefined ? resolved : { ...resolved, git: { workflow: "local_only" } };
 }
 
 /** Same for a creation request that has only a directory and no session overrides. */

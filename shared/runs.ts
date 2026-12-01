@@ -66,6 +66,28 @@ export const runAdoption = z.strictObject({
 });
 export type RunAdoption = z.infer<typeof runAdoption>;
 
+/**
+ * The owner's authorization to run ONE task on a local-inference model. It is bound to the exact scope in `scopeDigest`,
+ * is used once and is never extended. The decision is a local, unverified owner confirmation: the server records no approver.
+ */
+export const runLocalAuthorization = z.strictObject({
+  id: reference,
+  state: z.enum(["proposed", "approved", "rejected", "postponed", "consumed", "expired"]),
+  target: z.strictObject({ provider: z.string().min(1), model: z.string().min(1) }),
+  operations: z.enum(["read_only", "write_worktree"]),
+  budgetMs: z.number().int().min(60_000).max(900_000),
+  localOnly: z.boolean(),
+  /** sha256 (hex) of the JSON of {prompt, cwd, role, capability, target, operations, budgetMs, acceptance}. */
+  scopeDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  objective: z.string().max(300),
+  acceptance: z.string().max(500),
+  files: z.array(z.string().max(200)).max(20).optional(),
+  proposedAt: epoch,
+  decidedAt: epoch.optional(),
+  expiresAt: epoch,
+});
+export type RunLocalAuthorization = z.infer<typeof runLocalAuthorization>;
+
 /** One user request coordinated across native Paseo agents. The prompt stays local, in the plugin's own state. */
 export const runRecord = z.strictObject({
   id: reference,
@@ -117,6 +139,8 @@ export const runRecord = z.strictObject({
   overrides: sessionOverride.optional(),
   /** The values this run resolved to when it started (global, project and session scopes combined). */
   effective: effectiveValues.optional(),
+  /** Present only on a run that proposed to use a local-inference model. Absent on older runs. */
+  local: runLocalAuthorization.optional(),
   gitPlan: runGitPlan.optional(),
   delivery: runDelivery.optional(),
   /** Baseline of the checkout of an agent created natively and adopted, so its changes can be attributed to the run. */
@@ -193,5 +217,33 @@ export const deliveriesDecideRpc = defineZelqioRpc({
     /** The id of the approval the person saw in the delivery, so a click made for an earlier request cannot land on a new one. */
     approvalId: reference,
   }),
+  data: runRecord,
+});
+
+/** Proposes ONE task for a local-inference model. The run is created held: it starts only after `localRuns.decide` approves it. */
+export const localRunsProposeRpc = defineZelqioRpc({
+  name: "local-runs.propose",
+  input: z.strictObject({
+    title: z.string().trim().min(1).max(100),
+    prompt: z.string().trim().min(1).max(20_000),
+    cwd: localAbsolutePath,
+    role: reference,
+    capability,
+    complexity: z.enum(["low", "medium", "high"]).optional(),
+    target: z.strictObject({ provider: z.string().min(1), model: z.string().min(1) }),
+    operations: z.enum(["read_only", "write_worktree"]),
+    budgetMs: z.number().int().min(60_000).max(900_000),
+    objective: z.string().trim().min(1).max(300),
+    acceptance: z.string().trim().min(1).max(500),
+    files: z.array(z.string().min(1).max(200)).max(20).optional(),
+    localOnly: z.boolean().optional(),
+  }),
+  data: runRecord,
+});
+
+/** The caller never names the approver: the server records the decision as the local owner's, which is unverified. */
+export const localRunsDecideRpc = defineZelqioRpc({
+  name: "local-runs.decide",
+  input: z.strictObject({ runId: reference, proposalId: reference, outcome: z.enum(["approved", "rejected", "postponed"]) }),
   data: runRecord,
 });
