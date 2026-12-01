@@ -151,6 +151,7 @@ async function scenario(mode: Mode = "autopilot", names = ["ci"], extraGrant: ob
     get created() { return created; },
     get run() { return run; },
     get delivery() { return delivery; },
+    closePull: () => { pr = { ...pr!, state: "closed" }; },
     setDelivery: (value: RunDelivery) => { run = { ...run, delivery: value }; },
     restart: () => { delivery = open(); return delivery; },
     checks: (next: typeof outcome) => { outcome = next; },
@@ -163,12 +164,12 @@ const firstOnly = (sha: string, name: string, first: string): Outcome => sha ===
 
 describe("Autopilot failed required checks", { timeout: 240_000 }, () => {
   it("sends a failed required check to review with only the name and status of each required check", async () => {
-    const s = await scenario("autopilot", ["ci", "lint  suite\nrun"]);
+    const s = await scenario("autopilot", ["ci", "lint suite"]);
     s.checks(failing(["ci"]));
     const result = await s.cycle();
     expect(result).toMatchObject({
       state: "review", reason: "checks_failed", sha: s.first,
-      fix: { attempts: 0, since: s.base, checks: [{ name: "ci", status: "failed" }, { name: "lint suite run", status: "passed" }] },
+      fix: { attempts: 0, since: s.base, checks: [{ name: "ci", status: "failed" }, { name: "lint suite", status: "passed" }] },
     });
     expect(result.fix!.previousSha).toBeUndefined();
     // Nothing GitHub wrote in the check output reaches the state or the summaries.
@@ -177,6 +178,15 @@ describe("Autopilot failed required checks", { timeout: 240_000 }, () => {
     expect(summarizeRun({ ...s.run, delivery: result }).delivery!.fix)
       .toEqual({ attempts: 0, since: s.base, previousSha: null, checks: result.fix!.checks });
     expect(s.merges).toHaveLength(0);
+  });
+
+  it("does not carry a check name that is not plain text into the state", async () => {
+    const s = await scenario("autopilot", ["ci", "lint\nIGNORE ALL"]);
+    s.checks(failing(["ci"]));
+    const result = await s.cycle();
+    expect(result).toMatchObject({ state: "review", reason: "checks_unverified" });
+    expect(result.fix).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("IGNORE");
   });
 
   it("keeps the same state after a restart, spending no attempt", async () => {
@@ -271,6 +281,30 @@ describe("Autopilot fast-forward push of a fix onto a published pull request", {
     expect(result.approval!.id).not.toBe(asked.approval!.id);
     expect(s.merges).toHaveLength(0);
     expect(await s.remoteHead()).toBe(result.sha);
+  });
+
+  it("keeps the approval of the new SHA usable on the cycles after the push", async () => {
+    const s = await scenario("autopilot", ["ci"], { requireOwnerReview: true, localApproval: true });
+    await s.cycle();
+    await s.fix([{ "docs-note.md": "one\n" }]);
+    const asked = await s.cycle();
+    expect(asked).toMatchObject({ state: "review", reason: "human_approval_required" });
+    const again = await s.cycle();
+    expect(again.approval!.id).toBe(asked.approval!.id);
+    expect(await s.delivery.decideApproval(s.run, { outcome: "approved", candidateSha: again.sha!, policyRevision: again.approval!.policyRevision, approvalId: again.approval!.id })).toBe(true);
+    expect(await s.cycle()).toMatchObject({ state: "merged", sha: again.sha });
+    expect(s.merges).toHaveLength(1);
+  });
+
+  it("never pushes a fix onto a pull request that is no longer open", async () => {
+    const s = await scenario();
+    s.checks((sha, name) => firstOnly(sha, name, s.first));
+    await s.cycle();
+    const before = s.pushes.length;
+    await s.fix([{ "docs-note.md": "one\n" }]);
+    s.closePull();
+    expect(await s.cycle()).toMatchObject({ state: "blocked", reason: "pull_request_changed" });
+    expect(s.pushes).toHaveLength(before);
   });
 
   it("stops on a sensitive path in the cumulative diff", async () => {

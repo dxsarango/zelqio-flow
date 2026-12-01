@@ -899,14 +899,16 @@ export class GitDelivery {
       let pr = await this.exactPull(cwd, target, plan.branch, candidate, prUrl);
       if (prUrl && (!pr || pr.html_url.toLowerCase() !== prUrl.toLowerCase())) return block("pull_request_changed");
       const previous = await this.remoteSha(cwd, target.url, branchRef(plan.branch));
-      if (pr && fix?.previousSha && candidate !== fix.previousSha) {
-        // A fix commit on top of the published candidate: the pull request must still point to the previous candidate and the
-        // remote branch must be its ancestor. The push is a plain fast-forward and an approval of the previous SHA is discarded.
+      if (pr && fix?.previousSha && candidate !== fix.previousSha && (pr.head.sha !== candidate || previous !== candidate)) {
+        // A fix commit on top of the published candidate: the pull request must still be open and point to the previous
+        // candidate (or already to this one), and the remote branch must be an ancestor. The push is a plain fast-forward and
+        // an approval of the previous SHA is discarded. Once the pull request and the remote hold the candidate this is skipped.
+        if (pr.state !== "open" || pr.merged_at) return block("pull_request_changed");
         if (pr.head.sha !== candidate && pr.head.sha !== fix.previousSha) return block("pull_request_changed");
-        if (previous !== candidate) {
-          if (!previous || previous !== fix.previousSha || !await this.ancestor(cwd, previous, candidate)) return block("remote_ref_changed");
-          await this.push(run, plan, candidate, settings, target, plan.branch, previous, run.id + "-push-" + candidate.slice(0, 16));
-        }
+        if (!await this.ancestor(cwd, fix.previousSha, candidate)) return block("base_diverged");
+        if (!previous || (previous !== fix.previousSha && previous !== candidate)) return block("remote_ref_changed");
+        // Also when the remote already holds the candidate: the push intent reconciles an earlier, unconfirmed push.
+        await this.push(run, plan, candidate, settings, target, plan.branch, fix.previousSha, run.id + "-push-" + candidate);
         const stored = run.delivery?.approval;
         if (stored) {
           await this.approvals?.reconcile({ id: stored.id, scope: this.approvalScope(run, prUrl!), candidateSha: candidate, policyRevision: stored.policyRevision });
@@ -914,6 +916,8 @@ export class GitDelivery {
         }
         pr = await this.exactPull(cwd, target, plan.branch, candidate, prUrl);
         if (!pr) return block("pull_request_changed");
+        // GitHub can show the old head for a moment after the push: look again instead of stopping.
+        if (pr.head.sha !== candidate) return { state: "review", sha: candidate, prUrl, reason: "awaiting_pull_request_head", nextAt: this.clock() + 60_000, fix };
       }
       if (!pr) {
         if (!remoteBase || remoteBase !== since) {
@@ -1044,9 +1048,9 @@ export class GitDelivery {
       // status of each required check are read: no log, annotation or output summary ever reaches the state.
       const done = evidence.result.checks.every(check => check.status === "passed" || check.status === "failed");
       if (settings.mode === "autopilot" && done && evidence.result.checks.length <= 50) {
-        const checks = evidence.result.checks.map(check => ({
-          name: check.name.replace(/\s+/g, " ").trim().slice(0, 100), status: check.status as "passed" | "failed" }));
-        if (checks.every(check => check.name)) {
+        const checks = evidence.result.checks.map(check => ({ name: check.name, status: check.status as "passed" | "failed" }));
+        // Names are data that a later prompt may quote: only plain, short names are kept, never a rewritten one.
+        if (checks.every(check => /^[\w ./():,@+-]{1,100}$/.test(check.name) && check.name.trim() === check.name)) {
           return { ...review("checks_failed"), fix: { attempts: run.delivery?.fix?.attempts ?? 0, since: run.delivery?.fix?.since ?? since, checks } };
         }
       }
