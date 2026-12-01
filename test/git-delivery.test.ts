@@ -174,10 +174,15 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     const autopilot = direct("autopilot");
 
     /** A direct delivery that is committed and authorized; `land` moves the remote base from a separate clone. */
-    async function moving(files: Record<string, string> = { "docs/notes.md": "notes\n" }) {
+    async function moving(files: Record<string, string> = { "docs/notes.md": "notes\n" },
+      hooks: { version?: string; before?: (args: readonly string[]) => Promise<void> } = {}) {
       const pushes: string[][] = [];
+      const versions: string[][] = [];
       const counting: GitRunner = async (command, args, cwd) => {
         if (args.includes("push")) pushes.push([...args]);
+        if (args[0] === "--version") versions.push([...args]);
+        if (args[0] === "--version" && hooks.version) return `git version ${hooks.version}\n`;
+        await hooks.before?.(args);
         return runner(command, args, cwd);
       };
       const f = await fixture(counting);
@@ -207,7 +212,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
         run = { ...run, delivery: result };
         return result;
       };
-      return { ...f, pushes, cwd, land, cycle, committed: committed.sha!, get run() { return run; } };
+      return { ...f, pushes, versions, cwd, land, cycle, committed: committed.sha!, get run() { return run; } };
     }
 
     it("builds one new candidate on the moved base, bumps the counter and then delivers it", async () => {
@@ -333,6 +338,132 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
       await rm(join(t.state, "git-projects.json"));
       await t.land("docs/other.md", "other\n");
       expect(await t.cycle()).toMatchObject({ state: "remote_denied", sha: t.committed });
+    });
+
+    it("stops with remote_base_changed when the push of this delivery is already recorded", async () => {
+      const t = await moving();
+      expect(await t.cycle()).toMatchObject({ state: "direct", sha: t.committed });
+      await git(join(t.root, "other"), "pull", "--ff-only", "origin", "main");
+      const newBase = await t.land("docs/other.md", "other\n");
+      const result = await t.cycle();
+      expect(result).toMatchObject({ state: "blocked", reason: "remote_base_changed", sha: t.committed });
+      expect(result.nextAt).toBeUndefined();
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(t.pushes).toHaveLength(1);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("stops with remote_base_changed when a pull request plan is already recorded", async () => {
+      const t = await moving();
+      const file = join(t.state, "git-delivery-plans.json");
+      const stored = JSON.parse(await readFile(file, "utf8"));
+      stored.data.plans["moving-pr"] = { id: "moving-pr", repository: "r", targetRef: "refs/zelqio/pr/moving",
+        previousSha: t.run.gitPlan!.baseSha, expectedSha: t.committed };
+      await writeFile(file, JSON.stringify(stored));
+      const newBase = await t.land("docs/other.md", "other\n");
+      const result = await t.cycle(autopilot, new GitDelivery(t.state, runner));
+      expect(result).toMatchObject({ state: "blocked", reason: "remote_base_changed", sha: t.committed });
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("refuses to reset over a change that appears just before the reset and loses nothing", async () => {
+      const at = { cwd: "" };
+      const t = await moving({ "docs/notes.md": "notes\n" }, { before: async args => {
+        if (at.cwd && args.includes("reset")) await writeFile(join(at.cwd, "README.md"), "local edit\n");
+      } });
+      at.cwd = t.cwd;
+      const newBase = await t.land("README.md", "upstream\n");
+      const result = await t.cycle();
+      expect(result).toMatchObject({ state: "blocked", sha: t.committed });
+      expect(result.iteration).toBeUndefined();
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(await readFile(join(t.cwd, "README.md"), "utf8")).toBe("local edit\n");
+      expect(await readFile(join(t.cwd, "docs", "notes.md"), "utf8")).toBe("notes\n");
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+    });
+
+    it("ends in no_changes when the net change is already in the new base, and the worktree can still be retired", async () => {
+      const t = await moving();
+      const newBase = await t.land("docs/notes.md", "notes\n");
+      const result = await t.cycle();
+      expect(result).toEqual({ state: "no_changes", sha: t.committed });
+      expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+      expect(t.pushes).toEqual([]);
+      expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+      expect(await t.delivery.retire(t.run, async () => true)).toBe(true);
+      expect(await access(t.cwd).then(() => true, () => false)).toBe(false);
+      expect(await git(t.source, "rev-parse", t.run.gitPlan!.branch)).toBe(t.committed);
+    });
+
+    describe("git version for the Autopilot rebase", () => {
+      it("blocks with git_too_old on Git older than 2.40, without polling, and reads the version once", async () => {
+        const t = await moving(undefined, { version: "2.39.0" });
+        const newBase = await t.land("docs/other.md", "other\n");
+        const result = await t.cycle();
+        expect(result).toMatchObject({ state: "blocked", reason: "git_too_old", sha: t.committed });
+        expect(result.nextAt).toBeUndefined();
+        expect(result.polls).toBeUndefined();
+        expect(await t.cycle()).toMatchObject({ state: "blocked", reason: "git_too_old" });
+        expect(t.versions).toHaveLength(1);
+        expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+        expect(t.pushes).toEqual([]);
+        expect(await git(t.remote, "rev-parse", "main")).toBe(newBase);
+      });
+
+      it("rebases on Git 2.40", async () => {
+        const t = await moving(undefined, { version: "2.40.0" });
+        await t.land("docs/other.md", "other\n");
+        expect(await t.cycle()).toMatchObject({ state: "pending", iteration: 1 });
+        expect(t.versions).toHaveLength(1);
+      });
+
+      it("leaves the other modes alone: they never ask for the version", async () => {
+        const t = await moving(undefined, { version: "2.39.0" });
+        await t.land("docs/other.md", "other\n");
+        expect(await t.cycle(direct("auto_merge"))).toMatchObject({ state: "blocked", reason: "remote_base_changed" });
+        expect(t.versions).toHaveLength(0);
+      });
+    });
+
+    describe("the remote ref between the validation and the direct push", () => {
+      it("pushes exactly once and without force options when the remote ref is as validated", async () => {
+        const t = await moving();
+        const result = await t.cycle();
+        expect(result).toMatchObject({ state: "direct", sha: t.committed });
+        expect(t.pushes).toHaveLength(1);
+        expect(t.pushes[0].join(" ")).not.toMatch(/--force|\+refs|--force-with-lease/);
+        expect(await git(t.remote, "rev-parse", "main")).toBe(t.committed);
+        expect(await git(t.remote, "merge-base", "--is-ancestor", (await git(t.cwd, "rev-parse", "HEAD^")), t.committed)).toBe("");
+      });
+
+      it.each([
+        ["validation", "moved"], ["validation", "deleted"], ["revalidation", "moved"], ["revalidation", "deleted"],
+      ] as const)("blocks with remote_ref_changed, without pushing, when the branch is %s-time %s", async (point, change) => {
+        let armed: (() => Promise<void>) | undefined;
+        let reads = 0;
+        const t = await moving(undefined, { before: async args => {
+          // "validation" is the connectivity check before the push; "revalidation" the second read of the remote URL, inside it.
+          if (!armed || !(point === "validation" ? args.includes("fsck") : args.includes("--push") && ++reads === 2)) return;
+          const fire = armed;
+          armed = undefined;
+          await fire();
+        } });
+        let moved: string | undefined;
+        armed = async () => {
+          if (change === "moved") moved = await t.land("docs/other.md", "other\n");
+          else await git(t.remote, "update-ref", "-d", "refs/heads/main");
+        };
+        const result = await t.cycle();
+        expect(armed).toBeUndefined();
+        expect(result).toMatchObject({ state: "blocked", reason: "remote_ref_changed", sha: t.committed });
+        expect(result.nextAt).toBeUndefined();
+        expect(t.pushes).toEqual([]);
+        expect(await git(t.cwd, "rev-parse", "HEAD")).toBe(t.committed);
+        expect(await git(t.remote, "for-each-ref", "--format=%(objectname)", "refs/heads/main")).toBe(moved ?? "");
+      });
     });
   });
 
