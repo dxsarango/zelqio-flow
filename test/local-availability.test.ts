@@ -244,7 +244,10 @@ describe("routing with availability", () => {
 });
 
 describe("RunManager with availability", () => {
-  const catalog: ProviderCatalogData = { generatedAt: "2026-12-01T12:00:00.000Z", providers: [provider("alpha", "m"), provider("beta", "n")] };
+  const catalog: ProviderCatalogData = {
+    generatedAt: "2026-12-01T12:00:00.000Z",
+    providers: [{ ...provider("alpha", "m"), modes: [{ id: "plan", label: "Plan" }] }, { ...provider("beta", "n"), modes: [{ id: "plan", label: "Plan" }] }],
+  };
   const probeUrl = "http://127.0.0.1:9/health";
 
   class Port implements AgentPort {
@@ -303,10 +306,10 @@ describe("RunManager with availability", () => {
   // The local model runs only with the owner's per-task approval; its server availability never replaces it.
   const submit = async (runs: RunManager) => {
     const proposed = await runs.proposeLocal({
-      title: "local", prompt: "Reply with exactly the words: ok.", cwd: "/work/repo", role: "developer", capability: "implement",
-      target: { provider: "alpha", model: "m" }, operations: "write_worktree", budgetMs: 300_000, objective: "ok", acceptance: "the word ok",
+      title: "local", prompt: "Reply with exactly the words: ok.", cwd: "/work/repo", role: "reviewer", capability: "review",
+      target: { provider: "alpha", model: "m" }, operations: "read_only", budgetMs: 300_000, objective: "ok", acceptance: "the word ok",
     });
-    return runs.decideLocal({ runId: proposed.id, proposalId: proposed.local!.id, outcome: "approved" });
+    return runs.decideLocal({ runId: proposed.id, proposalId: proposed.local!.id, scopeDigest: proposed.local!.scopeDigest, outcome: "approved" });
   };
 
   it("uses the local model while its server answers", async () => {

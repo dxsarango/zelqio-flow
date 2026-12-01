@@ -225,7 +225,8 @@ export const localRunsProposeRpc = defineZelqioRpc({
   name: "local-runs.propose",
   input: z.strictObject({
     title: z.string().trim().min(1).max(100),
-    prompt: z.string().trim().min(1).max(20_000),
+    // Small, concrete tasks: the owner is shown the whole prompt, so it is bounded to what the detail view shows.
+    prompt: z.string().trim().min(1).max(500),
     cwd: localAbsolutePath,
     role: reference,
     capability,
@@ -244,6 +245,6 @@ export const localRunsProposeRpc = defineZelqioRpc({
 /** The caller never names the approver: the server records the decision as the local owner's, which is unverified. */
 export const localRunsDecideRpc = defineZelqioRpc({
   name: "local-runs.decide",
-  input: z.strictObject({ runId: reference, proposalId: reference, outcome: z.enum(["approved", "rejected", "postponed"]) }),
+  input: z.strictObject({ runId: reference, proposalId: reference, scopeDigest: z.string().regex(/^[a-f0-9]{64}$/), outcome: z.enum(["approved", "rejected", "postponed"]) }),
   data: runRecord,
 });

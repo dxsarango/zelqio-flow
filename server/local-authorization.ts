@@ -8,10 +8,13 @@ export const LOCAL_AUTHORIZATION_TTL_MS = 30 * 60_000;
 export const MAX_OPEN_LOCAL_PROPOSALS = 3;
 
 /** Digest of exactly what the owner is asked to authorize. A run whose scope no longer matches it is never launched. */
-export function localScopeDigest(run: Pick<RunRecord, "prompt" | "cwd" | "role" | "capability">, local: Pick<RunLocalAuthorization, "target" | "operations" | "budgetMs" | "acceptance">): string {
-  const { prompt, cwd, role, capability } = run;
-  const { target, operations, budgetMs, acceptance } = local;
-  return createHash("sha256").update(JSON.stringify({ prompt, cwd, role, capability, target: { provider: target.provider, model: target.model }, operations, budgetMs, acceptance })).digest("hex");
+export function localScopeDigest(run: Pick<RunRecord, "prompt" | "cwd" | "role" | "capability" | "title" | "complexity">, local: Pick<RunLocalAuthorization, "target" | "operations" | "budgetMs" | "acceptance" | "objective" | "files" | "localOnly">): string {
+  const { prompt, cwd, role, capability, title, complexity } = run;
+  const { target, operations, budgetMs, acceptance, objective, files, localOnly } = local;
+  return createHash("sha256").update(JSON.stringify({
+    prompt, cwd, role, capability, title, complexity, target: { provider: target.provider, model: target.model },
+    operations, budgetMs, acceptance, objective, files: files ?? [], localOnly,
+  })).digest("hex");
 }
 
 /** A run waiting for the owner's decision does not start. */

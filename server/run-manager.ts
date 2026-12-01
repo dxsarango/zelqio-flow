@@ -286,6 +286,7 @@ export class RunManager {
       }
       // Read-only is enforced by the provider's own plan mode, never by the text of the prompt.
       if (input.operations === "read_only" && !provider.modes.some(mode => mode.id === "plan")) throw refuse("The provider offers no read-only (plan) mode.");
+      await this.expireLocal();
       const runs = await this.list();
       const now = this.clock();
       if (runs.filter(run => !TERMINAL.has(run.status) && heldForOwner(run)).length >= MAX_OPEN_LOCAL_PROPOSALS) throw refuse("Too many open local proposals.");
@@ -304,13 +305,15 @@ export class RunManager {
   }
 
   /** The owner's decision on a proposal. Rejecting or postponing never marks the model or its provider. */
-  decideLocal(input: { runId: string; proposalId: string; outcome: "approved" | "rejected" | "postponed" }): Promise<RunRecord> {
+  decideLocal(input: { runId: string; proposalId: string; scopeDigest: string; outcome: "approved" | "rejected" | "postponed" }): Promise<RunRecord> {
     return this.exclusive(async () => {
       const run = await this.find(input.runId);
       const local = run?.local;
       if (!run || !local || local.id !== input.proposalId) throw new ZelqioError("not_found", "Proposal not found.");
       const refuse = (message: string) => new ZelqioError("invalid_input", message);
       if (run.status !== "queued" || !heldForOwner(run)) throw refuse("The proposal is not waiting for a decision.");
+      // The owner decides on what was shown: the digest echoed back must be the one of the proposal.
+      if (input.scopeDigest !== local.scopeDigest) throw refuse("The decision does not match the proposal.");
       const now = this.clock();
       if (now >= local.expiresAt) {
         await this.releaseLocal(run, "expired");
@@ -361,6 +364,9 @@ export class RunManager {
       // The checkout stays where Paseo put it. Its state now is the baseline that tells the run's changes from others.
       const adopted = (await this.deps.git?.baseline(input.cwd)) ?? undefined;
       const global = await this.deps.readSettings().catch(() => null);
+      // A model declared as local inference is never adopted as a managed run: running it takes the owner's own per-task authorization.
+      const declared = global && Object.hasOwn(global.providers, input.provider) ? global.providers[input.provider] : undefined;
+      if (declared && modelFundingOf(declared, input.model) === "local") throw new ZelqioError("invalid_input", "A local model is not adopted.");
       const run: RunRecord = {
         id, prompt: clip(prompt, 20_000) ?? ADOPTED_PROMPT, role: input.role ?? "developer", capability: "implement", complexity: null, cwd: input.cwd,
         status: "running",
@@ -685,7 +691,7 @@ export class RunManager {
         let prepared = next;
         // A trivial request does not need its own worktree: it runs in place, with a baseline that tells its changes apart.
         const trivial = next.parentRunId === null && (next.complexity ?? estimateComplexity(next.prompt)) === "low";
-        if (this.deps.git && writes(next) && !next.gitPlan && !next.adopted && trivial) {
+        if (this.deps.git && writes(next) && !next.local && !next.gitPlan && !next.adopted && trivial) {
           const baseline = await this.deps.git.baseline(next.cwd).catch(() => null);
           if (baseline) {
             prepared = { ...next, adopted: baseline, delivery: { state: "pending" } };
@@ -786,8 +792,12 @@ export class RunManager {
       }
       const providerModes = ctx.catalog.providers.find(entry => entry.id === target.provider)?.modes ?? [];
       // Read-only is the provider's own plan mode, not a sentence in the prompt.
-      const modeId = run.local?.operations === "read_only" && providerModes.some(mode => mode.id === "plan") ? "plan"
-        : working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(providerModes) : undefined;
+      // A local run never gets the provider's automatic permission review: its tool permissions stay with the owner.
+      if (run.local?.operations === "read_only" && !providerModes.some(mode => mode.id === "plan")) throw new Error("The read-only mode of the provider is not available.");
+      // A run that edits needs its own worktree: never the owner's checkout, whichever way it was routed.
+      if (run.local?.operations === "write_worktree" && !working.gitPlan?.cwd) throw new Error("A local run that writes needs its own worktree.");
+      const modeId = run.local?.operations === "read_only" ? "plan"
+        : !run.local && working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(providerModes) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
       const created = await this.deps.port.create({
@@ -1096,8 +1106,9 @@ ${childReport(children)}` : "");
     const suspended = { ...run.suspended, [current.provider]: now };
     // A transient rate limit says nothing about the plan's quota, so only a real limit is remembered for the next runs.
     // A local model has no plan quota to remember, and a local run never waits to be resumed on local: that would be a retry.
+    const onLocal = run.local !== undefined && sameTarget(current, run.local.target);
     if (run.local?.localOnly) { await this.failRestricted(run); return; }
-    if (!transient && !run.local) await this.deps.exhaustion?.remember(current.provider, hintedReset ?? reportedReset).catch(() => undefined);
+    if (!transient && !onLocal) await this.deps.exhaustion?.remember(current.provider, hintedReset ?? reportedReset).catch(() => undefined);
     let working = this.note({ ...run, suspended, handledError: redactSecrets(message) }, "exhausted", {
       provider: current.provider, model: current.model, agentId: current.agentId, ...(fromReply ? { note: "from the last reply" } : {}),
     });
@@ -1113,7 +1124,7 @@ ${childReport(children)}` : "");
         return;
       }
     }
-    if (run.local) {
+    if (onLocal) {
       await this.save(this.note({ ...working, status: "failed", pending: null, error: "The local model reached a limit and no authorization remains.", attention: false, stall: undefined }, "failed"));
       return;
     }

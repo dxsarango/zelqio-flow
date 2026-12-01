@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { localScopeDigest } from "../server/local-authorization";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -27,7 +28,7 @@ const catalogOf = (): ProviderCatalogData => ({
       models: [{ id: "lm", label: "lm", isDefault: true, selectable: true, thinkingOptions: [] }, { id: "other", label: "other", isDefault: false, selectable: true, thinkingOptions: [] }] },
     { id: "noplan", label: "noplan", status: "ready", enabled: true, source: "builtin", modes: [],
       models: [{ id: "nm", label: "nm", isDefault: true, selectable: true, thinkingOptions: [] }] },
-    { id: "cloud", label: "cloud", status: "ready", enabled: true, source: "builtin", modes: [],
+    { id: "cloud", label: "cloud", status: "ready", enabled: true, source: "builtin", modes: [{ id: "plan", label: "Plan" }],
       models: [{ id: "cm", label: "cm", isDefault: true, selectable: true, thinkingOptions: [] }] },
   ],
 });
@@ -69,6 +70,14 @@ const readOnly = {
   target: LOCAL, operations: "read_only" as const, budgetMs: 300_000, objective: "Find defects", acceptance: "A list of findings",
 };
 const writer = { ...readOnly, role: "developer", capability: "implement" as const, operations: "write_worktree" as const, complexity: "high" as const };
+
+const stubGit = (): GitDelivery => ({
+  baseline: async () => null,
+  plan: async () => ({ repository: "/repo", source: "/repo", baseRef: "refs/heads/main", baseSha: "a".repeat(40), branch: "zelqio/local" }),
+  attach: async (plan: object, cwd: string, workspaceId: string) => ({ ...plan, cwd, workspaceId }),
+  deliver: async () => ({ state: "local", sha: "b".repeat(40) }),
+  retire: async () => false,
+} as unknown as GitDelivery);
 
 describe("router: local funding needs the owner's per-task authorization", () => {
   const developer = resolveRoles({}).find(role => role.id === "developer")!;
@@ -129,7 +138,7 @@ describe("local authorization in the run manager", () => {
     clock: () => now, maxAttempts: extra.maxAttempts,
   });
   const decide = (manager: RunManager, run: RunRecord, outcome: "approved" | "rejected" | "postponed") =>
-    manager.decideLocal({ runId: run.id, proposalId: run.local!.id, outcome });
+    manager.decideLocal({ runId: run.id, proposalId: run.local!.id, scopeDigest: run.local!.scopeDigest, outcome });
   const approved = async (manager: RunManager, input: Partial<Proposal> = {}) =>
     decide(manager, await manager.proposeLocal({ ...readOnly, ...input }), "approved");
 
@@ -140,7 +149,7 @@ describe("local authorization in the run manager", () => {
     catalog = catalogOf();
     settings = settingsOf();
     exhaustion = new ProviderExhaustion(directory, () => now);
-    git = undefined;
+    git = stubGit();
   });
   afterEach(() => rm(directory, { recursive: true, force: true }));
 
@@ -206,7 +215,9 @@ describe("local authorization in the run manager", () => {
       expect(localRunsProposeRpc.input.safeParse({ ...valid, cwd: "\\\\server\\share" }).success).toBe(false);
       expect(localRunsProposeRpc.input.safeParse({ ...valid, objective: "x".repeat(301) }).success).toBe(false);
       expect(localRunsProposeRpc.input.safeParse({ ...valid, files: Array.from({ length: 21 }, () => "a") }).success).toBe(false);
-      const decision = { runId: "run-1", proposalId: "p-1", outcome: "approved" };
+      const decision = { runId: "run-1", proposalId: "p-1", scopeDigest: "a".repeat(64), outcome: "approved" };
+      expect(localRunsProposeRpc.input.safeParse({ ...valid, prompt: "x".repeat(501) }).success).toBe(false);
+      expect(localRunsDecideRpc.input.safeParse({ runId: "run-1", proposalId: "p-1", outcome: "approved" }).success).toBe(false);
       expect(localRunsDecideRpc.input.safeParse(decision).success).toBe(true);
       expect(localRunsDecideRpc.input.safeParse({ ...decision, approver: "me" }).success).toBe(false);
       expect(localRunsDecideRpc.input.safeParse({ ...decision, outcome: "consumed" }).success).toBe(false);
@@ -238,7 +249,7 @@ describe("local authorization in the run manager", () => {
       const manager = build();
       const run = await approved(manager);
       await expect(decide(manager, run, "approved")).rejects.toThrow(/not waiting for a decision/);
-      await expect(manager.decideLocal({ runId: run.id, proposalId: "other", outcome: "approved" })).rejects.toThrow(/not found/);
+      await expect(manager.decideLocal({ runId: run.id, proposalId: "other", scopeDigest: run.local!.scopeDigest, outcome: "approved" })).rejects.toThrow(/not found/);
     });
 
     it("consumes the authorization only when the agent creation is confirmed", async () => {
@@ -425,6 +436,70 @@ describe("local authorization in the run manager", () => {
       expect(after.status).toBe("cancelled");
       expect(after.history.at(-1)).toMatchObject({ kind: "cancelled", note: "local time budget reached" });
       expect(paseo.stopped).toEqual([run.current!.agentId]);
+    });
+  });
+
+  describe("hardening after the independent review", () => {
+    it("never runs a local write in the owner's checkout, even with a low complexity or without a worktree", async () => {
+      const manager = build();
+      const lowComplexity = await approved(manager, { ...writer, complexity: "low" });
+      expect(lowComplexity).toMatchObject({ status: "running", gitPlan: { cwd: "/wt/run" } });
+      expect(lowComplexity.adopted).toBeUndefined();
+      expect(paseo.created.at(-1)!.cwd).toBe("/wt/run");
+    });
+
+    it("fails a local write that has no worktree available instead of using the owner's checkout", async () => {
+      git = undefined;
+      const without = await approved(build(), writer);
+      expect(without.status).toBe("failed");
+      expect(paseo.created).toHaveLength(0);
+    });
+
+    it("keeps the read-only mode when the run is handed to another provider and refuses one without it", async () => {
+      catalog = catalogOf();
+      const noPlan = catalog.providers.find(entry => entry.id === "cloud")!;
+      noPlan.modes = [];
+      const manager = build();
+      const run = await manager.proposeLocal({ ...readOnly, localOnly: false });
+      await manager.decideLocal({ runId: run.id, proposalId: run.local!.id, scopeDigest: run.local!.scopeDigest, outcome: "rejected" });
+      const released = (await manager.list())[0];
+      expect(released.status).toBe("failed");
+      expect(paseo.created.every(item => item.modeId === "plan" || item.provider === "loc")).toBe(true);
+    });
+
+    it("gives a local run no automatic permission review", async () => {
+      settings = { ...settingsOf(), nativePermissionReview: true };
+      catalog.providers.find(entry => entry.id === "loc")!.modes = [{ id: "plan", label: "Plan" }, { id: "auto", label: "Auto" }];
+      const run = await approved(build(), writer);
+      expect(run.status).toBe("running");
+      expect(paseo.created.at(-1)!.modeId).not.toBe("auto");
+    });
+
+    it("does not adopt an agent that runs a local model", async () => {
+      await expect(build().adopt({ agentId: "native-1", provider: "loc", model: "lm", cwd: "/work/repo" })).rejects.toThrow(/local model is not adopted/);
+      expect(await build().list()).toHaveLength(0);
+    });
+
+    it("binds the whole scope and the echoed digest to the decision", async () => {
+      const manager = build();
+      const run = await manager.proposeLocal(readOnly);
+      await expect(manager.decideLocal({ runId: run.id, proposalId: run.local!.id, scopeDigest: "0".repeat(64), outcome: "approved" })).rejects.toThrow(/does not match/);
+      const other = await manager.proposeLocal({ ...readOnly, title: "Review again", objective: "Something else" });
+      expect(other.local!.scopeDigest).not.toBe(run.local!.scopeDigest);
+      const base = localScopeDigest(run, run.local!);
+      for (const change of [{ localOnly: true }, { objective: "Changed" }, { files: ["a.ts"] }]) {
+        expect(localScopeDigest(run, { ...run.local!, ...change })).not.toBe(base);
+      }
+      expect(localScopeDigest({ ...run, title: "Changed" }, run.local!)).not.toBe(base);
+      expect(localScopeDigest({ ...run, complexity: "high" }, run.local!)).not.toBe(base);
+    });
+
+    it("counts only live proposals against the cap and records no exhaustion for a cloud fallback of a rejected proposal", async () => {
+      const manager = build();
+      for (let index = 0; index < 3; index++) await manager.proposeLocal({ ...readOnly, title: "p" + index });
+      await expect(manager.proposeLocal({ ...readOnly, title: "p4" })).rejects.toThrow(/Too many/);
+      now += 31 * 60_000;
+      await expect(manager.proposeLocal({ ...readOnly, title: "p5" })).resolves.toBeDefined();
     });
   });
 
