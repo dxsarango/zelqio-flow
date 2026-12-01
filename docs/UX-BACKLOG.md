@@ -1,6 +1,6 @@
 # Mejoras pendientes de UX/UI (S08-T04)
 
-**Estado: propuesta sin aprobar.** Recoge lo observado en las pruebas reales en iOS y en escritorio. El diseño definitivo **no está aprobado**: primero se completan las funcionalidades pendientes y después se prepara una propuesta visual integral para la revisión del propietario. Las mejoras de abajo son una lista de trabajo, no un diseño.
+**Estado: diseño aprobado el 2026-11-30; implementación no autorizada.** La especificación vigente está en `docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md` y su referencia visual en `docs/ux/Zelqio-Flow-S08-T04-Visual-Reference-v1.0.html`; este archivo conserva la lista de trabajo original. Recoge lo observado en las pruebas reales en iOS y en escritorio. Las mejoras de abajo son la lista de trabajo original, no el diseño.
 
 ## Navegación y estructura
 

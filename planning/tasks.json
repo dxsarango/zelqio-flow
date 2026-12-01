@@ -2443,9 +2443,19 @@
       ],
       "role": "UI Developer",
       "risk": "medium",
-      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Sin diseño aprobado: primero una propuesta visual integral para la revisión del propietario (docs/UX-BACKLOG.md)",
+      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Diseño y auditoría aprobados por el propietario el 2026-11-30 (docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md): la implementación visual aún no está autorizada y se cierra solo con evidencia funcional y visual y la aceptación del propietario en Paseo",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "approval",
+          "command": "Entrega de diseño del propietario: handoff UI/UX v1.0 y referencia visual",
+          "result": "PASS",
+          "sha": "b7783b69e8ce4c9922c79aaee83954f6f028abc5",
+          "date": "2026-12-01",
+          "notes": "Aprobadas las siete superficies (Overview, Runs, Agents, Resources, Settings, Setup y compositor nativo), el sistema de diseño, las correcciones AUD-001 a AUD-016 y la inclusión de EXT-01 a EXT-18 en la revisión inicial de alcance; documentos versionados en docs/ux sin cambios",
+          "limitations": "Es una aprobación de diseño, no de un candidato implementado; la implementación visual no está autorizada y S08-T04 sigue en todo"
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
