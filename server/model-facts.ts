@@ -1,5 +1,5 @@
 import type { ProviderCatalogData } from "../shared/providers";
-import type { ZelqioSettings } from "../shared/settings";
+import { modelFundingOf, type ZelqioSettings } from "../shared/settings";
 import { displayedUsageStatus, type UsageSnapshot, type UsageStatus } from "../shared/usage";
 import type { RoutingModelFacts } from "./router";
 
@@ -73,7 +73,7 @@ export function deriveModelFacts(input: {
         // Only models the user authorized are candidates. With no list, only Paseo's default model for the provider.
         permitted: position >= 0,
         order: position >= 0 ? position : undefined,
-        funding: setting.funding,
+        funding: modelFundingOf(setting, model.id),
         spendPermitted: input.settings.consumptionOptIn,
         quota: quota ? { status: quota.status, remainingPct: quota.remainingPct, observedAt: quota.observedAt } : undefined,
         suspendedSince: input.suspended?.[provider.id],

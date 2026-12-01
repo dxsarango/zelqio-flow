@@ -1,6 +1,6 @@
 import type { ProviderCatalogData } from "../shared/providers";
 import type { Capability, RoleDefinition } from "../shared/roles";
-import type { Funding, ZelqioSettings } from "../shared/settings";
+import { modelFundingOf, type Funding, type ZelqioSettings } from "../shared/settings";
 import type { UsageStatus } from "../shared/usage";
 
 export interface RoutingTarget {
@@ -120,7 +120,7 @@ export function route(request: RoutingRequest): RoutingDecision {
       const facts = models.get(provider.id)?.get(model.id);
       if (facts?.permitted !== true) { exclude("not_permitted"); continue; }
       if (facts.funding === undefined) { exclude("funding_unknown"); continue; }
-      if (facts.funding !== setting.funding || (requestedFunding !== undefined && facts.funding !== requestedFunding)) {
+      if (facts.funding !== modelFundingOf(setting, model.id) || (requestedFunding !== undefined && facts.funding !== requestedFunding)) {
         exclude("funding_mismatch"); continue;
       }
       if (facts.funding === "consumption") {
