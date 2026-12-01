@@ -26,7 +26,28 @@ export const remoteAuthorization = z.enum(REMOTE_AUTHORIZATIONS);
  * Per provider: how it is used, how it is funded and which models the user authorizes. The order of `models` is the
  * order of preference. Without a list only the provider's default model in Paseo is authorized, never every model it offers.
  */
-export const providerSetting = z.strictObject({ use: providerUse, funding, models: z.array(z.string().min(1)).max(50).optional() });
+export const providerSetting = z.strictObject({
+  use: providerUse,
+  funding,
+  models: z.array(z.string().min(1)).max(50).optional(),
+  /**
+   * Funding of individual models, for providers that serve models funded differently (a provider can offer free, subscription
+   * and local models side by side). A model without an entry inherits `funding`. It is a declaration of the user, like
+   * `funding`: nothing verifies it.
+   */
+  modelFunding: z.record(z.string().min(1), funding).refine((all) => Object.keys(all).length <= 50, "too many models").optional(),
+});
+export type ProviderSetting = z.infer<typeof providerSetting>;
+
+/** The funding the user declared for one model: its own entry, or the provider's. */
+export function modelFundingOf(setting: Pick<ProviderSetting, "funding" | "modelFunding">, modelId: string): Funding {
+  return setting.modelFunding && Object.hasOwn(setting.modelFunding, modelId) ? setting.modelFunding[modelId] : setting.funding;
+}
+
+/** Whether any declared funding of the provider, its own or of one of its models, is consumption. */
+export function declaresConsumption(setting: Pick<ProviderSetting, "funding" | "modelFunding">): boolean {
+  return setting.funding === "consumption" || Object.values(setting.modelFunding ?? {}).includes("consumption");
+}
 
 /**
  * Key of a project: the workspace directory as Paseo reports it, normalized by `normalizeProjectKey`
@@ -91,7 +112,7 @@ export const zelqioSettings = z
     /** How long finished runs and their results stay on this machine. */
     retention: retentionPolicy.default({ ...DEFAULT_RETENTION }),
   })
-  .refine((s) => s.consumptionOptIn || !Object.values(s.providers).some((p) => p.use !== "off" && p.funding === "consumption"), {
+  .refine((s) => s.consumptionOptIn || !Object.values(s.providers).some((p) => p.use !== "off" && declaresConsumption(p)), {
     message: "consumption funding requires the explicit consumption opt-in",
     path: ["consumptionOptIn"],
   });
@@ -169,7 +190,7 @@ export function validateSettings(settings: ZelqioSettings, catalog: ProviderCata
     if (!entry) issues.push({ code: "provider_missing", severity: "error", provider: id });
     else if (!entry.enabled) issues.push({ code: "provider_disabled", severity: "error", provider: id });
     else if (entry.status !== "ready") issues.push({ code: "provider_not_ready", severity: "error", provider: id });
-    if (p.funding === "consumption" && !settings.consumptionOptIn) {
+    if (declaresConsumption(p) && !settings.consumptionOptIn) {
       issues.push({ code: "consumption_requires_opt_in", severity: "error", provider: id });
     }
   }
@@ -190,7 +211,7 @@ export function validateSettings(settings: ZelqioSettings, catalog: ProviderCata
 export function elevatedChoices(settings: ZelqioSettings): Array<"auto_merge" | "autopilot" | "consumption"> {
   const out: Array<"auto_merge" | "autopilot" | "consumption"> = [];
   if (settings.mode === "auto_merge" || settings.mode === "autopilot") out.push(settings.mode);
-  if (Object.values(settings.providers).some((p) => p.use !== "off" && p.funding === "consumption")) out.push("consumption");
+  if (Object.values(settings.providers).some((p) => p.use !== "off" && declaresConsumption(p))) out.push("consumption");
   return out;
 }
 
