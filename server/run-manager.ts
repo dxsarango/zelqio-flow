@@ -11,6 +11,7 @@ import { chooseEffort, estimateComplexity } from "./effort";
 import type { ProviderExhaustion } from "./provider-exhaustion";
 import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
+import type { ModelAvailability } from "./local-availability";
 import { classifyFailure, limitFromReply, redactSecrets } from "./quota-signal";
 import { resolveRoles } from "./roles";
 import { route, type RoutingTarget } from "./router";
@@ -103,6 +104,8 @@ export interface RunManagerDeps {
   attempts: AttemptJournal;
   /** Providers found exhausted by earlier runs, so a new run does not start on one. Optional. */
   exhaustion?: ProviderExhaustion;
+  /** Probes the servers of local models that configure a probe URL. Absent: every model's availability is unknown. */
+  availability?: ModelAvailability;
   git?: GitDelivery;
   readCatalog(): Promise<ProviderCatalogData>;
   readUsage(): Promise<UsageSnapshot | null>;
@@ -504,7 +507,7 @@ export class RunManager {
     }
   }
 
-  private choose(
+  private async choose(
     run: RunRecord,
     ctx: Awaited<ReturnType<RunManager["context"]>>,
     options: { continuity?: RoutingTarget; suspended?: RunRecord["suspended"] } = {},
@@ -515,13 +518,31 @@ export class RunManager {
     // The provider a run is continuing on is judged by the run's own record (its wait), not by what earlier runs saw.
     const { [options.continuity?.provider ?? ""]: _own, ...remembered } = ctx.remembered;
     void _own;
-    const models = deriveModelFacts({
-      catalog: ctx.catalog, settings, usage: ctx.usage, now: this.clock(), suspended: { ...remembered, ...(options.suspended ?? run.suspended) },
+    const facts = (availability?: ReadonlyMap<string, ReadonlyMap<string, "available" | "unavailable">>) => deriveModelFacts({
+      catalog: ctx.catalog, settings, usage: ctx.usage, now: this.clock(), suspended: { ...remembered, ...(options.suspended ?? run.suspended) }, availability,
     });
-    return route({
+    const decide = (models: ReturnType<typeof facts>) => route({
       catalog: ctx.catalog, settings, role, capability: run.capability, models,
       continuity: options.continuity, allowUnknownQuota: true,
     });
+    const decision = decide(facts());
+    const probe = this.deps.availability;
+    if (!probe) return decision;
+    // Only the models that passed every other check are probed, and only those that configure a probe URL.
+    const probed = new Map<string, Map<string, "available" | "unavailable">>();
+    await Promise.all(decision.ranked.map(async target => {
+      const setting = Object.hasOwn(settings.providers, target.provider) ? settings.providers[target.provider] : undefined;
+      const configured = setting?.availability;
+      const url = configured && Object.hasOwn(configured, target.model) ? configured[target.model].probeUrl : undefined;
+      if (!url) return;
+      const entry = await probe.check(target.provider, target.model, url).catch(() => undefined);
+      if (!entry) return;
+      const byModel = probed.get(target.provider) ?? new Map<string, "available" | "unavailable">();
+      byModel.set(target.model, entry.availability);
+      probed.set(target.provider, byModel);
+    }));
+    // Unavailable models are excluded for resource_unavailable. That is not quota: nothing here is remembered as exhaustion.
+    return [...probed.values()].some(byModel => [...byModel.values()].includes("unavailable")) ? decide(facts(probed)) : decision;
   }
 
   private async startQueued(): Promise<void> {
@@ -603,10 +624,10 @@ export class RunManager {
       await this.save(this.note({ ...run, status: "failed", error: error instanceof ZelqioError ? error.message : "Unavailable." }, "failed"));
       return;
     }
-    const decision = forced ? { selected: forced } : this.choose(run, ctx, { continuity: run.current ?? undefined });
+    const decision = forced ? { selected: forced } : await this.choose(run, ctx, { continuity: run.current ?? undefined });
     const target = decision.selected;
     if (!target) {
-      const reasons = "excluded" in decision ? [...new Set((decision as ReturnType<RunManager["choose"]>).excluded.map(entry => entry.reason))].join(", ") : "";
+      const reasons = "excluded" in decision ? [...new Set((decision as Awaited<ReturnType<RunManager["choose"]>>).excluded.map(entry => entry.reason))].join(", ") : "";
       await this.save(this.note({ ...run, status: "failed", error: `No authorized model is available${reasons ? ` (${reasons})` : ""}.` }, "failed"));
       return;
     }
@@ -895,7 +916,7 @@ export class RunManager {
     try {
       // The wait of a limit that already passed does not exclude the same provider for the replacement.
       const suspended = Object.fromEntries(Object.entries(run.suspended).filter(([name]) => name !== run.current!.provider));
-      target = this.choose({ ...run, suspended }, await this.context(), { continuity: run.current ?? undefined, suspended }).selected ?? undefined;
+      target = (await this.choose({ ...run, suspended }, await this.context(), { continuity: run.current ?? undefined, suspended })).selected ?? undefined;
     } catch {
       return false;
     }
@@ -938,7 +959,7 @@ ${childReport(children)}` : "");
     await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "quota" }).catch(() => undefined);
 
     if (run.attempts < this.maxAttempts) {
-      const decision = this.choose(working, ctx, { continuity: current, suspended });
+      const decision = await this.choose(working, ctx, { continuity: current, suspended });
       const alternative = decision.selected;
       if (alternative && alternative.provider !== current.provider) {
         const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
@@ -1010,7 +1031,7 @@ ${childReport(children)}` : "");
       && quota.observedAt >= Math.max(waitStart, run.resumeAt ?? 0) && quota.remainingPct !== null && quota.remainingPct > 0)
       : ctx.usage?.status === "available" && !probeFailed;
     const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
-    const decision = this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
+    const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;

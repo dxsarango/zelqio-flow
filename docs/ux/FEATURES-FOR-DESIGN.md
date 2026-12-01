@@ -306,3 +306,21 @@ Para los motivos de entrega se requieren traducciones funcionales del apartado a
 **Orden de candidatos (`preferOrder`):** campo opcional de un rol (integrado o propio) en los ajustes de roles (`settings.roles`). Con `true`, el enrutador sigue el orden de los candidatos del rol antes que la cuota y el nivel primario o auxiliar; cada exclusión (autorización, financiación, cuota, reserva, gasto) sigue vigente y un candidato excluido pasa al siguiente. Hace falta un interruptor por rol en el editor de roles, con una explicación de que sirve para que los proveedores gratuitos hagan el trabajo de bajo riesgo.
 
 **Proveedores agotados recordados (`provider-exhaustion`):** estado local, sin RPC: guarda el id del proveedor, cuándo se observó el límite y cuándo se restablece (máximo 30 días; 6 horas si no se conoce). La interfaz de recursos debería poder mostrar «agotado hasta …» por proveedor, o «desconocido» cuando Paseo no publica cuota, y que se borra con los datos locales.
+
+## Disponibilidad de modelos locales (`zelqio.local.availability`)
+
+Un modelo servido por un servidor local puede estar autorizado y aun así no poder ejecutarse porque el servidor no está en marcha; que el catálogo de Paseo lo liste no demuestra que pueda ejecutarse. En los ajustes de un proveedor, `availability` es opcional y se indexa por id de modelo: `{ probeUrl }`, una URL `http` o `https` en `localhost`, `127.0.0.1` o `[::1]`, con puerto explícito, sin usuario, contraseña ni fragmento y de hasta 200 caracteres. Zelqio Flow hace un único GET acotado (2 s, sin cabeceras añadidas, sin seguir redirecciones, sin leer el cuerpo): cualquier respuesta HTTP, también 401 o 404, cuenta como servidor activo; conexión rechazada, reiniciada o tiempo agotado, como inactivo. Nunca arranca ni detiene un servidor ni lanza una inferencia.
+
+**Estados de un modelo para la interfaz:**
+
+| Estado | Significado | Efecto en el enrutado |
+|---|---|---|
+| Disponible | El servidor respondió (resultado válido 15 s). | Elegible. |
+| No disponible | El servidor no respondió. Motivo de exclusión `resource_unavailable`, distinto de todos los de cuota. | Excluido; el trabajo pasa al siguiente candidato. Nunca se escribe en la memoria de agotamiento ni suspende la ejecución. |
+| Desconocido | Sin sonda configurada, o no se pudo sondear. | No excluye. |
+| Ocupado | Lo mantiene la interfaz a partir de las ejecuciones activas (`runs.list`); no lo informa este RPC. | Sin cambio. |
+| Desactivado | El proveedor está en `off` o el modelo no está autorizado. No aparece en este RPC. | Excluido por autorización. |
+
+**Contrato (solo lectura, sin entrada):** `{ models: [{ provider, model, availability: "available" | "unavailable", checkedAt, since }], events: [{ provider, model, from: "unknown" | "available" | "unavailable", to: "available" | "unavailable", at }] }`. Solo aparecen los modelos con sonda de proveedores que no están en `off`; la URL no se devuelve. La llamada sondea solo esos modelos y respeta la caché de 15 s.
+
+**Recuperación:** es automática y no exige cambiar ajustes: la disponibilidad se evalúa en cada decisión de enrutado, así que un modelo que vuelve a responder vuelve a ser elegible. Los cambios quedan en `events` (últimos 20, solo en memoria, se pierden al reiniciar; la primera observación es `unknown` → estado). La interfaz puede mostrarlos como «el servidor de X dejó de responder» y «X volvió a estar disponible».

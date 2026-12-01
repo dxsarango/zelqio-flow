@@ -36,6 +36,8 @@ export const providerSetting = z.strictObject({
    * `funding`: nothing verifies it.
    */
   modelFunding: z.record(z.string().min(1), funding).refine((all) => Object.keys(all).length <= 50, "too many models").optional(),
+  /** Per model id: a loopback URL that answers while the model's own server is running. */
+  availability: z.record(z.string().min(1).max(200), z.strictObject({ probeUrl: z.string().max(200).refine(isProbeUrl, "invalid probe URL") })).optional(),
 });
 export type ProviderSetting = z.infer<typeof providerSetting>;
 
@@ -47,6 +49,20 @@ export function modelFundingOf(setting: Pick<ProviderSetting, "funding" | "model
 /** Whether any declared funding of the provider, its own or of one of its models, is consumption. */
 export function declaresConsumption(setting: Pick<ProviderSetting, "funding" | "modelFunding">): boolean {
   return setting.funding === "consumption" || Object.values(setting.modelFunding ?? {}).includes("consumption");
+}
+
+/**
+ * A probe URL is http or https, on exactly localhost, 127.0.0.1 or [::1], with an explicit port (1-65535), no credentials and
+ * no fragment. It is checked on the text, because URL parsing drops default ports and normalizes hosts.
+ */
+export function isProbeUrl(value: string): boolean {
+  if (value.length > 200 || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}(?:[/?][^\s#\\@]*)?$/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return Number(url.port) <= 65535 && url.username === "" && url.password === "" && url.hash === "";
+  } catch {
+    return false;
+  }
 }
 
 /**

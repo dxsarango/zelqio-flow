@@ -58,6 +58,8 @@ export function deriveModelFacts(input: {
   now: number;
   /** Providers that returned a quota error, with the time it happened. They stay excluded until fresh quota shows up. */
   suspended?: Readonly<Record<string, number>>;
+  /** Probe results by provider id and model id. A model without an entry is "unknown" and is never excluded for it. */
+  availability?: ReadonlyMap<string, ReadonlyMap<string, "available" | "unavailable">>;
 }): Facts {
   const quotas = providerQuotas(input.usage, input.now);
   const models = new Map<string, Map<string, RoutingModelFacts>>();
@@ -77,6 +79,7 @@ export function deriveModelFacts(input: {
         spendPermitted: input.settings.consumptionOptIn,
         quota: quota ? { status: quota.status, remainingPct: quota.remainingPct, observedAt: quota.observedAt } : undefined,
         suspendedSince: input.suspended?.[provider.id],
+        availability: input.availability?.get(provider.id)?.get(model.id),
       });
     }
     models.set(provider.id, byModel);
