@@ -59,6 +59,10 @@ export function summarizeRun(run: RunRecord): RunSummary {
       }
       : null,
     current: run.current ? { provider: run.current.provider, model: run.current.model, agentId: run.current.agentId } : null,
+    local: run.local
+      ? { id: run.local.id, state: run.local.state, target: run.local.target, operations: run.local.operations,
+        budgetMs: run.local.budgetMs, localOnly: run.local.localOnly, expiresAt: run.local.expiresAt }
+      : null,
     attempts: run.attempts,
     effective: run.effective ?? null,
     projectKey: keyOf(run),
@@ -123,8 +127,13 @@ export function buildRunDetail(runs: RunRecord[], id: string, clock: () => numbe
   const run = runs.find(item => item.id === id);
   if (!run) throw new ZelqioError("not_found", "The run does not exist.");
   const optional = (value: string | null, size: number) => (value ? bounded(value, size) : null);
+  const summary = summarizeRun(run);
   return {
-    ...summarizeRun(run),
+    ...summary,
+    local: run.local && summary.local
+      ? { ...summary.local, objective: clipped(run.local.objective, 300), acceptance: clipped(run.local.acceptance, 500),
+        files: (run.local.files ?? []).map(file => clipped(file, 200)) }
+      : null,
     prompt: bounded(run.prompt, runViewLimits.prompt),
     result: optional(run.result, runViewLimits.result),
     error: optional(run.error, runViewLimits.error),

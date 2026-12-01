@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { capability } from "./roles";
 import { defineZelqioRpc } from "./rpc";
-import { runStatus } from "./runs";
+import { runLocalAuthorization, runStatus } from "./runs";
 import { effectiveValues } from "./scoped-settings";
 import { projectKey } from "./settings";
 
@@ -25,6 +25,8 @@ const text = (max: number) => z.string().max(max);
 const excerpt = (max: number) => z.strictObject({ text: text(max), truncated: z.boolean() });
 
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+
+const localSummary = runLocalAuthorization.pick({ id: true, state: true, target: true, operations: true, budgetMs: true, localOnly: true, expiresAt: true });
 
 /** One run as the listing shows it: ids, states and bounded metadata. Never the prompt, result, error, handoff or history text. */
 export const runSummary = z.strictObject({
@@ -55,6 +57,8 @@ export const runSummary = z.strictObject({
     approval: z.strictObject({ expiresAt: epoch }).nullable(),
   }).nullable(),
   current: z.strictObject({ provider: z.string(), model: z.string(), agentId: reference }).nullable(),
+  /** The owner's authorization to use a local-inference model, when the run asked for one. */
+  local: localSummary.nullable(),
   attempts: epoch,
   effective: effectiveValues.nullable(),
   projectKey: projectKey.nullable(),
@@ -93,6 +97,7 @@ export const runsPageRpc = defineZelqioRpc({
 
 const runDetailData = z.strictObject({
   ...runSummary.shape,
+  local: localSummary.extend({ objective: text(300), acceptance: text(500), files: z.array(text(200)).max(20) }).nullable(),
   prompt: excerpt(runViewLimits.prompt),
   result: excerpt(runViewLimits.result).nullable(),
   error: excerpt(runViewLimits.error).nullable(),

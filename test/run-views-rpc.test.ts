@@ -178,7 +178,7 @@ describe("runs.page and runs.get", () => {
     expect(item!.outcome!.notes[2]).toHaveLength(runViewLimits.note);
     expect(item!.delivery!.approval).toEqual({ expiresAt: NOW + 1000 });
     expect(Object.keys(item!).sort()).toEqual([
-      "attempts", "attention", "capability", "createdAt", "current", "delivery", "effective", "history", "id", "outcome", "parentRunId",
+      "attempts", "attention", "capability", "createdAt", "current", "delivery", "effective", "history", "id", "local", "outcome", "parentRunId",
       "projectKey", "resumeAt", "role", "stalled", "status", "title", "updatedAt",
     ]);
   });
