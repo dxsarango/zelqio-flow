@@ -213,6 +213,20 @@ export class GitDelivery {
     });
   }
 
+  private gitVersion?: Promise<[number, number]>;
+
+  /** `git --version`, read once per instance (a failed read is not remembered). */
+  private installedGit(cwd: string) {
+    return this.gitVersion ??= this.run("git", ["--version"], cwd).then(output => {
+      const match = /^git version (\d+)\.(\d+)/.exec(output.trim());
+      if (!match) throw new Error("git version unreadable");
+      return [Number(match[1]), Number(match[2])] as [number, number];
+    }).catch(error => {
+      this.gitVersion = undefined;
+      throw error;
+    });
+  }
+
   private git(cwd: string, ...args: string[]) {
     // Avoid hooks, replacement objects, and arbitrary Git remote helpers in daemon-owned commands.
     return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
@@ -569,19 +583,33 @@ export class GitDelivery {
     return tree;
   }
 
+  /**
+   * Git has no non-force compare-and-swap for `push` (`--force-with-lease` is a force option and this project forbids those),
+   * so the push itself cannot be conditioned on the remote SHA that was validated. This narrows the window instead: the
+   * remote ref is read again right before the push (and before the intent is recorded) and must still equal the validated
+   * previous SHA, or still be absent when absence was validated, and after the push it must equal the candidate with the
+   * validated previous SHA as an ancestor. It cannot eliminate the window: another actor can still move the ref between
+   * the last read and the push. The branch protection of the receiving side is the real backstop for that.
+   */
   private async push(run: RunRecord, plan: RunGitPlan, candidate: string, settings: GitSettings, target: Destination, branch: string, before: string | null) {
     const cwd = plan.cwd!;
     const ref = branchRef(branch);
     const absent = opaque("absent " + ref, candidate);
     const observe = async () => (await this.remoteSha(cwd, target.url, ref)) ?? absent;
+    const previous = before ?? absent;
+    // A remote that already holds the candidate is a push applied earlier: the intent below reconciles it.
+    const now = await observe();
+    if (now !== previous && now !== candidate) block("remote_ref_changed");
     const intent = await this.effect(run.id + "-push", {
-      repository: remoteIdentity(plan.repository, target), targetRef: ref, previousSha: before ?? absent, expectedSha: candidate,
+      repository: remoteIdentity(plan.repository, target), targetRef: ref, previousSha: previous, expectedSha: candidate,
     }, observe, async pending => {
       await this.revalidate(run, plan, candidate, settings, target);
-      if (!this.allowed(target, "git.push", branch) || await observe() !== pending.previousSha) block("remote_changed");
+      if (!this.allowed(target, "git.push", branch)) block("remote_changed");
+      if (await observe() !== pending.previousSha) block("remote_ref_changed");
       await this.git(cwd, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--", target.url, candidate + ":" + ref);
     });
     if (intent.expectedSha !== candidate || await observe() !== candidate) block("remote_ref_changed");
+    if (intent.previousSha !== absent && !await this.ancestor(cwd, intent.previousSha, candidate)) block("remote_ref_changed");
   }
 
   private async exactPull(cwd: string, target: Destination, branch: string, candidate: string, observedUrl?: string) {
@@ -730,6 +758,9 @@ export class GitDelivery {
    */
   private async rebase(run: RunRecord, plan: RunGitPlan, tree: Checkout, candidate: string, since: string, remoteBase: string, remoteUrl: string): Promise<RunDelivery> {
     const stop = (reason: string): RunDelivery => ({ state: "review", sha: candidate, reason });
+    // `merge-tree --write-tree --merge-base` needs Git 2.40: a hard stop with no polling, other modes never get here.
+    const [major, minor] = await this.installedGit(tree.cwd);
+    if (major < 2 || major === 2 && minor < 40) return block("git_too_old");
     const dispatched = await this.plans.update(state => ({
       result: ["-push", "-pr", "-merge"].some(suffix => Object.hasOwn(state.plans, run.id + suffix)),
     }));
