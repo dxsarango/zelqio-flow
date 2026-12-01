@@ -25,11 +25,13 @@ OpenCode, auxiliar, financiación del modelo `local`, modelo autorizado y sonda 
 - Descubrimiento del modelo y su identificador en Paseo: sí.
 - Disponibilidad con el servidor encendido: sí (`available`, transición `unknown`→`available` registrada).
 - Control negativo: una vista previa de enrutado de un revisor ordinario **no** recomienda el modelo local sin autorización.
-- Propuesta de una tarea de solo lectura creada y retenida sin arrancar (`run-cd47be08`): espera la decisión del propietario.
+- Propuesta de una tarea de solo lectura creada y retenida sin arrancar (`run-cd47be08`) hasta que el propietario la autorizó expresamente (solo esa tarea, límite de 5 minutos).
+- **Primera ejecución local real**, `run-cd47be08`: lectura de `server/local-authorization.ts` y listado de sus exportaciones. Arrancó con `opencode/llamacpp/mimo-9b-local` en modo `plan` (solo lectura), un solo intento, 32 s, resultado correcto: las cinco exportaciones reales (`LOCAL_AUTHORIZATION_TTL_MS`, `MAX_OPEN_LOCAL_PROPOSALS`, `localScopeDigest`, `heldForOwner`, `localGrant`) con descripciones acertadas, verificado contra el archivo. La autorización quedó `consumed`; al terminar no queda ninguna ejecución activa ni retenida y no se creó ninguna otra ejecución local (la última ejecución creada es la propia propuesta). Sin entrega Git (solo lectura).
+- Sonda: se sustituyó `/v1/models` por `/health` tras el aviso `unauthorized: Invalid API Key` del servidor (la sonda no envía credenciales por diseño; ese aviso era la propia sonda). La disponibilidad quedó `available`.
 
 ## Pendiente de validar en uso real (requiere decisión del propietario por tarea)
 
-Ejecución real de la tarea propuesta (solo lectura), una corrección pequeña en worktree aislado con entrega local, generación de pruebas y verificación independiente de lo producido por el modelo. No se detiene el servidor real: las pruebas de indisponibilidad, concurrencia, recuperación y reintentos son simuladas.
+Una corrección pequeña en worktree aislado con entrega local, generación de pruebas y verificación independiente de lo producido por el modelo. No se detiene el servidor real: las pruebas de indisponibilidad, concurrencia, recuperación y reintentos son simuladas.
 
 ## Limitaciones
 
