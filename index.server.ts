@@ -34,6 +34,8 @@ import { routingPreviewRpc } from "./shared/routing-preview";
 import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
 import { activityGetRpc } from "./shared/activity";
+import { runsGetRpc, runsPageRpc } from "./shared/run-views";
+import { buildRunDetail, buildRunPage } from "./server/run-views";
 import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
@@ -189,6 +191,20 @@ export default function contribute(server: PluginServerContext) {
     await runs.tick();
     await syncPower().catch(() => undefined);
     return { runs: await runs.list(), ...(storageRecovery ? { storageRecovery } : {}) };
+  });
+  // Bounded, conversation-free views of the same records. Same freshness as runs.list (tick and power sync), no other effect.
+  const fresh = async (paseo: PaseoApi) => {
+    await ready(paseo);
+    await runs.tick();
+    await syncPower().catch(() => undefined);
+  };
+  handleZelqio(server, runsPageRpc, async (input, { paseo }) => {
+    await fresh(paseo);
+    return buildRunPage(await runs.list(), input, Date.now);
+  });
+  handleZelqio(server, runsGetRpc, async (input, { paseo }) => {
+    await fresh(paseo);
+    return buildRunDetail(await runs.list(), input.id, Date.now);
   });
   handleZelqio(server, runsCancelRpc, async (input, { paseo }) => {
     await ready(paseo);

@@ -39,6 +39,25 @@ Fuentes principales: [index.server.ts](../../index.server.ts), [shared/rpc.ts](.
 
 **Errores:** `limit` inválido produce `invalid_input`; los fallos no previstos se normalizan como `internal`. Como en toda RPC, la lectura requiere que Paseo esté conectado y que el almacenamiento de ejecuciones pueda leerse. Los errores concretos no se incluyen en el objeto `ActivityData`.
 
+## Listado paginado y detalle de ejecuciones (`zelqio.runs.page`, `zelqio.runs.get`)
+
+**Propósito:** que la futura pantalla de Ejecuciones (handoff 5.2) muestre lista e inspector sin recibir el registro completo. `runs.list` no cambia y sigue devolviendo todos los `RunRecord` con prompt, contexto de relevo y resultado completos; estas dos RPC son aditivas, de solo lectura y no entregan conversaciones. La lista no contiene texto largo; el detalle solo contiene extractos acotados.
+
+**Contrato** — [shared/run-views.ts](../../shared/run-views.ts), [server/run-views.ts](../../server/run-views.ts), registro en [index.server.ts](../../index.server.ts):
+
+- `runs.page`, entrada estricta: `{ cursor?, limit?, status?, projectKey?, provider?, parentRunId? }`. `limit` 1–100 (25 si se omite); `status` es un `runStatus`; `provider` compara con `current.provider`; `parentRunId` con un id selecciona los hijos de esa ejecución y con `null` solo las ejecuciones raíz. Los filtros se combinan con AND.
+- `runs.page`, salida: `{ items, nextCursor, total, generatedAt }`. `total` cuenta las ejecuciones que cumplen los filtros, no solo la página. `nextCursor` es `null` en la última página.
+- Orden: `updatedAt` descendente y, a igualdad, `id` ascendente. El cursor es opaco (base64url de `{updatedAt, id}`) y marca una posición, no una página: si entran o cambian ejecuciones antes de esa posición, la página siguiente no se desplaza ni repite elementos. Un cursor manipulado, mal formado o con otra codificación se rechaza con `invalid_input`. Un filtro distinto del usado al obtener el cursor es decisión de la pantalla; conviene descartar el cursor al cambiar de filtro.
+- Cada `RunSummary`: `id`, `parentRunId`, `title` (recortado a 120, `null` si no existe), `role`, `capability`, `status`, `attention`, `stalled`, `outcome` (`{ state: ok|needs_review, notes }` con como máximo 3 notas de 120 caracteres, o `null`), `delivery` (`state`, `reason`, `sha`, `prUrl`, `iteration`, `approval: { expiresAt }`; los campos ausentes son `null`), `current` (`provider`, `model`, `agentId`, o `null`), `attempts`, `effective` (`strategy`, `mode`, `workflow`, `remoteAuthorization`, o `null` en estado antiguo), `projectKey` (el guardado o el derivado del directorio, igual que `projects.list`), `createdAt`, `updatedAt`, `resumeAt` y `history` (conteo por tipo de evento). No incluye prompt, resultado, error, contexto de relevo (`handoff`), historial completo ni `userBaseline`.
+- `runs.get`, entrada estricta: `{ id }`. Salida: todo el resumen más `prompt`, `result` y `error` como `{ text, truncated }` (extractos de 500, 4000 y 400 caracteres; `result` y `error` son `null` si no hay texto), `events` (`kind`, `at`, `provider`, `model`, `agentId`, `note` recortada a 300; `null` donde falta), `childRunIds` y `generatedAt`. `truncated=true` significa que hay más texto del mostrado; la pantalla debe indicarlo y no presentar el extracto como completo.
+- Los secretos ya se redactan al escribir; ambas RPC vuelven a aplicar `redactSecrets` a todo texto libre (título, notas, motivo, extractos y notas de eventos) antes de recortar.
+
+**Frescura y efectos:** igual que `runs.list`, cada llamada espera a que el plugin esté listo, ejecuta una pasada de `runs.tick()` y sincroniza la gestión de energía; no hay ningún otro efecto. Nada de lo que envía quien llama selecciona rutas, SHA ni comandos: el SHA y el PR salen siempre del registro.
+
+**Estados y acciones:** los estados son los de `runStatus` y de `delivery.state`; un campo `null` significa desconocido o ausente, nunca éxito. Las acciones siguen siendo las existentes (`runs.cancel`, `deliveries.decide`); estas RPC no las ejecutan. `approval.expiresAt` solo indica cuándo caduca una aprobación pendiente; el identificador y la revisión de política siguen en `runs.list`.
+
+**Errores:** entrada fuera de contrato → `invalid_input` (también un `cursor` inválido); `runs.get` con un `id` inexistente → `not_found`; fallos inesperados → `internal`; Paseo no conectado o almacenamiento ilegible, como en el resto de RPC.
+
 ## Preview de evidencia (`zelqio.evidence.preview`)
 
 **Propósito:** mostrar qué evidencia de un candidato ya está guardada en el registro local y si satisface la política local de proyección. No consulta GitHub, no ejecuta comandos ni escribe datos.
