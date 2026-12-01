@@ -1,0 +1,39 @@
+# Modelos locales en Zelqio Flow (2026-12-02)
+
+Primer modelo: MiMo V2.6 Distill Qwen 9B (Q4_K_M, llama.cpp, GPU local) servido a Paseo mediante OpenCode. El plugin no contiene nada específico de ese modelo ni de ese motor (ver `docs/LOCAL-MODELS.md`).
+
+## Identificador que exige Paseo
+
+Verificado con `providers.list` y `list_models` en el daemon real 0.18.1: proveedor `opencode`, modelo `llamacpp/mimo-9b-local` (el de OpenCode con el proveedor `llamacpp` como prefijo; los modelos en la nube aparecen como `opencode/<id>`). No son idénticos al identificador de API del servidor (`mimo-9b-local`). Paseo publica 4 niveles de razonamiento (default, low, medium, high), contexto de 65.536 tokens, coste 0 y `selectable`.
+
+## Implementado y probado en aislamiento (pruebas automatizadas, CI en verde sobre el SHA exacto)
+
+| Pieza | PR | Qué hace |
+|---|---|---|
+| Financiación por modelo | #146 | `modelFunding` opcional por proveedor, heredada; los ajustes antiguos no cambian; la declaración de consumo en un modelo exige el opt-in global |
+| Disponibilidad genérica | #147 | `availability[model].probeUrl` (solo loopback, sin credenciales, sin redirecciones, 2 s, caché 15 s); `resource_unavailable` distinto de cualquier cuota; se recupera sola; RPC `local.availability` |
+| Autorización por tarea | #148 | Ask per task por encima de estrategias y modos; propuesta y decisión; un solo uso; concurrencia 1 gestionada; modo `plan` para solo lectura; worktree propio y entrega `local_only` para escritura; presupuesto de tiempo; sin encadenado, reintentos, delegación ni adopción |
+
+Revisión independiente de seguridad (Claude) de #148: un bloqueante y tres altos (escritura local en el checkout del propietario por la vía de ejecución trivial, pérdida del modo de solo lectura al reasignar, adopción de un agente local como ejecución gestionada, revisión automática de permisos aplicada a un modelo local) y cuatro medios; todos corregidos con pruebas de regresión antes de integrar. Queda aceptado: el estado guardado con `local` no lo lee una versión anterior del plugin.
+
+## Configuración aplicada (solo ajustes de Zelqio Flow, reversibles)
+
+OpenCode, auxiliar, financiación del modelo `local`, modelo autorizado y sonda `http://127.0.0.1:8080/v1/models`. No se tocó la configuración de OpenCode ni de llama.cpp, no se leyeron credenciales, no se ejecutó ningún comando del servidor. Modo de ejecución local: Ask per task (único implementado); encadenado, ciclo de vida automático, reintentos y delegación autónomos: deshabilitados (no existen). Roles propios de evaluación: ninguno asignado al modelo local; los integrados Orchestrator, Senior Developer y UI Developer están excluidos.
+
+## Validado en uso real
+
+- Descubrimiento del modelo y su identificador en Paseo: sí.
+- Disponibilidad con el servidor encendido: sí (`available`, transición `unknown`→`available` registrada).
+- Control negativo: una vista previa de enrutado de un revisor ordinario **no** recomienda el modelo local sin autorización.
+- Propuesta de una tarea de solo lectura creada y retenida sin arrancar (`run-cd47be08`): espera la decisión del propietario.
+
+## Pendiente de validar en uso real (requiere decisión del propietario por tarea)
+
+Ejecución real de la tarea propuesta (solo lectura), una corrección pequeña en worktree aislado con entrega local, generación de pruebas y verificación independiente de lo producido por el modelo. No se detiene el servidor real: las pruebas de indisponibilidad, concurrencia, recuperación y reintentos son simuladas.
+
+## Limitaciones
+
+- Paseo y OpenCode no exponen límites de pasos o herramientas ni cuota del modelo local: solo se aplica el presupuesto de tiempo; la cuota del modelo local es desconocida y no se representa con porcentajes.
+- Los 5 y 10 minutos son valores iniciales a ajustar con evidencia.
+- La interfaz de aprobación aún no existe (S08-T04): la decisión se envía por la RPC `local-runs.decide`; los estados y contratos están en `docs/ux/FEATURES-FOR-DESIGN.md` para el diseño aprobado.
+- La concurrencia máxima 1 solo cuenta lo que lanza Zelqio Flow.
