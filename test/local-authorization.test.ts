@@ -1,4 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { LocalPolicyUsage } from "../server/local-policy";
+import { purgeFinished } from "../server/retention";
 import { localScopeDigest } from "../server/local-authorization";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +17,7 @@ import { buildRunDetail, summarizeRun } from "../server/run-views";
 import { VersionedStore } from "../server/store";
 import type { ProviderCatalogData } from "../shared/providers";
 import { localRunsDecideRpc, localRunsProposeRpc, runsState, type RunRecord } from "../shared/runs";
-import { settingsForRun } from "../shared/scoped-settings";
+import { normalizeProjectKey, settingsForRun } from "../shared/scoped-settings";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 
 const START = Date.parse("2026-12-01T12:00:00Z");
@@ -54,6 +56,7 @@ class FakePaseo implements AgentPort {
     this.agents.set(id, { id, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null });
     return { id };
   }
+  createPolicyAgent: AgentPort["createPolicyAgent"] = async (input, authorize) => await authorize() ? this.create(input) : null;
   async snapshot(id: string) { return this.agents.get(id) ?? null; }
   async send() {}
   async stop(id: string) { this.stopped.push(id); this.agents.get(id)!.status = "idle"; }
@@ -70,6 +73,13 @@ const readOnly = {
   target: LOCAL, operations: "read_only" as const, budgetMs: 300_000, objective: "Find defects", acceptance: "A list of findings",
 };
 const writer = { ...readOnly, role: "developer", capability: "implement" as const, operations: "write_worktree" as const, complexity: "high" as const };
+const policyScope = (overrides: Partial<NonNullable<ZelqioSettings["localExecution"]["scope"]>> = {}) => ({
+  projects: ["/work/repo"], targets: [LOCAL], roles: ["reviewer"], capabilities: ["review" as const], operations: ["read_only" as const],
+  maxBudgetMs: 300_000, maxRuns: 20, maxConcurrent: 1 as const, ...overrides,
+});
+const temporaryPolicy = (scope = policyScope(), id = "window-1", expiresAt = START + 60 * MINUTE) => ({
+  mode: "allow_temporarily" as const, id, scope, grantedAt: START, expiresAt,
+});
 
 const stubGit = (): GitDelivery => ({
   baseline: async () => null,
@@ -124,6 +134,11 @@ describe("router: local funding needs the owner's per-task authorization", () =>
 describe("local authorization in the run manager", () => {
   let directory: string;
   let now: number;
+  let policyRoot: string;
+  const policyRead = () => ({ ...readOnly, cwd: policyRoot });
+  const policyInFixture = (scope = policyScope(), id?: string, expiresAt?: number) =>
+    temporaryPolicy({ ...scope, projects: scope.projects.map(path => path === "/work/repo" ? normalizeProjectKey(policyRoot) : path) }, id, expiresAt);
+  const testStore = () => new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   let paseo: FakePaseo;
   let catalog: ProviderCatalogData;
   let settings: ZelqioSettings;
@@ -132,7 +147,8 @@ describe("local authorization in the run manager", () => {
 
   const build = (extra: { maxAttempts?: number } = {}) => new RunManager({
     port: paseo, git, exhaustion,
-    store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+    store: testStore(),
+    localPolicyUsage: new LocalPolicyUsage(directory),
     attempts: new AttemptJournal(directory, () => now),
     readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings,
     clock: () => now, maxAttempts: extra.maxAttempts,
@@ -144,6 +160,8 @@ describe("local authorization in the run manager", () => {
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "zelqio-local-auth-"));
+    policyRoot = join(await realpath(directory), "project");
+    await mkdir(policyRoot);
     now = START;
     paseo = new FakePaseo();
     catalog = catalogOf();
@@ -232,6 +250,181 @@ describe("local authorization in the run manager", () => {
       expect(paseo.created).toHaveLength(0);
       expect(localGrant({ ...run, prompt: "Delete everything", local: { ...run.local!, state: "approved" } }, now)).toBeUndefined();
       expect(localGrant({ ...run, local: { ...run.local!, state: "approved" } }, now)).toEqual(LOCAL);
+    });
+  });
+
+  describe("owner-defined policy", () => {
+    it("keeps ask-per-task as the default and denies without creating a run", async () => {
+      expect(defaultSettings().localExecution).toEqual({ mode: "ask_per_task" });
+      const manager = build();
+      const proposal = await manager.proposeLocal(policyRead());
+      expect(proposal.local).toMatchObject({ state: "proposed", localOnly: false });
+      expect(paseo.created).toHaveLength(0);
+
+      settings = { ...settingsOf(), localExecution: { mode: "deny" } };
+      const denied = build();
+      const before = await denied.list();
+      await expect(denied.proposeLocal(policyRead())).rejects.toThrow(/denied by the owner policy/);
+      expect(await denied.list()).toHaveLength(before.length);
+      expect(paseo.created).toHaveLength(0);
+    });
+
+    it("automatically approves the exact task, forces local-only and preserves the per-task grant", async () => {
+      settings = { ...settingsOf(), mode: "autopilot", git: { workflow: "pull_request" }, remoteAuthorization: "per_project",
+        localExecution: policyInFixture() };
+      const manager = build();
+      const seen: RunRecord["local"][] = [];
+      const originalCreate = paseo.create.bind(paseo);
+      paseo.create = async input => { seen.push((await manager.list())[0]?.local); return originalCreate(input); };
+      const run = await manager.proposeLocal(policyRead());
+      expect(seen[0]).toMatchObject({ state: "approved", decidedBy: "policy", policyId: "window-1", localOnly: true, expiresAt: START + 30 * MINUTE });
+      expect(run.local).toMatchObject({ state: "consumed", decidedBy: "policy", policyId: "window-1", localOnly: true });
+      expect(paseo.created[0]).toMatchObject({ provider: LOCAL.provider, model: LOCAL.model, modeId: "plan" });
+      expect(paseo.created[0].metadata["zelqio.local"]).toBe("1");
+      paseo.finish(run.current!.agentId, "Done");
+      await manager.tick();
+      const finished = (await manager.list())[0]!;
+      expect(finished.outcome).toMatchObject({ state: "needs_review", notes: ["local policy run: independent verification required"] });
+    });
+
+    it.each([
+      ["project", policyScope({ projects: ["/other"] }), readOnly],
+      ["target", policyScope({ targets: [{ provider: "noplan", model: "nm" }] }), readOnly],
+      ["role", policyScope({ roles: ["developer"] }), readOnly],
+      ["capability", policyScope({ capabilities: ["implement"] }), readOnly],
+      ["operations", policyScope({ operations: ["write_worktree"] }), readOnly],
+      ["budget", policyScope({ maxBudgetMs: 60_000 }), readOnly],
+      ["missing files", policyScope({ roles: ["developer"], capabilities: ["implement"], operations: ["write_worktree"] }), writer],
+      ["protected files", policyScope({ roles: ["developer"], capabilities: ["implement"], operations: ["write_worktree"] }), { ...writer, files: ["server/run-manager.ts"] }],
+    ])("falls back to an owner proposal on a %s mismatch", async (_dimension, scope, input) => {
+      settings = { ...settingsOf(), localExecution: policyInFixture(scope) };
+      const run = await build().proposeLocal({ ...input, cwd: policyRoot });
+      expect(run).toMatchObject({ status: "queued", local: { state: "proposed" } });
+      expect(paseo.created).toHaveLength(0);
+    });
+
+    it("asks rather than auto-authorizing a proposal after the policy window expires", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture(policyScope(), "window-1", START + 15 * MINUTE) };
+      now += 15 * MINUTE;
+      const run = await build().proposeLocal(policyRead());
+      expect(run.local?.state).toBe("proposed");
+      expect(paseo.created).toHaveLength(0);
+    });
+
+    it("releases an approved but unlaunched task at expiry while a consumed task finishes", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture(policyScope({ maxBudgetMs: 900_000 }), "window-1", START + 8 * MINUTE) };
+      const manager = build();
+      const request = { ...policyRead(), budgetMs: 900_000 };
+      const first = await manager.proposeLocal(request);
+      const second = await manager.proposeLocal(request);
+      expect(first.local?.state).toBe("consumed");
+      expect(second).toMatchObject({ status: "queued", local: { state: "approved", policyId: "window-1" } });
+      now += 8 * MINUTE;
+      paseo.finish(first.current!.agentId, "Done after policy expiry");
+      await manager.tick();
+      expect((await manager.list()).find(run => run.id === second.id)).toMatchObject({ status: "cancelled", local: { state: "expired" } });
+      expect((await manager.list()).find(run => run.id === first.id)).toMatchObject({ status: "delivered", local: { state: "consumed" }, outcome: { state: "needs_review" } });
+    });
+
+    it.each([
+      ["mode change", { mode: "deny" as const }],
+      ["window id change", temporaryPolicy(policyScope({ projects: ["/other"] }), "window-2")],
+      ["scope change", temporaryPolicy(policyScope({ projects: ["/other"] }))],
+    ])("releases approved-but-unlaunched grants on %s without touching a running task", async (_change, localExecution) => {
+      settings = { ...settingsOf(), localExecution: policyInFixture() };
+      const manager = build();
+      const active = await manager.proposeLocal(policyRead());
+      const queued = await manager.proposeLocal(policyRead());
+      settings = { ...settingsOf(), localExecution };
+      await manager.tick();
+      expect((await manager.list()).find(run => run.id === queued.id)).toMatchObject({ status: "cancelled", local: { state: "expired" } });
+      expect((await manager.list()).find(run => run.id === active.id)).toMatchObject({ status: "running", local: { state: "consumed" } });
+    });
+
+    it("counts every grant toward maxRuns", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture(policyScope({ maxRuns: 1 })) };
+      const limited = build();
+      const first = await limited.proposeLocal(policyRead());
+      const second = await limited.proposeLocal(policyRead());
+      expect(first.local?.state).toBe("consumed");
+      expect(second.local?.state).toBe("proposed");
+    });
+
+    it("keeps per-task approval when the runtime cannot constrain tools", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture() };
+      paseo.createPolicyAgent = undefined;
+      const proposal = await build().proposeLocal(policyRead());
+      expect(proposal.local).toMatchObject({ state: "proposed", localOnly: true });
+      expect(paseo.created).toHaveLength(0);
+    });
+
+    it.each(["expiry", "revocation"])("rechecks %s at dispatch, after worktree preparation and routing", async change => {
+      settings = { ...settingsOf(), localExecution: policyInFixture() };
+      const create = paseo.createPolicyAgent!;
+      paseo.createPolicyAgent = async (input, authorize) => {
+        if (change === "expiry") now += 60 * MINUTE;
+        else settings = { ...settings, localExecution: { mode: "deny" } };
+        return create(input, authorize);
+      };
+      const run = await build().proposeLocal(policyRead());
+      expect(run).toMatchObject({ status: "cancelled", local: { state: "expired" } });
+      expect(paseo.created).toHaveLength(0);
+    });
+
+    it("keeps the run cap after finished records are purged and a manager restarts", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture(policyScope({ maxRuns: 1 })) };
+      const manager = build();
+      const first = await manager.proposeLocal(policyRead());
+      paseo.finish(first.current!.agentId, "Done");
+      await manager.tick();
+      const purged = await manager.maintain(() => purgeFinished({
+        store: testStore(), attempts: new AttemptJournal(directory, () => now),
+        policy: { ...settings.retention, maxFinishedRuns: 0 }, now: now + 1,
+      }));
+      expect(purged.removedRuns).toBe(1);
+      expect((await build().proposeLocal(policyRead())).local?.state).toBe("proposed");
+      expect(paseo.created).toHaveLength(1);
+    });
+
+    it("queues the second approved policy run until the first completes", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture() };
+      const concurrent = build();
+      const one = await concurrent.proposeLocal(policyRead());
+      const two = await concurrent.proposeLocal(policyRead());
+      expect(two).toMatchObject({ status: "queued", local: { state: "approved" } });
+      expect(paseo.created).toHaveLength(1);
+      paseo.finish(one.current!.agentId, "Done");
+      await concurrent.tick();
+      expect((await concurrent.list()).find(run => run.id === two.id)?.local?.state).toBe("consumed");
+      expect(paseo.created).toHaveLength(2);
+    });
+
+    it("holds uncertain creation without redispatch after restart", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture() };
+      const manager = build();
+      const create = paseo.create.bind(paseo);
+      const keys: string[] = [];
+      paseo.create = async input => { keys.push(input.key); if (keys.length === 1) throw new Error("socket closed"); return create(input); };
+      const pending = await manager.proposeLocal(policyRead());
+      expect(pending.local).toMatchObject({ state: "approved", policyId: "window-1" });
+      const restarted = build();
+      await restarted.recoverAfterRestart();
+      expect(keys).toEqual([pending.id + "-a1"]);
+      expect((await restarted.list())[0]).toMatchObject({ status: "running", attention: true, local: { state: "approved" } });
+    });
+
+    it("does not relaunch an unconsumed policy grant after its per-task expiry", async () => {
+      settings = { ...settingsOf(), localExecution: policyInFixture() };
+      const manager = build();
+      const keys: string[] = [];
+      paseo.create = async input => { keys.push(input.key); throw new Error("socket closed"); };
+      const pending = await manager.proposeLocal(policyRead());
+      expect(pending.local).toMatchObject({ state: "approved", policyId: "window-1" });
+      now += 30 * MINUTE;
+      const restarted = build();
+      await restarted.recoverAfterRestart();
+      expect(keys).toEqual([pending.id + "-a1"]);
+      expect((await restarted.list())[0]).toMatchObject({ status: "running", attention: true });
     });
   });
 
@@ -523,6 +716,30 @@ describe("local authorization in the run manager", () => {
       expect((await manager.list())[0].delivery).toMatchObject({ state: "local" });
       expect(settingsForRun(settings, { cwd: "/x" }).git.workflow).toBe("pull_request");
     });
+
+    it("keeps a policy write local-only under autopilot", async () => {
+      const delivered: ZelqioSettings[] = [];
+      git = {
+        baseline: async () => null,
+        plan: async () => ({ repository: "/repo", source: "/repo", baseRef: "refs/heads/main", baseSha: "a".repeat(40), branch: "zelqio/local" }),
+        attach: async (plan: object, cwd: string, workspaceId: string) => ({ ...plan, cwd, workspaceId }),
+        deliver: async (_run: RunRecord, used: ZelqioSettings) => { delivered.push(used); return { state: "local", sha: "b".repeat(40) }; },
+      } as unknown as GitDelivery;
+      settings = { ...settingsOf(), mode: "autopilot", git: { workflow: "pull_request" }, remoteAuthorization: "per_project",
+        localExecution: policyInFixture(policyScope({ roles: ["developer"], capabilities: ["implement"], operations: ["write_worktree"], writeFiles: ["src/a.ts"] })) };
+      const checkout = join(await realpath(directory), "checkout");
+      await mkdir(checkout);
+      paseo.createWorktree = async () => ({ cwd: checkout, workspaceId: "ws-1" });
+      const manager = build();
+      const run = await manager.proposeLocal({ ...writer, cwd: policyRoot, files: ["src/a.ts"] });
+      expect(run).toMatchObject({ status: "running", gitPlan: { cwd: checkout }, local: { state: "consumed", decidedBy: "policy", localOnly: true } });
+      await expect(manager.delegate(run.current!.agentId, { title: "t", prompt: "p" })).rejects.toThrow(/Only a coordinator run can delegate/);
+      paseo.finish(run.current!.agentId, "Done");
+      await manager.tick();
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toMatchObject({ mode: "autopilot", git: { workflow: "local_only" } });
+      expect((await manager.list())[0]).toMatchObject({ delivery: { state: "local" }, outcome: { state: "needs_review" } });
+    });
   });
 
   describe("records and views", () => {
@@ -541,7 +758,7 @@ describe("local authorization in the run manager", () => {
       const manager = build();
       const run = await manager.proposeLocal({ ...readOnly, files: ["src/a.ts"] });
       const summary = summarizeRun(run);
-      expect(summary.local).toEqual({ id: run.local!.id, state: "proposed", target: LOCAL, operations: "read_only", budgetMs: 300_000, localOnly: false, expiresAt: run.local!.expiresAt });
+      expect(summary.local).toEqual({ id: run.local!.id, state: "proposed", target: LOCAL, operations: "read_only", budgetMs: 300_000, localOnly: false, expiresAt: run.local!.expiresAt, decidedBy: null, policyId: null });
       const detail = buildRunDetail([run], run.id, () => now);
       expect(detail.local).toEqual({ ...summary.local, objective: "Find defects", acceptance: "A list of findings", files: ["src/a.ts"] });
     });

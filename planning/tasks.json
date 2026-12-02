@@ -1789,6 +1789,15 @@
           "date": "2026-11-30",
           "notes": "Reasignación inmediata a otro proveedor con el cupo leído de la última respuesta; la exclusión se recuerda entre ejecuciones hasta el reinicio (#133) para no repetir el turno perdido; proveedores gratuitos incluidos",
           "limitations": "Sigue sin observarse la espera y reanudación del mismo agente tras un restablecimiento natural"
+        },
+        {
+          "kind": "real",
+          "command": "Paseo activity, registro filtrado de runs, git reflog y GitHub",
+          "result": "PASS",
+          "sha": "f8dec3c66919c4c09feeef80dc8d939b48def9a4",
+          "date": "2026-12-02",
+          "notes": "Reasignación natural Claude a Junie Lite y entrega Git local verificadas. Relevo manual de la raíz autorizado por el propietario.",
+          "limitations": "La sesión coordinadora raíz no era un run gestionado; sin sucesión automática ni schedule vigente. Ver docs/evidence/S11-local-policy-handoff.md."
         }
       ],
       "owner": "orchestrator",
@@ -3494,6 +3503,37 @@
       "branch": "docs/s11-t08-real-daemon",
       "pr": null,
       "blockers": []
+    },
+    {
+      "id": "S11-T09",
+      "phase": "S11",
+      "title": "Políticas de autorización de modelos locales",
+      "dependencies": [
+        "S11-T03",
+        "S11-T07"
+      ],
+      "role": "Senior Developer",
+      "risk": "high",
+      "acceptance": "Concesión individual acotada y revocable al despacho, contador persistente, entrega solo local y revisión independiente. Habilitación únicamente con autoridad verificable, confinamiento efectivo, aprobación explícita, CI protegida sobre el SHA exacto y verificación funcional.",
+      "status": "in_progress",
+      "evidence": [
+        {
+          "kind": "real",
+          "command": "Paseo activity, registro filtrado de runs, git reflog y GitHub",
+          "result": "PASS",
+          "sha": "f8dec3c66919c4c09feeef80dc8d939b48def9a4",
+          "date": "2026-12-02",
+          "notes": "Reasignación natural Claude a Junie Lite y entrega Git local verificadas. Relevo manual de la raíz autorizado por el propietario.",
+          "limitations": "La sesión coordinadora raíz no era un run gestionado; sin sucesión automática ni schedule vigente. Ver docs/evidence/S11-local-policy-handoff.md."
+        }
+      ],
+      "owner": "orchestrator",
+      "branch": "fix/local-policy-review",
+      "pr": null,
+      "blockers": [
+        "Integración de seguridad pendiente de aprobación explícita del propietario en Smart Review.",
+        "Habilitación pendiente de garantías verificadas de autorización, herramientas y aislamiento durante el turno. Mantener Ask per task."
+      ]
     }
   ]
 }

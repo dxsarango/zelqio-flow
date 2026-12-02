@@ -35,6 +35,7 @@ describe("defaults", () => {
       nativePermissionReview: true,
       projects: {},
       retention: { finishedDays: 30, resultDays: 30, maxFinishedRuns: 200 },
+      localExecution: { mode: "ask_per_task" },
     });
   });
 

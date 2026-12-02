@@ -37,7 +37,9 @@ import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
 import { activityGetRpc } from "./shared/activity";
 import { localAvailabilityRpc } from "./shared/local-availability";
+import { localPolicyRpc } from "./shared/local-policy";
 import { ModelAvailability } from "./server/local-availability";
+import { LocalPolicyUsage, PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-policy";
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
 import { buildActivityView } from "./server/activity-view";
@@ -83,6 +85,9 @@ export default function contribute(server: PluginServerContext) {
   const directory = stateDirectory();
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
+  const localPolicyUsage = new LocalPolicyUsage(directory);
+  // The SDK adapter has no verified standing-policy sandbox. Leave that execution capability unavailable.
+  const port = paseoAgentPort(api);
   const exhaustion = new ProviderExhaustion(directory);
   const availability = new ModelAvailability();
   const approvals = new ApprovalRequests(directory);
@@ -92,7 +97,8 @@ export default function contribute(server: PluginServerContext) {
     return saved ? settingsForRun(saved, run) : null;
   }, approvals);
   const runs = new RunManager({
-    port: paseoAgentPort(api),
+    port,
+    localPolicyUsage,
     store: runStore,
     attempts,
     exhaustion,
@@ -220,8 +226,7 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     return runs.submit(input);
   });
-  // Proposing and deciding are separate calls: nothing starts until the owner approves exactly this scope. The server records an
-  // unverified local owner confirmation; the caller never names an approver.
+  // Per-task decisions remain separate from the standing policy and accept no caller-supplied approver.
   handleZelqio(server, localRunsProposeRpc, async (input, { paseo }) => {
     await ready(paseo);
     return runs.proposeLocal(input);
@@ -285,6 +290,30 @@ export default function contribute(server: PluginServerContext) {
       .flatMap(([provider, setting]) => Object.entries(setting.availability ?? {}).map(([model, { probeUrl }]) => ({ provider, model, probeUrl })));
     const models = await Promise.all(probes.map(({ provider, model, probeUrl }) => availability.check(provider, model, probeUrl)));
     return { models, events: availability.events() };
+  });
+  // Read-only: reports the configured local policy and the grants already recorded for its window.
+  handleZelqio(server, localPolicyRpc, async () => {
+    const settings = await readSettings();
+    if (!settings) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
+    const policy = settings.localExecution;
+    const now = Date.now();
+    const records = await runs.list();
+    const id = policy.id ?? null;
+    const expiresAt = policy.expiresAt ?? null;
+    const usage = id ? await localPolicyUsage.count(id).catch(() => null) : 0;
+    const runsGranted = usage ?? 0;
+    const maxRuns = policy.scope?.maxRuns ?? 20;
+    const valid = !!port.createPolicyAgent && usage !== null && (policy.mode === "allow_temporarily" || policy.mode === "allow_always") &&
+      !!id && !!policy.scope && policy.grantedAt !== undefined && now >= policy.grantedAt &&
+      (expiresAt === null || now < expiresAt) && runsGranted < maxRuns;
+    return {
+      mode: policy.mode, id, scope: policy.scope ?? null, grantedAt: policy.grantedAt ?? null, expiresAt,
+      remainingMs: expiresAt === null ? null : Math.max(0, expiresAt - now), valid, runsGranted,
+      maxRuns,
+      effectiveMode: valid || policy.mode === "deny" ? policy.mode : "ask_per_task",
+      activeLocalRuns: records.filter(run => !!run.local && (run.status === "running" || run.status === "waiting_quota")).length,
+      protectedPaths: [...PROTECTED_LOCAL_PATH_PATTERNS],
+    };
   });
 
   // The server records an unverified local owner confirmation.

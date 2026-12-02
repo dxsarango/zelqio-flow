@@ -1,6 +1,6 @@
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
@@ -23,6 +23,14 @@ const task = (id: string, cwd: string, parentRunId: string | null = null) => run
   id, cwd, prompt: "Update the notes", title: "Update the notes", role: "developer", capability: "docs", complexity: null,
   current: null, status: "delivered", attempts: 1, suspended: {}, resumeAt: null, pending: null, handledError: null,
   userBaseline: null, parentRunId, attention: false, result: null, error: null, history: [], createdAt: 1, updatedAt: 1,
+});
+const policyRun = (run: RunRecord, files: string[]): RunRecord => ({
+  ...run,
+  local: {
+    id: "local-policy", state: "consumed", target: { provider: "local", model: "model" }, operations: "write_worktree",
+    budgetMs: 300_000, localOnly: true, scopeDigest: "a".repeat(64), objective: "Make a bounded change", acceptance: "Only declared files change",
+    files, proposedAt: 1, decidedAt: 1, expiresAt: 1 + 30 * 60_000, decidedBy: "policy", policyId: "window-1",
+  },
 });
 
 async function worktree(delivery: GitDelivery, root: string, run: RunRecord) {
@@ -71,6 +79,43 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await git(source, "rev-parse", run.gitPlan.branch)).toBe(result.sha);
     expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan.baseSha);
     expect(await readFile(join(source, "README.md"), "utf8")).toBe("base\n");
+  });
+
+  it.each([
+    ["an undeclared file", "outside.txt", ["README.md"]],
+    ["a protected file", "server/local-policy.ts", ["server/local-policy.ts"]],
+    ["a different spelling", "outside.txt", ["Outside.txt"]],
+  ])("retains and blocks a policy write that changes %s", async (_name, changedPath, files) => {
+    const { root, source, delivery } = await fixture();
+    const run = policyRun(await worktree(delivery, root, task("policy-write", source)), files);
+    const destination = join(run.gitPlan!.cwd!, changedPath);
+    await mkdir(dirname(destination), { recursive: true });
+    await writeFile(destination, "policy scoped change\n");
+    const result = await delivery.deliver(run, defaultSettings());
+    expect(result).toMatchObject({ state: "blocked", reason: "local_scope_violation", retained: true });
+    expect(await git(run.gitPlan!.cwd!, "diff", "--cached", "--name-only")).toBe("");
+    expect(await git(source, "rev-parse", run.gitPlan!.branch)).toBe(run.gitPlan!.baseSha);
+    expect(await readFile(destination, "utf8")).toBe("policy scoped change\n");
+  });
+
+  it("refuses policy delivery of a commit made outside the delivery journal", async () => {
+    const { root, source, delivery } = await fixture();
+    const run = policyRun(await worktree(delivery, root, task("policy-external-commit", source)), ["README.md"]);
+    const cwd = run.gitPlan!.cwd!;
+    await writeFile(join(cwd, "outside.txt"), "out of scope\n");
+    await git(cwd, "add", "--", "outside.txt");
+    await git(cwd, "commit", "-m", "docs: unrelated change");
+    expect(await delivery.deliver(run, defaultSettings())).toMatchObject({ state: "blocked", reason: "local_scope_violation", retained: true });
+  });
+
+  it("commits a policy write whose changed paths stay inside the declared scope", async () => {
+    const { root, source, remote, delivery } = await fixture();
+    const run = policyRun(await worktree(delivery, root, task("policy-clean", source)), ["README.md"]);
+    await writeFile(join(run.gitPlan!.cwd!, "README.md"), "scoped change\n");
+    const result = await delivery.deliver(run, { ...defaultSettings(), mode: "autopilot", git: { workflow: "direct" } });
+    expect(result).toMatchObject({ state: "local", sha: expect.any(String) });
+    expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan!.baseSha);
+    expect(await git(source, "show", `${result.sha!}:README.md`)).toBe("scoped change");
   });
 
   it("retires a delivered worktree whose only ignored content is a top-level node_modules", async () => {
