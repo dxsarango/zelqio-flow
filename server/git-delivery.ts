@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
@@ -18,7 +18,7 @@ import { evaluate, validateLayers } from "./policy";
 import { redactSecrets } from "./quota-signal";
 import { VersionedStore } from "./store";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
-import { isProtectedPath } from "./local-policy";
+import { checkLocalPolicyPaths, localPolicyFile } from "./local-policy";
 
 const sha = z.string().refine(isFullGitObjectId);
 const githubReviewPageSize = 100;
@@ -110,7 +110,6 @@ const samePath = (a: string, b: string) => canonical(a) === canonical(b);
 const opaque = (label: string, object: string) => digest(label + ":" + object).slice(0, object.length);
 const privatePath = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.gitmodules|\.git|\.npmrc|\.netrc|\.pypirc|\.aws|\.ssh|id_(?:rsa|ed25519|ecdsa)|credentials(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|[^/]+\.(?:pem|pfx|p12|key|jks|keystore))(?=\/|$)/i;
 const privateText = /(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|\/(?:Users|home|private|tmp|var\/folders)\/|mailto:|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:ai[- ]generated|co-authored-by|generated (?:by|with)|chatgpt|claude code|copilot|codex)\b)/i;
-const localDeliveryPath = (path: string) => posix.normalize(path.replaceAll("\\", "/")).replace(/^\/+/, "");
 const secretText = (line: string) => redactSecrets(line) !== line || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line);
 
 /**
@@ -490,6 +489,23 @@ export class GitDelivery {
     return files;
   }
 
+  private async checkPolicyDelivery(run: RunRecord, cwd: string, paths: string[]) {
+    const allowed = new Set(run.local?.files?.map(localPolicyFile));
+    if (paths.some(path => path.includes("\\") || !localPolicyFile(path) || !allowed.has(path)) ||
+        !await checkLocalPolicyPaths(cwd, paths)) block("local_scope_violation");
+  }
+
+  private async checkPolicyTree(run: RunRecord, cwd: string, base: string, candidate: string) {
+    const delta = nul(await this.git(cwd, "diff", "--raw", "--no-renames", "-z", base, candidate, "--"));
+    const paths = [];
+    for (let i = 0; i < delta.length; i += 2) {
+      const mode = /^:(?:000000|100644|100755) (?:000000|100644|100755) /.test(delta[i]);
+      if (!mode || delta[i + 1] === undefined) block("local_scope_violation");
+      paths.push(delta[i + 1]);
+    }
+    await this.checkPolicyDelivery(run, cwd, paths);
+  }
+
   private async commit(run: RunRecord, plan: RunGitPlan) {
     const tree = await this.managed(plan);
     const base = await this.revision(tree.cwd, plan.baseRef);
@@ -499,13 +515,10 @@ export class GitDelivery {
     this.preflight(tree, anchor, plan.baseSha, { ...tree, ref: anchor, head: recorded }, true);
     const id = run.id + "-commit";
     const saved = await this.plans.update(state => ({ result: state.plans[id] }));
+    const policy = !!run.local?.policyId;
+    if (policy && tree.head !== plan.baseSha && tree.head !== saved?.expectedSha) block("local_scope_violation");
     if (!saved && !tree.tracked.length && !tree.untracked.length) return tree.head;
     let expected = saved?.expectedSha;
-    const policyFiles = new Set((run.local?.files ?? []).map(path => localDeliveryPath(path).toLowerCase()));
-    const enforcePolicyScope = (paths: string[]) => {
-      if (run.local?.policyId && run.local.operations === "write_worktree" &&
-          paths.some(path => isProtectedPath(path) || !policyFiles.has(localDeliveryPath(path).toLowerCase()))) block("local_scope_violation");
-    };
     if (!expected) {
       const changed = [
         ...tree.untracked,
@@ -513,20 +526,22 @@ export class GitDelivery {
         ...nul(await this.git(tree.cwd, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD", "--")),
       ];
       if (changed.some(path => privatePath.test(path))) block("sensitive_content");
-      enforcePolicyScope(changed);
-      await this.git(tree.cwd, "--literal-pathspecs", "add", "-A", "--", ".");
+      if (policy) await this.checkPolicyDelivery(run, tree.cwd, changed);
+      await this.git(tree.cwd, "--literal-pathspecs", "add", "-A", "--", ...(policy ? [...new Set(changed)] : ["."]));
       const index = sha.parse((await this.git(tree.cwd, "write-tree")).trim());
+      if (policy) await this.checkPolicyTree(run, tree.cwd, plan.baseSha, index);
       if (!(await this.scan(tree.cwd, [tree.head, index], false)).length) return tree.head;
       const { type, subject } = gitLabel(run.title, run.capability);
       expected = sha.parse((await this.git(tree.cwd, "commit-tree", index, "-p", tree.head, "-m", type + ": " + subject)).trim());
     }
-    enforcePolicyScope(nul(await this.git(tree.cwd, "diff", "--no-renames", "--name-only", "-z", tree.head, expected)));
+    if (policy) await this.checkPolicyTree(run, tree.cwd, plan.baseSha, expected);
     const intent = await this.effect(id, { repository: tree.repository, targetRef: tree.ref, previousSha: tree.head, expectedSha: expected },
       () => this.revision(tree.cwd, tree.ref), async operation => {
         const fresh = await this.managed(plan);
         if (fresh.operation || fresh.head !== operation.previousSha) block("operation_target_changed");
         const contents = (await this.git(tree.cwd, "rev-parse", operation.expectedSha + "^{tree}")).trim();
         if ((await this.git(tree.cwd, "write-tree")).trim() !== contents) block("worktree_changed");
+        if (policy) await this.checkPolicyTree(run, tree.cwd, plan.baseSha, operation.expectedSha);
         await this.git(tree.cwd, "update-ref", "-m", "deliver run", tree.ref, operation.expectedSha, operation.previousSha);
       });
     if (await this.revision(tree.cwd, tree.ref) !== intent.expectedSha) block("worktree_changed");
@@ -806,7 +821,7 @@ export class GitDelivery {
   }
 
   async deliver(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
-    const result = await this.attempt(run, settings);
+    const result = await this.attempt(run, run.local ? { ...settings, git: { workflow: "local_only" } } : settings);
     const { iteration, fix } = run.delivery ?? {};
     return { ...result, ...(iteration !== undefined && result.iteration === undefined ? { iteration } : {}),
       ...(fix && !result.fix ? { fix } : {}) };
@@ -834,6 +849,10 @@ export class GitDelivery {
       }
       if (tree.head !== candidate || tree.operation || tree.tracked.length || tree.untracked.length) return block("worktree_changed");
       if (candidate === plan.baseSha) return { state: "no_changes", sha: candidate };
+      if (run.local?.policyId) {
+        if ((await this.git(cwd, "show", "-s", "--format=%P", candidate)).trim() !== plan.baseSha) block("local_scope_violation");
+        await this.checkPolicyTree(run, cwd, plan.baseSha, candidate);
+      }
       // The base this candidate sits on: the recorded one, the one fixed for a fix of failed checks (the candidate may hold
       // several commits), or for an Autopilot iteration the parent of its single commit.
       let since = plan.baseSha;
@@ -1155,6 +1174,7 @@ export class GitDelivery {
   }
 
   async integrate(child: RunRecord, parent: RunRecord): Promise<RunDelivery> {
+    if (child.local) return { state: "blocked", reason: "local_delivery_only", retained: true };
     const plan = child.gitPlan!;
     const candidate = child.delivery?.sha;
     try {

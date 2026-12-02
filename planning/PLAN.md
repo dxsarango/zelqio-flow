@@ -7,6 +7,9 @@ Foundation corresponde a S01 y G1. Advanced Orchestration corresponde a S02–S0
 
 ## Punto de recuperación
 
+**Relevo del 2 de diciembre de 2026.** Coordinación temporal asumida por instrucción del propietario. Claude quedó inactivo. Verificadas la reasignación del encargo a Junie Lite y su entrega local `f8dec3c`. La sesión raíz requirió relevo manual. S11-T09 documenta el candidato, los controles de integración, el gate de habilitación y el modo efectivo Ask per task. S08-T04 mantiene su implementación visual pendiente. [Evidencia del relevo](../docs/evidence/S11-local-policy-handoff.md) · [Decisión de alcance](../docs/adr/S11-local-execution-policy.md).
+
+
 Verificado el 2026-11-26. G0 aprobado condicionalmente y G1 cerrado. S01 y S02 completas. El [PR #24](https://github.com/dxsarango/zelqio-flow/pull/24) integró S02-T04 en `8afd8f4`. El [PR #25](https://github.com/dxsarango/zelqio-flow/pull/25) cerró G2 en `8dcc063` y habilitó S03. S00-T06–T08 conservan sus bloqueos.
 
 **S02-T04 (onboarding y ajustes).** El worktree del worker conserva los commits `fbf0125` y `6771ff7`. El árbol de `8afd8f4` coincide con `542b1747691c10044ce80f815740368360d81c57`, verificado en [Paseo aislado](http://127.0.0.1:16875/). Pasaron tipos, lint, 105 tests en 8 archivos e integridad de la planificación en Windows local. GitHub confirmó los cuatro checks obligatorios en el SHA aprobado. La verificación EN/ES con uno y varios proveedores y la revisión de permisos de G2 constan en `tasks.json`.
@@ -185,6 +188,7 @@ Según [R1](../docs/adr/R1-orchestration-plugin-on-paseo.md), estas tareas const
 | S11-T06 | Delegación multiagente y dependencias | S11-T03 | Senior Developer | high | Una ejecución puede delegar subtareas en agentes nativos con relación de padre, dependencias, límite de concurrencia y recolección de resultados, con las protecciones contra duplicados y recursión |
 | S11-T07 | Git y entrega sobre ejecuciones | S11-T06, S06-T09 | Senior Developer | high | Una ejecución trabaja en su worktree, integra por PR según el modo de trabajo y retira el worktree solo con su comprobación previa |
 | S11-T08 | Ejecución real con proveedores reales | S11-T03 | QA | medium | Una tarea corta con proveedores reales del usuario recorre el flujo y entrega su resultado, con el consumo mínimo y sin cambios de cuenta ni créditos |
+| S11-T09 | Políticas de autorización de modelos locales | S11-T03, S11-T07 | Senior Developer | high | Concesiones individuales, vigencia y cupo persistentes, entrega local y revisión independiente. Integración y habilitación sujetas a controles separados. |
 
 ## Línea de implementación independiente
 

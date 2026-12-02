@@ -7,6 +7,7 @@ export const localPolicyRpc = defineZelqioRpc({
   input: z.strictObject({}),
   data: z.strictObject({
     mode: localExecutionPolicy.shape.mode,
+    effectiveMode: localExecutionPolicy.shape.mode,
     id: z.string().max(64).nullable(),
     scope: localExecutionScope.nullable(),
     grantedAt: z.number().int().nonnegative().nullable(),

@@ -84,6 +84,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
   it.each([
     ["an undeclared file", "outside.txt", ["README.md"]],
     ["a protected file", "server/local-policy.ts", ["server/local-policy.ts"]],
+    ["a different spelling", "outside.txt", ["Outside.txt"]],
   ])("retains and blocks a policy write that changes %s", async (_name, changedPath, files) => {
     const { root, source, delivery } = await fixture();
     const run = policyRun(await worktree(delivery, root, task("policy-write", source)), files);
@@ -97,12 +98,23 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await readFile(destination, "utf8")).toBe("policy scoped change\n");
   });
 
-  it("commits a policy write whose changed paths stay inside the declared scope", async () => {
+  it("refuses policy delivery of a commit made outside the delivery journal", async () => {
     const { root, source, delivery } = await fixture();
+    const run = policyRun(await worktree(delivery, root, task("policy-external-commit", source)), ["README.md"]);
+    const cwd = run.gitPlan!.cwd!;
+    await writeFile(join(cwd, "outside.txt"), "out of scope\n");
+    await git(cwd, "add", "--", "outside.txt");
+    await git(cwd, "commit", "-m", "docs: unrelated change");
+    expect(await delivery.deliver(run, defaultSettings())).toMatchObject({ state: "blocked", reason: "local_scope_violation", retained: true });
+  });
+
+  it("commits a policy write whose changed paths stay inside the declared scope", async () => {
+    const { root, source, remote, delivery } = await fixture();
     const run = policyRun(await worktree(delivery, root, task("policy-clean", source)), ["README.md"]);
     await writeFile(join(run.gitPlan!.cwd!, "README.md"), "scoped change\n");
-    const result = await delivery.deliver(run, defaultSettings());
+    const result = await delivery.deliver(run, { ...defaultSettings(), mode: "autopilot", git: { workflow: "direct" } });
     expect(result).toMatchObject({ state: "local", sha: expect.any(String) });
+    expect(await git(remote, "rev-parse", "main")).toBe(run.gitPlan!.baseSha);
     expect(await git(source, "show", `${result.sha!}:README.md`)).toBe("scoped change");
   });
 

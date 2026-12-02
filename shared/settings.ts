@@ -35,6 +35,8 @@ export const localExecutionScope = z.strictObject({
   capabilities: z.array(capability).min(1).max(8)
     .refine(capabilities => !capabilities.some(item => item === "coordinate" || item === "plan"), "capability is excluded from local execution policies"),
   operations: z.array(z.enum(["read_only", "write_worktree"])).min(1).max(2),
+  /** Exact owner-configured paths from which supervised policy proposals may select write targets. */
+  writeFiles: z.array(z.string().min(1).max(200)).min(1).max(100).optional(),
   maxBudgetMs: z.number().int().min(60_000).max(900_000),
   maxRuns: z.number().int().min(1).max(100).default(20),
   maxConcurrent: z.literal(1).default(1),
