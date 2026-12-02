@@ -68,10 +68,24 @@ describe("ModelAvailability probe", () => {
     for (const name of ["authorization", "cookie", "proxy-authorization", "content-length", "content-type"]) expect(seen[0].headers[name]).toBeUndefined();
   });
 
-  it("counts a 401 and a 404 as an answer", async () => {
-    for (const status of [401, 404, 500]) {
+  it("counts a 401, a 403 and a 404 as an answer and tells them apart from a ready server", async () => {
+    const detailOf = async (status: number) => {
       const { url } = await listen((_request, response) => { response.statusCode = status; response.end(); });
-      expect(await new ModelAvailability().probe(url)).toBe("available");
+      const availability = new ModelAvailability();
+      return { state: await availability.probe(url), entry: await availability.check("p", "m", url) };
+    };
+    expect(await detailOf(200)).toMatchObject({ state: "available", entry: { detail: "ready" } });
+    expect(await detailOf(401)).toMatchObject({ state: "available", entry: { detail: "auth_rejected" } });
+    expect(await detailOf(403)).toMatchObject({ state: "available", entry: { detail: "auth_rejected" } });
+    expect(await detailOf(404)).toMatchObject({ state: "available", entry: { detail: "answering" } });
+  });
+
+  it("treats a server error as not ready: the server is up but a model that is still loading cannot serve", async () => {
+    for (const status of [500, 503]) {
+      const { url } = await listen((_request, response) => { response.statusCode = status; response.end(); });
+      const availability = new ModelAvailability();
+      expect(await availability.probe(url)).toBe("unavailable");
+      expect(await availability.check("p", "m", url)).toMatchObject({ availability: "unavailable", detail: "not_ready" });
     }
   });
 
