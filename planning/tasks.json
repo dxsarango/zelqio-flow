@@ -2466,12 +2466,13 @@
       "title": "Entrega y UX final",
       "dependencies": [
         "S08-T01",
-        "S08-T03"
+        "S08-T03",
+        "S08-T09"
       ],
       "role": "UI Developer",
       "risk": "medium",
-      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Diseño y auditoría aprobados por el propietario el 2026-11-30 (docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md): la implementación visual aún no está autorizada y se cierra solo con evidencia funcional y visual y la aceptación del propietario en Paseo",
-      "status": "todo",
+      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Diseño y auditoría aprobados por el propietario el 2026-11-30 (docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md): implementación incremental autorizada por el propietario el 2026-12-02 y se cierra solo con evidencia funcional y visual y la aceptación del propietario en Paseo",
+      "status": "in_progress",
       "evidence": [
         {
           "kind": "approval",
@@ -2492,10 +2493,27 @@
           "limitations": "Sin implementación visual (no autorizada)"
         }
       ],
-      "owner": null,
-      "branch": null,
+      "owner": "orchestrator",
+      "branch": "feat/s08-overview",
       "pr": null,
       "blockers": []
+    },
+    {
+      "id": "S08-T09",
+      "phase": "S08",
+      "title": "Shell y Overview incrementales",
+      "dependencies": [
+        "S11-T03"
+      ],
+      "role": "UI Developer",
+      "risk": "medium",
+      "acceptance": "Entrada única, cinco secciones, Setup contextual y Overview acotado sobre RPC reales. Validación aislada y revisión visual del propietario.",
+      "status": "in_progress",
+      "owner": "orchestrator",
+      "branch": "feat/s08-overview",
+      "pr": null,
+      "blockers": [],
+      "evidence": []
     },
     {
       "id": "S08-T06",

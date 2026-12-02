@@ -1,20 +1,18 @@
-import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Linking, ScrollView, Text, View } from "react-native";
+import { Linking, View } from "react-native";
 import type { CatalogProvider } from "../shared/providers";
 import { unwrapResult } from "../shared/rpc";
 import { STRATEGIES, type ZelqioSettings } from "../shared/settings";
 import { deliveriesDecideRpc, runsCancelRpc, runsListRpc } from "../shared/runs";
-import { statusRpc } from "../shared/status";
 import { displayedUsageStatus, usageListRpc } from "../shared/usage";
 import { dateFormatter, groupRunsUnderParents, ownerDecisionInput } from "./format";
 import { useCatalog, useZelqioSettings } from "./settings-common";
 import { messages } from "./translations";
 
-function RoutingPreferences() {
+export function RoutingPreferences() {
   const { t } = useTranslation(messages);
   const store = useZelqioSettings();
   const [draft, setDraft] = useState<{ revision: string; strategy: ZelqioSettings["strategy"] }>();
@@ -49,7 +47,7 @@ function RoutingPreferences() {
   );
 }
 
-function ProvidersSection() {
+export function ProvidersSection() {
   const { t } = useTranslation(messages);
   const { catalog, loading, failed, retry } = useCatalog();
   const [showUnavailable, setShowUnavailable] = useState(false);
@@ -86,7 +84,7 @@ function ProvidersSection() {
   );
 }
 
-function UsageSection() {
+export function UsageSection() {
   const { t, locale } = useTranslation(messages);
   const [now, setNow] = useState(Date.now);
   const read = useRpc(usageListRpc);
@@ -146,7 +144,7 @@ function UsageSection() {
   );
 }
 
-function RunsSection() {
+export function RunsSection() {
   const { t, locale } = useTranslation(messages);
   const read = useRpc(runsListRpc);
   const stop = useRpc(runsCancelRpc);
@@ -235,30 +233,5 @@ function RunsSection() {
       <SettingsAction label={t("runs.title")} actionLabel={t("runs.refresh")} disabled={runs.isFetching} onPress={() => void runs.refetch()} />
       <SettingsRow label={t("runs.fundingNote")} />
     </SettingsSection>
-  );
-}
-
-export function StatusScreen({ theme, layout }: PluginScreenProps) {
-  const { t } = useTranslation(messages);
-  const getStatus = useRpc(statusRpc);
-  const status = useQuery({ queryKey: ["zelqio.status"], queryFn: async () => unwrapResult(await getStatus({})) });
-  const colors = theme.colors;
-  return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 16 : 24 }}>
-      <View style={{ width: "100%", maxWidth: 840, alignSelf: "center" }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 24, fontWeight: "600", marginBottom: 6 }}>
-          {t("resources.title")}
-        </Text>
-        <Text style={{ color: colors.foregroundMuted, marginBottom: 16 }}>
-          {status.data
-            ? t(status.data.effectsEnabled ? "resources.selectionEnabled" : "resources.selectionInactive")
-            : t(status.isError ? "status.unavailable" : "status.loading")}
-        </Text>
-        <RunsSection />
-        <ProvidersSection />
-        <UsageSection />
-        <RoutingPreferences />
-      </View>
-    </ScrollView>
   );
 }

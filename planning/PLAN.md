@@ -7,7 +7,7 @@ Foundation corresponde a S01 y G1. Advanced Orchestration corresponde a S02–S0
 
 ## Punto de recuperación
 
-**Relevo del 2 de diciembre de 2026.** Coordinación temporal asumida por instrucción del propietario. Claude quedó inactivo. Verificadas la reasignación del encargo a Junie Lite y su entrega local `f8dec3c`. La sesión raíz requirió relevo manual. S11-T09 integró el [PR #155](https://github.com/dxsarango/zelqio-flow/pull/155) en `ab22a3e`, con revisión independiente y cuatro checks sobre `74ec42c`. La habilitación sigue bloqueada y el modo efectivo es Ask per task. El [inventario de confinamiento](../docs/evidence/S11-local-execution-confinement.md) documenta la vía de prueba en entorno aislado y sus requisitos. S08-T04 mantiene su implementación visual pendiente. [Evidencia del relevo](../docs/evidence/S11-local-policy-handoff.md) · [Decisión de alcance](../docs/adr/S11-local-execution-policy.md).
+**Relevo del 2 de diciembre de 2026.** Coordinación temporal asumida por instrucción del propietario. Claude quedó inactivo. Verificadas la reasignación del encargo a Junie Lite y su entrega local `f8dec3c`. La sesión raíz requirió relevo manual. S11-T09 integró el [PR #155](https://github.com/dxsarango/zelqio-flow/pull/155) en `ab22a3e`, con revisión independiente y cuatro checks sobre `74ec42c`. La habilitación sigue bloqueada y el modo efectivo es Ask per task. El [inventario de confinamiento](../docs/evidence/S11-local-execution-confinement.md) documenta la vía de prueba en entorno aislado y sus requisitos. El propietario autorizó los incrementos visuales de S08-T04 el 2 de diciembre. El primer incremento se ejecuta como S08-T09. [Evidencia del relevo](../docs/evidence/S11-local-policy-handoff.md) · [Decisión de alcance](../docs/adr/S11-local-execution-policy.md).
 
 
 Verificado el 2026-11-26. G0 aprobado condicionalmente y G1 cerrado. S01 y S02 completas. El [PR #24](https://github.com/dxsarango/zelqio-flow/pull/24) integró S02-T04 en `8afd8f4`. El [PR #25](https://github.com/dxsarango/zelqio-flow/pull/25) cerró G2 en `8dcc063` y habilitó S03. S00-T06–T08 conservan sus bloqueos.
@@ -153,7 +153,8 @@ La autorización temporal de revisión diferida terminó al regresar el propieta
 | S08-T01 | Checks y evidencia | S07-T07, S08-T08 | Developer | high | Plan proporcional, local vs CI, N/A/pending/fail; evidencia ligada a candidato |
 | S08-T02 | Revisión independiente | S08-T01 | Senior Developer | high | Selección cross-provider cuando viable; sin falsa independencia; bloqueos de riesgo |
 | S08-T03 | Servicios y preview | S07-T07, S08-T08 | Developer | high | Servicio nativo, puertos/health/version, host remoto y parada verificados |
-| S08-T04 | Entrega y UX final | S08-T01, S08-T03 | UI Developer | medium | Resultado funcional o bloqueo honesto, preview/PR/diff según modo |
+| S08-T04 | Entrega y UX final | S08-T01, S08-T03, S08-T09 | UI Developer | medium | Resultado funcional o bloqueo honesto, preview/PR/diff según modo |
+| S08-T09 | Shell y Overview incrementales | S11-T03 | UI Developer | medium | Entrada única, Setup contextual, Overview sobre RPC reales y validación aislada |
 | S08-T06 | Power Management | S08-T03, S08-T07 | Senior Developer | high | Prevención temporal de suspensión y liberación. Suspensión opcional cancelable solo con autorización y ausencia verificable de trabajo protegido. Windows primero |
 | S08-T05 | Gate G8 | S08-T02, S08-T04, S08-T06 | QA | high | Escenarios end-to-end de entrega y ciclo de vida de Power Management. Efectos de energía sujetos a evidencia y autorización |
 
