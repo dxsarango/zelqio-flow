@@ -29,6 +29,12 @@ describe("limitFromReply", () => {
     expect(limitFromReply(long, NOW)).toBeNull();
   });
 
+  it("returns null for a long reply that does contain limit wording, so only its length rules it out", () => {
+    const long = "Quota reached. " + "x".repeat(400);
+    expect(limitFromReply("Quota reached.", NOW)).not.toBeNull();
+    expect(limitFromReply(long, NOW)).toBeNull();
+  });
+
   it("returns null for a reply containing a code fence", () => {
     expect(limitFromReply("```javascript\nconst x = 1;\n```\nQuota reached, but here is the code.", NOW)).toBeNull();
   });
