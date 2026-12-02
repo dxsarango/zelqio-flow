@@ -4,6 +4,13 @@ import { MAX_USAGE_AGE_MS } from "../shared/usage";
 import { projectActivity } from "./activity-projection";
 
 /**
+ * Code-unit comparison for run and provider ids, so the order is stable across locales.
+ */
+function codeUnitCompare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
  * Projects the activity of the runs the plugin already holds. Read-only and local: it never reads conversations,
  * calls GitHub or runs commands, and the output carries no prompt, title, result or error text.
  *
@@ -37,14 +44,14 @@ export function buildActivityView(runs: RunRecord[], limit: number | undefined, 
     if (run.parentRunId) children.set(run.parentRunId, [...(children.get(run.parentRunId) ?? []), run.id]);
   }
   const cap = Math.min(limit ?? activityLimit.default, activityLimit.max);
-  const ordered = [...runs].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  const ordered = [...runs].sort((a, b) => b.updatedAt - a.updatedAt || codeUnitCompare(a.id, b.id));
 
   return {
     generatedAt: now,
     totalRuns: runs.length,
     truncated: ordered.length > cap,
     providers: projectActivity(
-      { providers: [...providers].map(([providerId, value]) => ({ providerId, ...value })).sort((a, b) => a.providerId.localeCompare(b.providerId)), maxActivityAgeMs: MAX_USAGE_AGE_MS },
+      { providers: [...providers].map(([providerId, value]) => ({ providerId, ...value })).sort((a, b) => codeUnitCompare(a.providerId, b.providerId)), maxActivityAgeMs: MAX_USAGE_AGE_MS },
       { status: "unavailable", reports: [] },
       () => now,
     ),
