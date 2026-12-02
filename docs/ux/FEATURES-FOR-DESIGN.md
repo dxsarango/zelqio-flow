@@ -353,3 +353,12 @@ Una propuesta pendiente nunca pasa a aprobada por reinicio, recarga, recuperaci�
 **Motivos de exclusión del enrutado que la interfaz debe poder explicar:** `local_authorization_required` (el destino es local y la solicitud no trae su autorización) y `local_role_excluded` (el rol no puede usar modelos locales; los roles propios son decisión explícita del propietario).
 
 **Vistas:** `runs.page` y `runs.get` exponen `local: { id, state, target, operations, budgetMs, localOnly, expiresAt } | null`; solo `runs.get` añade `objective`, `acceptance` y `files`. La interfaz debe mostrar el alcance completo (objetivo, criterio de aceptación, archivos, operaciones, presupuesto, destino y caducidad) antes de ofrecer Aprobar.
+
+## Modelos locales: financiación por modelo, disponibilidad y autorización por tarea (añadido por el supervisor)
+
+Ver `docs/LOCAL-MODELS.md` para las reglas. Para el diseño aprobado (S08-T04), sin pantallas nuevas:
+
+- **Financiación efectiva por modelo** (Resources/Settings): proveedor, modelo y financiación declarada (`local`, `free`, `subscription`, `consumption`), con la herencia del proveedor visible. Sin porcentajes de cuota para modelos locales («desconocido»).
+- **Disponibilidad** (`local.availability`): disponible, no disponible, desconocida, ocupada (una ejecución propia lo usa) y desactivada por configuración; independiente de la autorización. Eventos de recuperación (`from`, `to`, `at`).
+- **Motivos de exclusión del enrutado** que deben poder explicarse: `local_authorization_required`, `local_role_excluded`, `resource_unavailable`.
+- **Autorización por tarea** (Overview «requiere atención» y Runs): una ejecución con `local.state` `proposed` o `postponed` está retenida; la fila muestra proyecto, tarea, objetivo, operaciones, presupuesto, caducidad y acciones Aprobar, Rechazar y Posponer (`local-runs.decide`, con `scopeDigest`). Debe distinguirse visualmente de una aprobación de entrega Git y de un permiso de herramienta, y avisar de que la confirmación es local y no verifica quién decide. Estados: `approved` (esperando servidor o hueco), `consumed`, `rejected`, `expired`.
