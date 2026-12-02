@@ -2466,12 +2466,13 @@
       "title": "Entrega y UX final",
       "dependencies": [
         "S08-T01",
-        "S08-T03"
+        "S08-T03",
+        "S08-T09"
       ],
       "role": "UI Developer",
       "risk": "medium",
-      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Diseño y auditoría aprobados por el propietario el 2026-11-30 (docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md): la implementación visual aún no está autorizada y se cierra solo con evidencia funcional y visual y la aceptación del propietario en Paseo",
-      "status": "todo",
+      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Diseño y auditoría aprobados por el propietario el 2026-11-30 (docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md): implementación incremental autorizada por el propietario el 2026-12-02 y se cierra solo con evidencia funcional y visual y la aceptación del propietario en Paseo",
+      "status": "in_progress",
       "evidence": [
         {
           "kind": "approval",
@@ -2492,10 +2493,27 @@
           "limitations": "Sin implementación visual (no autorizada)"
         }
       ],
-      "owner": null,
-      "branch": null,
+      "owner": "orchestrator",
+      "branch": "feat/s08-overview",
       "pr": null,
       "blockers": []
+    },
+    {
+      "id": "S08-T09",
+      "phase": "S08",
+      "title": "Shell y Overview incrementales",
+      "dependencies": [
+        "S11-T03"
+      ],
+      "role": "UI Developer",
+      "risk": "medium",
+      "acceptance": "Entrada única, cinco secciones, Setup contextual y Overview acotado sobre RPC reales. Validación aislada y revisión visual del propietario.",
+      "status": "in_progress",
+      "owner": "orchestrator",
+      "branch": "feat/s08-overview",
+      "pr": null,
+      "blockers": [],
+      "evidence": []
     },
     {
       "id": "S08-T06",
@@ -3525,14 +3543,40 @@
           "date": "2026-12-02",
           "notes": "Reasignación natural Claude a Junie Lite y entrega Git local verificadas. Relevo manual de la raíz autorizado por el propietario.",
           "limitations": "La sesión coordinadora raíz no era un run gestionado; sin sucesión automática ni schedule vigente. Ver docs/evidence/S11-local-policy-handoff.md."
+        },
+        {
+          "kind": "audit",
+          "command": "Segunda revisión independiente del diff, contratos y pruebas estáticas",
+          "result": "PASS",
+          "sha": "74ec42c18e62c465b6aaac000e7b9c359d336bc1",
+          "date": "2026-12-02",
+          "notes": "Aprobado para integrar con Ask per task efectivo; sin hallazgos altos o bloqueantes. Seguimientos medio y bajo en docs/evidence/S11-local-policy-handoff.md.",
+          "limitations": "Revisión indica requisitos de autoridad, conciliación y confinamiento pendientes para habilitar."
+        },
+        {
+          "kind": "ci",
+          "command": "GitHub check-runs y verificación de árbol del squash del PR #155",
+          "result": "PASS",
+          "sha": "74ec42c18e62c465b6aaac000e7b9c359d336bc1",
+          "date": "2026-12-02",
+          "notes": "Los cuatro checks protegidos verdes; squash ab22a3e301f945a96187ca4fd5f581cb7f6d0249 con árbol idéntico.",
+          "limitations": "Autorización de integración; gate de habilitación separado."
+        },
+        {
+          "kind": "local",
+          "command": "Metadatos del SDK y catálogo de Paseo, paquete OpenCode y Windows OptionalFeature",
+          "result": "PASS",
+          "sha": "ab22a3e301f945a96187ca4fd5f581cb7f6d0249",
+          "date": "2026-12-02",
+          "notes": "Paseo 0.18.2 anuncia launchWrap en OpenCode. No hay API pública de solicitud nativa de autorización de modelo. Hyper-V habilitado, Windows Sandbox deshabilitado. Ver docs/evidence/S11-local-execution-confinement.md.",
+          "limitations": "Inventario y contratos. Sin prueba del confinamiento del proceso, sin habilitación y sin arranque de MiMo."
         }
       ],
       "owner": "orchestrator",
       "branch": "fix/local-policy-review",
-      "pr": null,
+      "pr": 155,
       "blockers": [
-        "Integración de seguridad pendiente de aprobación explícita del propietario en Smart Review.",
-        "Habilitación pendiente de garantías verificadas de autorización, herramientas y aislamiento durante el turno. Mantener Ask per task."
+        "Habilitación pendiente de autoridad verificable, conciliación de arranques ambiguos, confinamiento efectivo y validación funcional. Mantener Ask per task."
       ]
     }
   ]

@@ -144,7 +144,7 @@ function missingProviders(draft: ZelqioSettings, catalog: ProviderCatalogData): 
   return Object.keys(draft.providers).filter((id) => !known.has(id));
 }
 
-export function OnboardingScreen({ theme, layout }: PluginScreenProps) {
+export function OnboardingScreen({ theme, layout, onComplete }: PluginScreenProps & { onComplete?: () => void }) {
   const { t } = useTranslation(messages);
   const store = useZelqioSettings();
   const { catalog, loading: catalogLoading, failed: catalogFailed, retry } = useCatalog();
@@ -219,7 +219,10 @@ export function OnboardingScreen({ theme, layout }: PluginScreenProps) {
     if (revision === null || !catalog) return;
     // Re-validate right before saving; never persist a configuration the catalog contradicts.
     if (hasErrors(validateSettings(candidate, catalog)) || !required.every((r) => confirmed.includes(r))) return;
-    if (await store.save(candidate, revision)) setDone(true);
+    if (await store.save(candidate, revision)) {
+      setDone(true);
+      onComplete?.();
+    }
   }
 
   const providerRows = (cat: ProviderCatalogData) => (

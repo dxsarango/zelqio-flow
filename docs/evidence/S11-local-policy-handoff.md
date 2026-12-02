@@ -15,3 +15,12 @@ La reasignación de un run gestionado tenía una tarea y un intento persistidos.
 Se inspeccionaron las declaraciones públicas de `@getpaseo/plugin` y `@getpaseo/client` 0.17.4, 0.17.5, 0.17.6, 0.18.0 y 0.18.1. `agent.permission.before` y `.after` observan solicitudes de una sesión. `PaseoAgentRef.respondToPermission` responde a una solicitud existente por ID. `toolPolicy.preapproved` acota preaprobaciones MCP por servidor y herramienta exactos. Los contratos públicos inspeccionados no exponen una operación para originar desde el plugin una solicitud nativa de autorización de modelo en una sesión existente. La emisión de un proveedor propio corresponde a sus sesiones y no habilita inyectar solicitudes en OpenCode. [Documentación de hooks de Paseo](https://paseo.sh/docs/plugins/hooks).
 
 Quedan pendientes la validación de los permisos efectivos durante toda la sesión de OpenCode y la prueba del límite de tiempo real sin efectos externos al alcance. Durante esta revisión se consultaron superficies de solo lectura y fixtures. La ventana de dos horas no se inició. [Decisión de alcance](../adr/S11-local-execution-policy.md).
+
+## Integración del candidato revisado
+
+[PR #155](https://github.com/dxsarango/zelqio-flow/pull/155) fusionado por squash en `ab22a3e301f945a96187ca4fd5f581cb7f6d0249`. El árbol integrado coincide con `74ec42c18e62c465b6aaac000e7b9c359d336bc1`. Planning integrity, Ubuntu, Windows y macOS terminaron con éxito en GitHub sobre ese SHA. La segunda revisión de seguridad lo aprobó para integración con el adaptador de producción sin capacidad de ejecución por política. La revisión independiente no encontró riesgos altos ni bloqueantes. Quedaron dos seguimientos:
+
+- **Medio.** La revocación durante la recuperación de un arranque manual con acuse perdido puede dejar la sesión nativa sin seguimiento. Conservar el intento y el cupo hasta observar el resultado antes de registrar que no arrancó.
+- **Bajo.** `decidedBy: "owner"` en la ruta manual describe una confirmación local sin identidad verificada. Hacer explícita esa procedencia antes de que haya consumidores del dato.
+
+Ver [investigación de confinamiento](S11-local-execution-confinement.md) y [gate de habilitación](../adr/S11-local-execution-policy.md). S05-T04 conserva pendiente la sucesión automática de la raíz.
