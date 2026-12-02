@@ -15,6 +15,7 @@ import type { ModelAvailability } from "./local-availability";
 import { classifyFailure, limitFromReply, redactSecrets } from "./quota-signal";
 import { resolveRoles } from "./roles";
 import { heldForOwner, localGrant, localScopeDigest, LOCAL_AUTHORIZATION_TTL_MS, MAX_OPEN_LOCAL_PROPOSALS } from "./local-authorization";
+import { localPolicyStillApplies, resolveLocalPolicy } from "./local-policy";
 import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
 
@@ -256,8 +257,8 @@ export class RunManager {
   }
 
   /**
-   * Proposes ONE task for a local-inference model (generic: nothing here names a model or an engine). The run is created
-   * queued but held: it starts only when the owner approves exactly this scope. The server cannot verify who decides.
+   * Proposes ONE task for a local-inference model (generic: nothing here names a model or an engine). The task always
+   * gets an individual grant; without a matching standing policy it stays held for the owner's decision.
    */
   proposeLocal(input: {
     title: string; prompt: string; cwd: string; role: string; capability: RunRecord["capability"]; complexity?: RunRecord["complexity"];
@@ -289,18 +290,28 @@ export class RunManager {
       await this.expireLocal();
       const runs = await this.list();
       const now = this.clock();
-      if (runs.filter(run => !TERMINAL.has(run.status) && heldForOwner(run)).length >= MAX_OPEN_LOCAL_PROPOSALS) throw refuse("Too many open local proposals.");
+      const policy = resolveLocalPolicy(ctx.settings, {
+        cwd: input.cwd, target: input.target, role: input.role, capability: input.capability,
+        operations: input.operations, budgetMs: input.budgetMs, files: input.files,
+      }, now, { runsGranted: runs.filter(run => run.local?.policyId === ctx.settings.localExecution.id).length });
+      if (policy.decision === "deny") throw refuse(policy.reason);
+      if (policy.decision !== "auto" && runs.filter(run => !TERMINAL.has(run.status) && heldForOwner(run)).length >= MAX_OPEN_LOCAL_PROPOSALS) {
+        throw refuse("Too many open local proposals.");
+      }
       const base = this.queuedRun({ prompt: input.prompt, cwd: input.cwd, title: input.title, role: input.role, capability: input.capability, complexity: input.complexity });
+      const automatic = policy.decision === "auto";
       const local: RunLocalAuthorization = {
-        id: `local-${randomUUID()}`, state: "proposed", target: { provider: input.target.provider, model: input.target.model },
-        operations: input.operations, budgetMs: input.budgetMs, localOnly: input.localOnly ?? false, scopeDigest: "",
+        id: `local-${randomUUID()}`, state: automatic ? "approved" : "proposed", target: { provider: input.target.provider, model: input.target.model },
+        operations: input.operations, budgetMs: input.budgetMs, localOnly: automatic ? true : input.localOnly ?? false, scopeDigest: "",
         objective: input.objective, acceptance: input.acceptance, ...(input.files ? { files: input.files } : {}),
-        proposedAt: now, expiresAt: now + LOCAL_AUTHORIZATION_TTL_MS,
+        proposedAt: now, expiresAt: Math.min(now + LOCAL_AUTHORIZATION_TTL_MS, automatic ? policy.expiresAt ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER),
+        ...(automatic ? { decidedAt: now, decidedBy: "policy" as const, policyId: policy.policyId } : {}),
       };
       local.scopeDigest = localScopeDigest(base, local);
       const run = { ...base, local };
       await this.save(run, true);
-      return run;
+      if (automatic) await this.startQueued();
+      return (await this.find(run.id)) ?? run;
     });
   }
 
@@ -326,7 +337,7 @@ export class RunManager {
         await this.startQueued();
       } else {
         if (localScopeDigest(run, local) !== local.scopeDigest) throw refuse("The task no longer matches what was proposed.");
-        await this.save(this.note({ ...run, local: { ...local, state: "approved", decidedAt: now, expiresAt: now + LOCAL_AUTHORIZATION_TTL_MS } }, "queued", { note: "local authorization approved" }));
+        await this.save(this.note({ ...run, local: { ...local, state: "approved", decidedAt: now, decidedBy: "owner", expiresAt: now + LOCAL_AUTHORIZATION_TTL_MS } }, "queued", { note: "local authorization approved" }));
         await this.startQueued();
       }
       return (await this.find(run.id)) ?? run;
@@ -336,17 +347,33 @@ export class RunManager {
   /** The proposal ends without use (rejected or expired). A local-only run is cancelled; any other run goes on with normal routing, local excluded. */
   private async releaseLocal(run: RunRecord, state: "rejected" | "expired"): Promise<void> {
     const local = run.local!;
-    const released = { ...run, local: { ...local, state, ...(state === "rejected" ? { decidedAt: this.clock() } : {}) } };
+    const released = { ...run, local: { ...local, state, ...(state === "rejected" ? { decidedAt: this.clock(), decidedBy: "owner" as const } : {}) } };
     const note = `local authorization ${state}`;
     if (local.localOnly) await this.stopRun(released, note);
     else await this.save(this.note(released, "queued", { note }));
   }
 
   /** Proposals and approvals that nobody used in time end here; nothing is ever approved by waiting. */
-  private async expireLocal(): Promise<void> {
-    for (const run of await this.list()) {
-      if (run.status !== "queued" || !run.local || this.clock() < run.local.expiresAt) continue;
-      if (heldForOwner(run) || run.local.state === "approved") await this.releaseLocal(run, "expired");
+  private async expireLocal(policyOnly = false): Promise<void> {
+    const runs = await this.list();
+    const policyRuns = runs.filter(run => run.local?.state === "approved" && run.local.policyId && !TERMINAL.has(run.status));
+    const settings = policyRuns.length ? await this.deps.readSettings().catch(() => null) : null;
+    const now = this.clock();
+    for (const run of runs) {
+      const local = run.local;
+      if (!local) continue;
+      if (local.state === "approved" && local.policyId && !TERMINAL.has(run.status)) {
+        const stillApplies = settings && now < local.expiresAt && localPolicyStillApplies(settings.localExecution, local.policyId, {
+          cwd: run.cwd, target: local.target, role: run.role, capability: run.capability,
+          operations: local.operations, budgetMs: local.budgetMs, files: local.files,
+        }, now);
+        if (!stillApplies) await this.releaseLocal(run, "expired");
+        continue;
+      }
+      if (policyOnly) continue;
+      if (run.status === "queued" && now >= local.expiresAt && (heldForOwner(run) || local.state === "approved")) {
+        await this.releaseLocal(run, "expired");
+      }
     }
   }
 
@@ -464,6 +491,7 @@ export class RunManager {
   /** Looks at every active run once. Called on a timer, on agent updates and after a restart. */
   tick(): Promise<void> {
     return this.exclusive(async () => {
+      await this.expireLocal(true);
       // Delegated tasks first, so a coordinator sees their outcome in the same pass.
       const runs = [...(await this.list())].sort((a, b) => Number(b.parentRunId !== null) - Number(a.parentRunId !== null));
       for (const run of runs) {
@@ -491,6 +519,7 @@ export class RunManager {
   recoverAfterRestart(): Promise<void> {
     return this.exclusive(async () => {
       await this.deps.attempts.recoverAfterRestart();
+      await this.expireLocal(true);
       for (const run of await this.list()) {
         if (TERMINAL.has(run.status)) {
           const stale = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
@@ -629,7 +658,7 @@ export class RunManager {
       catalog: ctx.catalog, settings, usage: ctx.usage, now: this.clock(), suspended: { ...remembered, ...(options.suspended ?? run.suspended) }, availability,
     });
     // Only the run's own approved, unconsumed, unexpired authorization lets a local-funded target through the router.
-    const localAllowed = localGrant(run, this.clock());
+    const localAllowed = localGrant(run, this.clock(), ctx.settings);
     const decide = (models: ReturnType<typeof facts>) => {
       const decided = route({
         catalog: ctx.catalog, settings, role, capability: run.capability, models,
@@ -668,6 +697,8 @@ export class RunManager {
       if (active >= this.maxConcurrent) return;
       let started = false;
       for (const next of runs.filter(run => run.status === "queued" && !heldForOwner(run))) {
+        if (next.local?.policyId && runs.some(other => other.id !== next.id && other.local?.policyId === next.local!.policyId
+          && (other.status === "running" || other.status === "waiting_quota"))) continue;
         // One run of Zelqio Flow per local target at a time. Other users of the same server outside Zelqio Flow cannot be
         // seen or limited from here, so this only bounds what Zelqio Flow itself sends to it.
         if (next.local?.state === "approved" && runs.some(other => other.id !== next.id && (other.status === "running" || other.status === "waiting_quota")
@@ -749,7 +780,7 @@ export class RunManager {
       await this.save(this.note({ ...run, status: "failed", pending: null, error: LOCAL_RESTRICTED }, "failed"));
       return true;
     }
-    const grant = localGrant(run, this.clock());
+    const grant = localGrant(run, this.clock(), ctx.settings);
     const decision = forced ? { selected: forced } : await this.choose(run, ctx, { continuity: run.current ?? undefined });
     // An approved run starts only on the exact target the owner approved, and only with the provider's own read-only mode.
     if (grant && (!("ranked" in decision) || !decision.ranked.some(entry => sameTarget(entry, grant))
@@ -841,7 +872,7 @@ export class RunManager {
 
   /** Finishing is not meeting the goal: look for signs, in what Zelqio Flow can see, that part of the work failed. */
   private async assessOutcome(run: RunRecord, children: RunRecord[]): Promise<RunRecord["outcome"]> {
-    const notes: string[] = [];
+    const notes: string[] = run.local?.policyId ? ["local policy run: independent verification required"] : [];
     for (const child of children) {
       if (child.status === "failed") notes.push(clip(`A delegated task failed: ${child.title ?? child.prompt}`, 190) ?? "A delegated task failed.");
       else if (child.status === "cancelled") notes.push(clip(`A delegated task was stopped: ${child.title ?? child.prompt}`, 190) ?? "A delegated task was stopped.");

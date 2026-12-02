@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, posix } from "node:path";
 import { z } from "zod";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
@@ -18,6 +18,7 @@ import { evaluate, validateLayers } from "./policy";
 import { redactSecrets } from "./quota-signal";
 import { VersionedStore } from "./store";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
+import { isProtectedPath } from "./local-policy";
 
 const sha = z.string().refine(isFullGitObjectId);
 const githubReviewPageSize = 100;
@@ -109,6 +110,7 @@ const samePath = (a: string, b: string) => canonical(a) === canonical(b);
 const opaque = (label: string, object: string) => digest(label + ":" + object).slice(0, object.length);
 const privatePath = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.gitmodules|\.git|\.npmrc|\.netrc|\.pypirc|\.aws|\.ssh|id_(?:rsa|ed25519|ecdsa)|credentials(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|[^/]+\.(?:pem|pfx|p12|key|jks|keystore))(?=\/|$)/i;
 const privateText = /(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|\/(?:Users|home|private|tmp|var\/folders)\/|mailto:|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:ai[- ]generated|co-authored-by|generated (?:by|with)|chatgpt|claude code|copilot|codex)\b)/i;
+const localDeliveryPath = (path: string) => posix.normalize(path.replaceAll("\\", "/")).replace(/^\/+/, "");
 const secretText = (line: string) => redactSecrets(line) !== line || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line);
 
 /**
@@ -499,6 +501,11 @@ export class GitDelivery {
     const saved = await this.plans.update(state => ({ result: state.plans[id] }));
     if (!saved && !tree.tracked.length && !tree.untracked.length) return tree.head;
     let expected = saved?.expectedSha;
+    const policyFiles = new Set((run.local?.files ?? []).map(path => localDeliveryPath(path).toLowerCase()));
+    const enforcePolicyScope = (paths: string[]) => {
+      if (run.local?.policyId && run.local.operations === "write_worktree" &&
+          paths.some(path => isProtectedPath(path) || !policyFiles.has(localDeliveryPath(path).toLowerCase()))) block("local_scope_violation");
+    };
     if (!expected) {
       const changed = [
         ...tree.untracked,
@@ -506,12 +513,14 @@ export class GitDelivery {
         ...nul(await this.git(tree.cwd, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD", "--")),
       ];
       if (changed.some(path => privatePath.test(path))) block("sensitive_content");
+      enforcePolicyScope(changed);
       await this.git(tree.cwd, "--literal-pathspecs", "add", "-A", "--", ".");
       const index = sha.parse((await this.git(tree.cwd, "write-tree")).trim());
       if (!(await this.scan(tree.cwd, [tree.head, index], false)).length) return tree.head;
       const { type, subject } = gitLabel(run.title, run.capability);
       expected = sha.parse((await this.git(tree.cwd, "commit-tree", index, "-p", tree.head, "-m", type + ": " + subject)).trim());
     }
+    enforcePolicyScope(nul(await this.git(tree.cwd, "diff", "--no-renames", "--name-only", "-z", tree.head, expected)));
     const intent = await this.effect(id, { repository: tree.repository, targetRef: tree.ref, previousSha: tree.head, expectedSha: expected },
       () => this.revision(tree.cwd, tree.ref), async operation => {
         const fresh = await this.managed(plan);
@@ -954,7 +963,8 @@ export class GitDelivery {
           ? "remote_access_denied" : "git_evidence_unavailable";
       const next = this.outcome(run, reason);
       return { state: "blocked", sha: candidate, prUrl, ...next,
-        ...(next.nextAt !== undefined ? { approval: run.delivery?.approval } : {}) };
+        ...(next.nextAt !== undefined ? { approval: run.delivery?.approval } : {}),
+        ...(reason === "local_scope_violation" ? { retained: true } : {}) };
     }
   }
 

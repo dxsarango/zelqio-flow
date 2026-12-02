@@ -61,7 +61,8 @@ export function summarizeRun(run: RunRecord): RunSummary {
     current: run.current ? { provider: run.current.provider, model: run.current.model, agentId: run.current.agentId } : null,
     local: run.local
       ? { id: run.local.id, state: run.local.state, target: run.local.target, operations: run.local.operations,
-        budgetMs: run.local.budgetMs, localOnly: run.local.localOnly, expiresAt: run.local.expiresAt }
+        budgetMs: run.local.budgetMs, localOnly: run.local.localOnly, expiresAt: run.local.expiresAt,
+        decidedBy: run.local.decidedBy ?? null, policyId: run.local.policyId ?? null }
       : null,
     attempts: run.attempts,
     effective: run.effective ?? null,

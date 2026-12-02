@@ -26,7 +26,8 @@ const excerpt = (max: number) => z.strictObject({ text: text(max), truncated: z.
 
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 
-const localSummary = runLocalAuthorization.pick({ id: true, state: true, target: true, operations: true, budgetMs: true, localOnly: true, expiresAt: true });
+const localSummary = runLocalAuthorization.pick({ id: true, state: true, target: true, operations: true, budgetMs: true, localOnly: true, expiresAt: true })
+  .extend({ decidedBy: z.enum(["owner", "policy"]).nullable(), policyId: z.string().max(64).nullable() });
 
 /** One run as the listing shows it: ids, states and bounded metadata. Never the prompt, result, error, handoff or history text. */
 export const runSummary = z.strictObject({

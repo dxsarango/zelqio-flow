@@ -37,7 +37,10 @@ import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
 import { activityGetRpc } from "./shared/activity";
 import { localAvailabilityRpc } from "./shared/local-availability";
+import { localPolicyRpc } from "./shared/local-policy";
+import { defaultSettings } from "./shared/settings";
 import { ModelAvailability } from "./server/local-availability";
+import { PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-policy";
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
 import { buildActivityView } from "./server/activity-view";
@@ -285,6 +288,27 @@ export default function contribute(server: PluginServerContext) {
       .flatMap(([provider, setting]) => Object.entries(setting.availability ?? {}).map(([model, { probeUrl }]) => ({ provider, model, probeUrl })));
     const models = await Promise.all(probes.map(({ provider, model, probeUrl }) => availability.check(provider, model, probeUrl)));
     return { models, events: availability.events() };
+  });
+  // Read-only: reports the configured local policy and the grants already recorded for its window.
+  handleZelqio(server, localPolicyRpc, async (_input, { paseo }) => {
+    await ready(paseo);
+    const policy = (await readSettings() ?? defaultSettings()).localExecution;
+    const now = Date.now();
+    const records = await runs.list();
+    const id = policy.id ?? null;
+    const expiresAt = policy.expiresAt ?? null;
+    const runsGranted = id ? records.filter(run => run.local?.policyId === id).length : 0;
+    const maxRuns = policy.scope?.maxRuns ?? 20;
+    const valid = (policy.mode === "allow_temporarily" || policy.mode === "allow_always") &&
+      !!id && !!policy.scope && policy.grantedAt !== undefined && now >= policy.grantedAt &&
+      (expiresAt === null || now < expiresAt) && runsGranted < maxRuns;
+    return {
+      mode: policy.mode, id, scope: policy.scope ?? null, grantedAt: policy.grantedAt ?? null, expiresAt,
+      remainingMs: expiresAt === null ? null : Math.max(0, expiresAt - now), valid, runsGranted,
+      maxRuns,
+      activeLocalRuns: records.filter(run => !!run.local && (run.status === "running" || run.status === "waiting_quota")).length,
+      protectedPaths: [...PROTECTED_LOCAL_PATH_PATTERNS],
+    };
   });
 
   // The server records an unverified local owner confirmation.

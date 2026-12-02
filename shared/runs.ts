@@ -85,6 +85,8 @@ export const runLocalAuthorization = z.strictObject({
   proposedAt: epoch,
   decidedAt: epoch.optional(),
   expiresAt: epoch,
+  decidedBy: z.enum(["owner", "policy"]).optional(),
+  policyId: z.string().min(1).max(64).optional(),
 });
 export type RunLocalAuthorization = z.infer<typeof runLocalAuthorization>;
 

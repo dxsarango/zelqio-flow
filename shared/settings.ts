@@ -1,6 +1,8 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { ProviderCatalogData } from "./providers";
+import { capability } from "./roles";
+import { normalizeProjectKey } from "./project-key";
 
 /**
  * Foundation settings record user preferences. Read-only advice can use them without treating them
@@ -21,6 +23,51 @@ export const strategy = z.enum(STRATEGIES);
 export const workMode = z.enum(MODES);
 export const gitWorkflow = z.enum(WORKFLOWS);
 export const remoteAuthorization = z.enum(REMOTE_AUTHORIZATIONS);
+export const projectKey = z.string().min(1).max(400).refine((value) => [...value].every((character) => character.charCodeAt(0) >= 32), "invalid project key");
+
+const localExecutionTarget = z.strictObject({ provider: z.string().min(1), model: z.string().min(1) });
+const normalizedProjectKey = projectKey.refine(value => normalizeProjectKey(value) === value, "project key must be normalized");
+export const localExecutionScope = z.strictObject({
+  projects: z.array(normalizedProjectKey).min(1).max(20),
+  targets: z.array(localExecutionTarget).min(1).max(10),
+  roles: z.array(z.string().min(1).max(128)).min(1).max(10)
+    .refine(roles => !roles.some(role => ["orchestrator", "senior_developer", "ui_developer"].includes(role)), "role is excluded from local execution policies"),
+  capabilities: z.array(capability).min(1).max(8)
+    .refine(capabilities => !capabilities.some(item => item === "coordinate" || item === "plan"), "capability is excluded from local execution policies"),
+  operations: z.array(z.enum(["read_only", "write_worktree"])).min(1).max(2),
+  maxBudgetMs: z.number().int().min(60_000).max(900_000),
+  maxRuns: z.number().int().min(1).max(100).default(20),
+  maxConcurrent: z.literal(1).default(1),
+});
+export type LocalExecutionScope = z.infer<typeof localExecutionScope>;
+
+export const localExecutionPolicy = z.strictObject({
+  mode: z.enum(["ask_per_task", "allow_temporarily", "allow_always", "deny"]).default("ask_per_task"),
+  id: z.string().min(1).max(64).optional(),
+  scope: localExecutionScope.optional(),
+  grantedAt: z.number().int().nonnegative().optional(),
+  expiresAt: z.number().int().nonnegative().optional(),
+  confirmedAlways: z.literal(true).optional(),
+}).superRefine((policy, ctx) => {
+  if (policy.mode === "allow_temporarily") {
+    if (!policy.id) ctx.addIssue({ code: "custom", path: ["id"], message: "temporary policy needs an id" });
+    if (!policy.scope) ctx.addIssue({ code: "custom", path: ["scope"], message: "temporary policy needs a scope" });
+    if (policy.grantedAt === undefined) ctx.addIssue({ code: "custom", path: ["grantedAt"], message: "temporary policy needs a grant time" });
+    if (policy.expiresAt === undefined) ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "temporary policy needs an expiry" });
+    if (policy.grantedAt !== undefined && policy.expiresAt !== undefined &&
+        (policy.expiresAt <= policy.grantedAt || policy.expiresAt - policy.grantedAt > 24 * 60 * 60_000)) {
+      ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "temporary policy window must be at most 24 hours" });
+    }
+  }
+  if (policy.mode === "allow_always") {
+    if (!policy.id) ctx.addIssue({ code: "custom", path: ["id"], message: "always-on policy needs an id" });
+    if (!policy.scope) ctx.addIssue({ code: "custom", path: ["scope"], message: "always-on policy needs a scope" });
+    if (policy.grantedAt === undefined) ctx.addIssue({ code: "custom", path: ["grantedAt"], message: "always-on policy needs a grant time" });
+    if (policy.expiresAt !== undefined) ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "always-on policy cannot expire" });
+    if (policy.confirmedAlways !== true) ctx.addIssue({ code: "custom", path: ["confirmedAlways"], message: "always-on policy needs explicit confirmation" });
+  }
+});
+export type LocalExecutionPolicy = z.infer<typeof localExecutionPolicy>;
 
 /**
  * Per provider: how it is used, how it is funded and which models the user authorizes. The order of `models` is the
@@ -64,14 +111,6 @@ export function isProbeUrl(value: string): boolean {
     return false;
   }
 }
-
-/**
- * Key of a project: the workspace directory as Paseo reports it, normalized by `normalizeProjectKey`
- * (separators, trailing slash and, for Windows paths, letter case). It is not the Git root: a Git root needs
- * file access and differs between a checkout and its worktrees, while the workspace directory is what a run
- * is submitted with.
- */
-export const projectKey = z.string().min(1).max(400).refine((value) => [...value].every((character) => character.charCodeAt(0) >= 32), "invalid project key");
 
 /**
  * Overrides of one project. Only these fields may differ from the global values. Consumption opt-in is not here on
@@ -127,6 +166,8 @@ export const zelqioSettings = z
     projects: z.record(projectKey, projectOverride).refine((all) => Object.keys(all).length <= 200, "too many projects").default({}),
     /** How long finished runs and their results stay on this machine. */
     retention: retentionPolicy.default({ ...DEFAULT_RETENTION }),
+    /** Owner-defined local execution policy. The default retains the per-task approval flow. */
+    localExecution: localExecutionPolicy.default({ mode: "ask_per_task" }),
   })
   .refine((s) => s.consumptionOptIn || !Object.values(s.providers).some((p) => p.use !== "off" && declaresConsumption(p)), {
     message: "consumption funding requires the explicit consumption opt-in",
@@ -151,6 +192,7 @@ export function defaultSettings(): ZelqioSettings {
     nativePermissionReview: true,
     projects: {},
     retention: { ...DEFAULT_RETENTION },
+    localExecution: { mode: "ask_per_task" },
   };
 }
 
