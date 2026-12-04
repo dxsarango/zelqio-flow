@@ -46,6 +46,8 @@ La autorización temporal de revisión diferida terminó al regresar el propieta
 
 **Revisión integral de UI/UX (S08-T04).**
 
+**Compatibilidad evolutiva.** La ruta de actualización ordinaria de Paseo se comprueba en la versión mínima soportada y la estable vigente. Priorizar contratos públicos, instalación, actualización con datos existentes y recuperación. La detección por capacidad dentro de los adaptadores conserva el catálogo dinámico y las lecturas útiles ante fallos opcionales. La autoridad, autorización e integridad siguen siendo gates de los efectos. [Matriz de compatibilidad](../docs/COMPATIBILITY.md)
+
 El propietario validó las siete superficies con datos reales el 4 de diciembre de 2026 en la instalación habitual de Paseo, SHA `8af2603ed93eaff7396a12c5faf67166330b9259`. S08-T04 sigue en curso para completar el handoff y validar la segunda iteración. Los cambios visuales sustanciales requieren aprobación previa de la propuesta. La recuperación automática en frío del PR #156 conserva su bloqueo independiente.
 
 - Mostrar indicadores visuales de cuotas y agrupar proveedores y ventanas de consumo en una vista compacta. Distinguir proveedores principales, auxiliares y desactivados. Mantener plegados por defecto los proveedores no disponibles y los detalles técnicos.

@@ -5,6 +5,7 @@
     { "version": "0.17.5", "date": "2026-11-26", "evidence": "Sondas aisladas S00 (docs/evidence/S00-paseo-0.17.5-probes.md) y typecheck, lint y 610 pruebas con su SDK" },
     { "version": "0.17.6", "date": "2026-11-28", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK" },
     { "version": "0.18.0", "date": "2026-11-29", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK (docs/evidence/S11-paseo-0.18-compatibility.md)" },
-    { "version": "0.18.1", "date": "2026-11-29", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK (docs/evidence/S11-paseo-0.18-compatibility.md)" }
+    { "version": "0.18.1", "date": "2026-11-29", "evidence": "E2E S1-S8 y delegación D1-D7 en daemon aislado, typecheck, lint y 610 pruebas con su SDK (docs/evidence/S11-paseo-0.18-compatibility.md)" },
+    { "version": "0.19.1", "date": "2026-12-04", "evidence": "Actualización nativa observada; candidato validado en Paseo aislado con S1, S5, S6 y D6, siete superficies y Composer, cambio de proveedor y cola tras reinicio (docs/evidence/S11-paseo-0.19.1-compatibility.md)" }
   ]
 }

@@ -1,4 +1,4 @@
 {
   "id": "zelqio-e2e-fixture",
-  "requirements": { "paseo": ">=0.17.5 <0.19.0" }
+  "requirements": { "paseo": ">=0.17.5 <0.20.0" }
 }

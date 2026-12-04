@@ -2,6 +2,12 @@
 
 TypeScript, SDK oficial fijado por versión; UI React/componentes nativos según SDK. Plugin cliente para controles, onboarding y actividad; servidor en daemon para decisiones, estado y herramientas. Core puro sin dependencias de Paseo para test. Paseo adapter, Git adapter y GitHub adapter encapsulan efectos. No procesos de IA propios para routing.
 
+## Compatibilidad evolutiva
+
+Las actualizaciones ordinarias de Paseo forman parte de la operación esperada. El manifiesto expresa el intervalo de distribución con evidencia disponible. Dentro de ese intervalo, los adaptadores existentes comprueban las interfaces públicas y las señales que requiere cada operación. El catálogo sigue descubriendo proveedores y modelos en cada host. Una capacidad opcional ausente degrada solo su función y conserva la lectura restante; si faltan garantías de autoridad, autorización o integridad, el efecto se bloquea con un motivo verificable.
+
+Las actualizaciones preservan configuraciones, historial, sesiones y journals. Las pruebas de actualización y reinicio comprueban los datos existentes y el comportamiento de los adaptadores. Se reduce la intervención del propietario a decisiones de confianza o autorizaciones que la plataforma exige. La [matriz de compatibilidad](COMPATIBILITY.md) distingue las versiones verificadas y las capacidades pendientes.
+
 ## Componentes
 - Provider catalog / Usage Manager: capacidades, auth disponible, ventanas, frescura, errores.
 - Smart Router: filtro elegibilidad y ranking determinista; razón y snapshot de decisión.
