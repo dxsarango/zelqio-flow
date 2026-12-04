@@ -36,7 +36,7 @@ function ProviderCatalog({ selection, changeSelection, openSettings }: { selecti
     return <SettingsSection title={provider.label}>
       <SettingsAction label={provider.id} actionLabel={t("resourceView.back")} onPress={() => select(undefined)} />
       <SettingsRow label={t(provider.enabled ? `providers.status.${provider.status}` : "resources.disabled")}
-        hint={config ? t(`options.use.${config.use}`) : t(configured ? "resourceView.unconfigured" : "flow.unknown")} />
+        hint={config ? t("resourceView.configuredUse", { value: t(`options.use.${config.use}`) }) : t(configured ? "resourceView.unconfigured" : "flow.unknown")} />
       {availability.isError ? <SettingsAction label={t("resourceView.probesUnavailable")} actionLabel={t("resources.retry")} onPress={() => void availability.refetch()} /> : null}
       {provider.models.length === 0 ? <SettingsRow label={t("resourceView.noModels")} /> : null}
       {provider.models.map(model => {
@@ -63,7 +63,8 @@ function ProviderCatalog({ selection, changeSelection, openSettings }: { selecti
   const row = (item: typeof providers[number]) => (
     <SettingsAction key={item.id} label={item.label} actionLabel={t("resourceView.inspect")}
       hint={[t(item.enabled ? `providers.status.${item.status}` : "resources.disabled"),
-        configured?.[item.id] ? t(`options.use.${configured[item.id].use}`) : ""].filter(Boolean).join(" · ")} onPress={() => select(item.id)} />
+        configured?.[item.id] ? t("resourceView.configuredUse", { value: t(`options.use.${configured[item.id].use}`) })
+          : t(configured ? "resourceView.unconfigured" : "flow.unknown")].join(" · ")} onPress={() => select(item.id)} />
   );
   return <SettingsSection title={t("providers.title")}>
     {loading ? <SettingsRow label={t("providers.loading")} /> : null}

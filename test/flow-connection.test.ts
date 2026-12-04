@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import contribute from "../index.server";
-import { flowAvailabilityRpc, flowConnectRpc, flowProjectsRpc, flowRunsPageRpc } from "../shared/flow-snapshots";
+import { flowAvailabilityRpc, flowConnectionRpc, flowConnectRpc, flowProjectsRpc, flowRunsPageRpc } from "../shared/flow-snapshots";
 import { zelqioSettings } from "../shared/settings";
 import { createMockServer } from "./mock-sdk";
 
@@ -36,9 +36,21 @@ describe("Flow connection and passive projections", () => {
 
   it("reads empty snapshots without creating storage", async () => {
     const mock = start();
+    expect(await mock.call(flowConnectionRpc, {})).toMatchObject({ ok: true, data: { connected: false } });
     expect(await mock.call(flowRunsPageRpc, {})).toMatchObject({ ok: true, data: { items: [], total: 0 } });
     expect(await mock.call(flowProjectsRpc, {})).toMatchObject({ ok: true, data: { projects: [] } });
     await expect(access(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reports that an open Flow screen needs to reconnect after a fresh runtime starts", async () => {
+    const mock = start();
+    expect(await mock.call(flowConnectRpc, {})).toMatchObject({ ok: true, data: { connected: true } });
+    expect(await mock.call(flowConnectionRpc, {})).toMatchObject({ ok: true, data: { connected: true } });
+    cleanup?.();
+    const restarted = start();
+    expect(await restarted.call(flowConnectionRpc, {})).toMatchObject({ ok: true, data: { connected: false } });
+    expect(await restarted.call(flowConnectRpc, {})).toMatchObject({ ok: true, data: { connected: true } });
+    expect(await restarted.call(flowConnectionRpc, {})).toMatchObject({ ok: true, data: { connected: true } });
   });
 
   it("serves a readable backup without repairing it until Flow connects", async () => {

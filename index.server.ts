@@ -36,7 +36,7 @@ import { routingPreviewRpc } from "./shared/routing-preview";
 import { modelFundingOf } from "./shared/settings";
 import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
-import { flowAvailabilityRpc, flowConnectRpc, flowEvidenceRpc, flowProjectsRpc, flowRunsGetRpc, flowRunsPageRpc } from "./shared/flow-snapshots";
+import { flowAvailabilityRpc, flowConnectionRpc, flowConnectRpc, flowEvidenceRpc, flowProjectsRpc, flowRunsGetRpc, flowRunsPageRpc } from "./shared/flow-snapshots";
 import { activityGetRpc } from "./shared/activity";
 import { localAvailabilityRpc } from "./shared/local-availability";
 import { localPolicyRpc } from "./shared/local-policy";
@@ -178,6 +178,7 @@ export default function contribute(server: PluginServerContext) {
   };
 
   let recovered: Promise<void> | undefined;
+  let runtimeConnected = false;
   let storageRecovery: "recovered_from_backup" | undefined;
   const ready = (paseo: PaseoApi) => {
     remember(paseo);
@@ -185,6 +186,7 @@ export default function contribute(server: PluginServerContext) {
       if (loaded.status === "recovered_from_backup") storageRecovery = loaded.status;
       await runs.recoverAfterRestart();
       await purgeWhenDue();
+      runtimeConnected = true;
     }).catch(error => {
       recovered = undefined;
       throw error;
@@ -259,6 +261,7 @@ export default function contribute(server: PluginServerContext) {
     return buildRunDetail(await runs.list(), input.id, Date.now);
   });
   const readFlowRuns = async () => (await runStore.snapshot()).runs;
+  handleZelqio(server, flowConnectionRpc, async () => ({ connected: runtimeConnected }));
   handleZelqio(server, flowConnectRpc, async (_input, { paseo }) => {
     await fresh(paseo);
     return { connected: true as const };
