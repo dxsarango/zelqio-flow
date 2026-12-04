@@ -1,4 +1,6 @@
-import { mkdtemp, rm, unlink } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { access, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,6 +19,35 @@ describe("local coordination lease journal", () => {
     journal = new CoordinationJournal(directory, policy, () => now);
   });
   afterEach(() => rm(directory, { recursive: true, force: true }));
+
+  it("preserves a corrupt lock and requires reconciliation before changing the journal", async () => {
+    const path = join(directory, "coordination-lease.lock.sqlite");
+    const damaged = Buffer.alloc(4096, 1);
+    await writeFile(path, damaged);
+    await expect(journal.acquire(startup)).rejects.toMatchObject({ code: "disabled" });
+    await expect(readFile(path)).resolves.toEqual(damaged);
+    await expect(access(join(directory, "coordination-lease.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("fails closed while another process holds the journal and recovers when that process exits", async () => {
+    const holder = spawn(process.execPath, ["-e", `
+      const { DatabaseSync } = require("node:sqlite");
+      const lock = new DatabaseSync(process.argv[1]);
+      lock.exec("BEGIN IMMEDIATE");
+      console.log("locked");
+      setInterval(() => {}, 1000);
+    `, join(directory, "coordination-lease.lock.sqlite")], { stdio: ["ignore", "pipe", "inherit"] });
+    const closed = once(holder, "close");
+    const ready = once(holder.stdout, "data").then(([output]) => output.toString().trim());
+    try {
+      expect(await Promise.race([ready, closed])).toBe("locked");
+      await expect(journal.acquire(startup)).rejects.toMatchObject({ code: "unavailable" });
+    } finally {
+      holder.kill();
+      await closed;
+    }
+    expect(await journal.acquire(startup)).toMatchObject({ status: "recorded", lease: { epoch: 1 } });
+  });
 
   it("persists progress and allows only one successor from the same epoch in this process", async () => {
     expect(await journal.acquire(startup)).toMatchObject({ status: "recorded", lease: { epoch: 1, expiresAt: 120 } });

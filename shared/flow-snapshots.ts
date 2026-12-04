@@ -8,6 +8,7 @@ import { runsGetRpc, runsPageRpc } from "./run-views";
 // The Flow UI polls stored snapshots. Keep the existing RPCs for callers that depend on their native refresh behavior.
 /** Attaches the runtime when a person opens Flow. Snapshot reads are independent of this command. */
 export const flowConnectRpc = defineZelqioRpc({ name: "flow.connect", input: z.strictObject({}), data: z.strictObject({ connected: z.literal(true) }) });
+export const flowConnectionRpc = defineZelqioRpc({ name: "flow.connection", input: z.strictObject({}), data: z.strictObject({ connected: z.boolean() }) });
 
 /** Refreshes only configured local models of the selected provider. */
 export const flowAvailabilityRpc = {

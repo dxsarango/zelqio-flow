@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { VersionedStore } from "./store";
+import { VersionedStore, withCoordinationJournalLock } from "./store";
 import { evaluateCoordinatorRecovery, planRecoveryRetry, type RecoveryRetry } from "./watchdog";
 
 const timestamp = z.number().int().nonnegative();
@@ -34,13 +34,13 @@ type Mutation = { status: "recorded"; lease: Lease } | { status: "blocked" };
 type RecoveryEvidence = Omit<Parameters<typeof evaluateCoordinatorRecovery>[0], "lease" | "now" | "retry">;
 
 /**
- * Models durable lease transitions in one process. The host-facing implementation still needs verified
- * reconciliation and an exclusive cross-process authority. This journal is not registered with Paseo.
+ * Serializes lease transitions across processes that share the journal directory on a local filesystem.
+ * Runtime effects still need to verify the current epoch at their own boundary.
  */
 export class CoordinationJournal {
   private readonly store: VersionedStore<Journal>;
 
-  constructor(directory: string, policy: z.input<typeof journalPolicy>, private readonly clock: () => number = Date.now) {
+  constructor(private readonly directory: string, policy: z.input<typeof journalPolicy>, private readonly clock: () => number = Date.now) {
     const initialPolicy = journalPolicy.parse(policy);
     this.store = new VersionedStore({
       dir: directory, name: "coordination-lease", version: 1, schema: journal,
@@ -49,7 +49,7 @@ export class CoordinationJournal {
   }
 
   read(): Promise<Journal> {
-    return this.store.update(current => ({ result: current }));
+    return withCoordinationJournalLock(this.directory, () => this.store.update(current => ({ result: current })));
   }
 
   acquire(input: {
@@ -59,7 +59,7 @@ export class CoordinationJournal {
     durationMs: number;
     recovery?: RecoveryEvidence & { provider: string };
   }): Promise<Mutation> {
-    return this.store.update<Mutation>(({ lease, retry, policy }) => {
+    return withCoordinationJournalLock(this.directory, () => this.store.update<Mutation>(({ lease, retry, policy }) => {
       const now = this.clock();
       if (!Number.isSafeInteger(input.durationMs) || input.durationMs < 1 || input.durationMs > policy.maxLeaseMs
         || input.expectedEpoch !== (lease?.epoch ?? 0) || (lease && (now < lease.expiresAt || input.checkpoint !== lease.checkpoint))) {
@@ -76,11 +76,11 @@ export class CoordinationJournal {
         agent: input.agent, epoch: input.expectedEpoch + 1, checkpoint: input.checkpoint,
         acquiredAt: now, progressedAt: now, expiresAt: now + input.durationMs,
       });
-    });
+    }));
   }
 
   advance(input: { agent: string; epoch: number; checkpoint: string; durationMs: number }): Promise<Mutation> {
-    return this.store.update<Mutation>(({ lease, policy }) => {
+    return withCoordinationJournalLock(this.directory, () => this.store.update<Mutation>(({ lease, policy }) => {
       const now = this.clock();
       if (!Number.isSafeInteger(input.durationMs) || input.durationMs < 1 || input.durationMs > policy.maxLeaseMs
         || !lease || lease.agent !== input.agent || lease.epoch !== input.epoch || now <= lease.progressedAt || now >= lease.expiresAt) {
@@ -88,7 +88,7 @@ export class CoordinationJournal {
       }
       const expiresAt = Math.max(lease.expiresAt, now + input.durationMs);
       return this.record(policy, { ...lease, checkpoint: input.checkpoint, progressedAt: now, expiresAt });
-    });
+    }));
   }
 
   /** Records one failed read or handoff result for the expired epoch, never a request to start an agent. */
@@ -97,7 +97,7 @@ export class CoordinationJournal {
     previousFailures: number;
     evidenceRef: string;
   }): Promise<RecoveryRetry | null> {
-    return this.store.update<RecoveryRetry | null>(({ lease, retry, policy }) => {
+    return withCoordinationJournalLock(this.directory, () => this.store.update<RecoveryRetry | null>(({ lease, retry, policy }) => {
       const now = this.clock();
       if (!reference.safeParse(input.evidenceRef).success || !lease || lease.epoch !== input.expectedEpoch || !Number.isSafeInteger(now) || now < lease.expiresAt
         || retry?.status === "exhausted" || (retry && now < retry.nextCheckAt)
@@ -106,7 +106,7 @@ export class CoordinationJournal {
       }
       const next = planRecoveryRetry(input.previousFailures + 1, now, policy.retryLimits);
       return { result: next, next: { policy, lease, retry: { ...next, evidenceRef: input.evidenceRef } } };
-    });
+    }));
   }
 
   private record(policy: Journal["policy"], candidate: Lease): { result: Mutation; next?: Journal } {

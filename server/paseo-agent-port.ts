@@ -1,5 +1,6 @@
 import type { PaseoApi } from "@getpaseo/client";
 import { relative, isAbsolute, sep } from "node:path";
+import { ZelqioError } from "../shared/errors";
 import type { AgentPort, AgentSnapshot } from "./run-manager";
 
 type TimelineEntry = { item?: { type?: string; text?: string; name?: string } };
@@ -96,10 +97,14 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
 
     async stop(agentId) {
       const handle = api().agents.ref(agentId);
-      const agent = (await handle.refresh())?.agent;
-      if (agent?.status === "running" || agent?.status === "initializing") {
-        // The plugin SDK's reload interrupts a live turn without archiving the native agent or its workspace.
+      const observe = async () => {
+        const agent = (await handle.refresh())?.agent;
+        if (!agent) throw new ZelqioError("unavailable", "Paseo could not confirm the state of the native agent.");
+        return Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing";
+      };
+      if (await observe()) {
         await handle.reload();
+        if (await observe()) throw new ZelqioError("unavailable", "Paseo still reports an active turn.");
       }
     },
 

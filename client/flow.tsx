@@ -1,10 +1,10 @@
-import { flowConnectRpc, flowProjectsRpc as projectsListRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
+import { flowConnectionRpc, flowConnectRpc, flowProjectsRpc as projectsListRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
 
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { type RunSummary } from "../shared/run-views";
@@ -24,6 +24,25 @@ function needsAttention(run: RunSummary) {
   return run.attention || run.stalled || run.outcome?.state === "needs_review" ||
     run.local?.state === "proposed" || run.local?.state === "postponed" ||
     ["blocked", "review", "manual", "remote_denied"].includes(run.delivery?.state ?? "");
+}
+
+function attentionMessage(run: RunSummary) {
+  if (run.local?.state === "proposed" || run.local?.state === "postponed") return "flow.modelApproval";
+  if (run.stalled) return "flow.stalled";
+  const delivery = run.delivery;
+  if (delivery && ["blocked", "review", "manual", "remote_denied"].includes(delivery.state)) {
+    switch (delivery.reason) {
+      case "integration_worktree_dirty": return "flow.deliveryReasons.integrationDirty";
+      case "sensitive_content": return "flow.deliveryReasons.sensitiveContent";
+      case "main_checkout": return "flow.deliveryReasons.mainCheckout";
+      case "operation_pending": return "flow.deliveryReasons.operationPending";
+    }
+    if (delivery.state === "review") return "flow.deliveryReview";
+    if (delivery.state === "manual") return "flow.deliveryReasons.manual";
+    if (delivery.state === "remote_denied") return "flow.deliveryReasons.remoteDenied";
+    return "flow.deliveryReasons.blocked";
+  }
+  return run.outcome?.state === "needs_review" ? "flow.outcomeReview" : "flow.actionNeeded";
 }
 
 function Overview({ openRun, compact, colors, project, setProject, openResources, openRuns }: {
@@ -59,8 +78,9 @@ function Overview({ openRun, compact, colors, project, setProject, openResources
   const observation = runs.data ? dates.format(new Date(runs.data.generatedAt)) : null;
   const active = (run: RunSummary) => run.status === "running" || run.status === "waiting_quota" || run.status === "queued";
   const groups = [
-    { key: "attention", items: items.filter(needsAttention) },
+    { key: "attention", items: items.filter(run => run.status !== "delivered" && needsAttention(run)) },
     { key: "current", items: items.filter(run => !needsAttention(run) && active(run)) },
+    { key: "recordedDeliveryFollowUp", items: items.filter(run => run.status === "delivered" && needsAttention(run)) },
     { key: "recent", items: items.filter(run => !needsAttention(run) && run.status === "delivered") },
   ] as const;
   const stats = [
@@ -92,11 +112,11 @@ function Overview({ openRun, compact, colors, project, setProject, openResources
                   {group.items.length > 6 ? <SettingsAction label={t("flow.groupLimit", { count: group.items.length })}
                     actionLabel={t("flow.runs")} onPress={openRuns} /> : null}
                   {group.items.slice(0, 6).map(run => {
-                    const pendingModel = run.local?.state === "proposed" || run.local?.state === "postponed";
-                    const note = pendingModel ? t("flow.modelApproval") : needsAttention(run)
-                      ? t(run.delivery?.state === "review" ? "flow.deliveryReview" : "flow.actionNeeded") : "";
+                    const followUp = group.key === "recordedDeliveryFollowUp";
+                    const note = group.key === "attention" || followUp ? t(attentionMessage(run)) : "";
+                    const status = followUp ? t("flow.agentCompleted") : t(`runs.status.${run.status}`);
                     return <SettingsAction key={run.id} label={run.title || run.id}
-                      hint={[t(`runs.status.${run.status}`), note, run.current?.provider, dates.format(new Date(run.updatedAt))].filter(Boolean).join(" · ")}
+                      hint={[status, note, run.current?.provider, dates.format(new Date(run.updatedAt))].filter(Boolean).join(" · ")}
                       actionLabel={t("flow.openRun")} onPress={() => openRun(run.id)} />;
                   })}
                 </SettingsSection>
@@ -120,14 +140,28 @@ function Overview({ openRun, compact, colors, project, setProject, openResources
 export function FlowScreen(props: PluginScreenProps) {
   const { t } = useTranslation(messages);
   const settings = useZelqioSettings();
+  const readConnection = useRpc(flowConnectionRpc);
   const connect = useRpc(flowConnectRpc);
+  const attemptedHost = useRef<string | null>(null);
   const connection = useQuery({
     queryKey: ["zelqio.flow.connect", props.host.id],
-    queryFn: async () => unwrapResult(await connect({})),
+    queryFn: async () => {
+      const initial = attemptedHost.current !== props.host.id;
+      attemptedHost.current = props.host.id;
+      const observed = unwrapResult(await readConnection({}));
+      return initial && !observed.connected ? unwrapResult(await connect({})) : observed;
+    },
     enabled: settings.status === "ready" && settings.values.onboardingCompleted,
     retry: false,
+    refetchInterval: 15_000,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
+  });
+  const reconnect = useMutation({
+    mutationFn: async () => {
+      unwrapResult(await connect({}));
+      await connection.refetch();
+    },
   });
   const [section, setSection] = useState<Section>("overview");
   const [project, setProject] = useState<string | null>(null);
@@ -162,8 +196,6 @@ export function FlowScreen(props: PluginScreenProps) {
   const content = (
     <ScrollView contentContainerStyle={{ padding: compact ? 16 : 24 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "600", marginBottom: 8 }}>{t(`flow.${section}`)}</Text>
-      {connection.isError ? <SettingsAction label={t("runs.unavailable")}
-        actionLabel={t("resources.retry")} onPress={() => void connection.refetch()} /> : null}
       {section === "overview" ? <Overview compact={compact} colors={colors} project={project} setProject={changeProject}
         openRun={id => { setRunId(id); setSection("runs"); }} openResources={() => navigate("resources")} openRuns={() => { setRunId(null); navigate("runs"); }} /> : null}
       {section === "runs" ? <>
@@ -189,6 +221,9 @@ export function FlowScreen(props: PluginScreenProps) {
           ))}
         </View>
       ))}
+      {!setup && (connection.isError || connection.data?.connected === false || reconnect.isError)
+        ? <SettingsAction label={t("flow.runtimeDisconnected")} actionLabel={t("flow.reconnect")}
+          disabled={reconnect.isPending} onPress={() => reconnect.mutate()} /> : null}
       {settingsVisited ? (
         <View style={{ flex: 1, display: !setup && section === "settings" ? "flex" : "none" }}
           accessibilityElementsHidden={setup || section !== "settings"} importantForAccessibility={setup || section !== "settings" ? "no-hide-descendants" : "auto"}>

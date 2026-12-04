@@ -1,5 +1,7 @@
 import { copyFile, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import { setTimeout } from "node:timers/promises";
 import type { ZodType } from "zod";
 import { ZelqioError } from "../shared/errors";
 
@@ -101,6 +103,37 @@ function parseEnvelope(text: string): Envelope | null {
 /** One operation queue per file in this process, so separate instances of the same store never interleave steps. */
 const queues = new Map<string, Promise<unknown>>();
 let unique = 0;
+
+/** Serialize lease journal operations across processes sharing a local state directory. */
+export async function withCoordinationJournalLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
+  const { DatabaseSync } = await import("node:sqlite");
+  await mkdir(directory, { recursive: true });
+  // The database holds only the lock. All participants must keep opening the same file.
+  const lock = new DatabaseSync(join(directory, "coordination-lease.lock.sqlite"), { timeout: 0 });
+  const deadline = performance.now() + 2_000;
+  try {
+    while (true) {
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        break;
+      } catch (error) {
+        const sqliteCode = error instanceof Error && "errcode" in error ? error.errcode : undefined;
+        if (sqliteCode === 11 || sqliteCode === 26) {
+          throw new ZelqioError("disabled", "Coordination lease lock requires offline reconciliation.");
+        }
+        // SQLITE_BUSY. The current writer may be running in this process.
+        if (sqliteCode !== 5) throw error;
+        if (performance.now() >= deadline) {
+          throw new ZelqioError("unavailable", "Coordination lease journal is busy.", { retryable: true });
+        }
+        await setTimeout(20);
+      }
+    }
+    return await operation();
+  } finally {
+    lock.close();
+  }
+}
 
 /**
  * Versioned JSON document with atomic replace, a one-step backup and corruption recovery.

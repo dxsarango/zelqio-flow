@@ -7,7 +7,7 @@ Foundation corresponde a S01 y G1. Advanced Orchestration corresponde a S02–S0
 
 ## Punto de recuperación
 
-**Relevo del 2 de diciembre de 2026.** Coordinación temporal asumida por instrucción del propietario. Claude quedó inactivo. Verificadas la reasignación del encargo a Junie Lite y su entrega local `f8dec3c`. La sesión raíz requirió relevo manual. S11-T09 documenta el candidato, los controles de integración, el gate de habilitación y el modo efectivo Ask per task. S08-T04 mantiene su implementación visual pendiente. [Evidencia del relevo](../docs/evidence/S11-local-policy-handoff.md) · [Decisión de alcance](../docs/adr/S11-local-execution-policy.md).
+**Relevo del 2 de diciembre de 2026.** Coordinación temporal asumida por instrucción del propietario. Claude quedó inactivo. Verificadas la reasignación del encargo a Junie Lite y su entrega local `f8dec3c`. La sesión raíz requirió relevo manual. El código de S11-T09 está integrado en `ab22a3e` mediante el PR #155. La habilitación sigue pendiente de validación y aprobación explícita. La instalación habitual conserva Ask per task. [Evidencia del relevo](../docs/evidence/S11-local-policy-handoff.md) · [Decisión de alcance](../docs/adr/S11-local-execution-policy.md).
 
 
 Verificado el 2026-11-26. G0 aprobado condicionalmente y G1 cerrado. S01 y S02 completas. El [PR #24](https://github.com/dxsarango/zelqio-flow/pull/24) integró S02-T04 en `8afd8f4`. El [PR #25](https://github.com/dxsarango/zelqio-flow/pull/25) cerró G2 en `8dcc063` y habilitó S03. S00-T06–T08 conservan sus bloqueos.
@@ -45,6 +45,8 @@ La autorización temporal de revisión diferida terminó al regresar el propieta
 | S04-T01, compositor nativo | `4002d3e8b973c322fb70880ff461cb66c90031b7` | Integración observada por el propietario en New Workspace y aceptada para el SHA indicado. El diseño visual definitivo sigue pendiente. [PR #31](https://github.com/dxsarango/zelqio-flow/pull/31) |
 
 **Revisión integral de UI/UX (S08-T04).**
+
+El propietario validó las siete superficies con datos reales el 4 de diciembre de 2026 en la instalación habitual de Paseo, SHA `8af2603ed93eaff7396a12c5faf67166330b9259`. S08-T04 sigue en curso para completar el handoff y validar la segunda iteración. Los cambios visuales sustanciales requieren aprobación previa de la propuesta. La recuperación automática en frío del PR #156 conserva su bloqueo independiente.
 
 - Mostrar indicadores visuales de cuotas y agrupar proveedores y ventanas de consumo en una vista compacta. Distinguir proveedores principales, auxiliares y desactivados. Mantener plegados por defecto los proveedores no disponibles y los detalles técnicos.
 - Mejorar jerarquía, espaciado y aprovechamiento del espacio. Unificar la navegación del setup y el dashboard.

@@ -473,7 +473,8 @@ describe("privacy of the local state", () => {
     const WRITES = new Set(["writeFile", "appendFile", "createWriteStream", "copyFile", "rename", "mkdir", "rm", "unlink", "open", "truncate", "cp"]);
     const writers = (await sources()).filter(item => {
       const imported = [...item.text.matchAll(/import\s*\{([^}]*)\}\s*from\s*"node:fs(?:\/promises)?"/g)].flatMap(match => match[1].split(",").map(part => part.trim().split(/\s+as\s+/)[0]));
-      return imported.some(entry => WRITES.has(entry)) || /import\s+\*\s+as\s+\w+\s+from\s*"node:fs/.test(item.text);
+      return imported.some(entry => WRITES.has(entry)) || /import\s+\*\s+as\s+\w+\s+from\s*"node:fs/.test(item.text)
+        || item.text.includes('"node:sqlite"');
     }).map(item => name(item.file)).sort();
     // git-delivery.ts only creates the directory of a Git worktree and removes its own temporary Git index; it never stores prompts or results.
     expect(writers).toEqual(["server/git-delivery.ts", "server/retention.ts", "server/store.ts"]);
