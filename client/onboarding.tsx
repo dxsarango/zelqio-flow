@@ -138,13 +138,99 @@ function Card({ theme, children }: { theme: Theme; children: ReactNode }) {
   );
 }
 
+function StepIndex({ theme, compact, current, onSelect }: { theme: Theme; compact: boolean; current: number; onSelect(index: number): void }) {
+  const { t } = useTranslation(messages);
+  const c = theme.colors;
+  const selectable = (index: number) => index <= current;
+
+  if (compact) {
+    return (
+      <View style={{ flexDirection: "row", marginTop: 12 }}>
+        {STEPS.map((name, index) => {
+          const active = index === current;
+          const visited = index < current;
+          return (
+            <Pressable
+              key={name}
+              accessibilityRole="button"
+              accessibilityLabel={t(`setup.steps.${name}`)}
+              accessibilityState={{ selected: active, disabled: index > current }}
+              disabled={index > current}
+              onPress={() => {
+                if (selectable(index)) onSelect(index);
+              }}
+              style={{ flex: 1, paddingVertical: 8, paddingHorizontal: 2 }}
+            >
+              <View
+                style={{
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: active ? c.accent : visited ? c.foregroundMuted : c.border,
+                  opacity: index > current ? 0.5 : 1,
+                }}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+      {STEPS.map((name, index) => {
+        const active = index === current;
+        const visited = index < current;
+        return (
+          <Pressable
+            key={name}
+            accessibilityRole="button"
+            accessibilityLabel={t(`setup.steps.${name}`)}
+            accessibilityState={{ selected: active, disabled: index > current }}
+            disabled={index > current}
+            onPress={() => {
+              if (selectable(index)) onSelect(index);
+            }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              paddingVertical: 6,
+              paddingHorizontal: 12,
+              borderRadius: 16,
+              borderWidth: 1,
+              borderColor: active ? c.accent : c.border,
+              backgroundColor: active ? c.accent : visited ? c.surface2 : c.surface1,
+              opacity: index > current ? 0.5 : 1,
+            }}
+          >
+            <View
+              style={{
+                width: 20,
+                height: 20,
+                borderRadius: 10,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: active ? c.accentForeground : c.border,
+              }}
+            >
+              <Text style={{ color: active ? c.accent : c.foregroundMuted, fontSize: 12 }}>{index + 1}</Text>
+            </View>
+            <Text style={{ color: active ? c.accentForeground : c.foreground }}>{t(`setup.steps.${name}`)}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 /** Providers the user selected earlier that Paseo no longer reports; kept visible so they are never replaced silently. */
 function missingProviders(draft: ZelqioSettings, catalog: ProviderCatalogData): string[] {
   const known = new Set(catalog.providers.map((p) => p.id));
   return Object.keys(draft.providers).filter((id) => !known.has(id));
 }
 
-export function OnboardingScreen({ theme, layout }: PluginScreenProps) {
+export function OnboardingScreen({ theme, layout, onComplete, onClose }: PluginScreenProps & { onComplete?: () => void; onClose?: () => void }) {
   const { t } = useTranslation(messages);
   const store = useZelqioSettings();
   const { catalog, loading: catalogLoading, failed: catalogFailed, retry } = useCatalog();
@@ -179,6 +265,7 @@ export function OnboardingScreen({ theme, layout }: PluginScreenProps) {
       <Text accessibilityRole="header" style={{ ...text, fontSize: 20, fontWeight: "600" }}>
         {t("setup.title")}
       </Text>
+      {onClose ? <Button theme={theme} label={t("flow.backToSettings")} onPress={onClose} /> : null}
       <Text style={{ ...muted, marginTop: 8 }}>{t("notice.effects")}</Text>
       {body}
     </ScrollView>
@@ -219,7 +306,10 @@ export function OnboardingScreen({ theme, layout }: PluginScreenProps) {
     if (revision === null || !catalog) return;
     // Re-validate right before saving; never persist a configuration the catalog contradicts.
     if (hasErrors(validateSettings(candidate, catalog)) || !required.every((r) => confirmed.includes(r))) return;
-    if (await store.save(candidate, revision)) setDone(true);
+    if (await store.save(candidate, revision)) {
+      setDone(true);
+      onComplete?.();
+    }
   }
 
   const providerRows = (cat: ProviderCatalogData) => (
@@ -246,8 +336,11 @@ export function OnboardingScreen({ theme, layout }: PluginScreenProps) {
 
   return frame(
     <View style={{ marginTop: 16 }}>
-      <Text style={muted}>{t("setup.stepOf", { current: step + 1, total: STEPS.length })}</Text>
-      <Text accessibilityRole="header" style={{ ...text, fontSize: 16, fontWeight: "600", marginTop: 4 }}>
+      <StepIndex theme={theme} compact={layout.compact} current={step} onSelect={setStep} />
+      {layout.compact ? (
+        <Text style={{ ...muted, marginTop: 8 }}>{t("setup.stepOf", { current: step + 1, total: STEPS.length })}</Text>
+      ) : null}
+      <Text accessibilityRole="header" style={{ ...text, fontSize: 16, fontWeight: "600", marginTop: 8 }}>
         {t(`setup.steps.${stepName}`)}
       </Text>
 

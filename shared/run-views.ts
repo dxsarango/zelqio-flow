@@ -3,7 +3,7 @@ import { capability } from "./roles";
 import { defineZelqioRpc } from "./rpc";
 import { runLocalAuthorization, runStatus } from "./runs";
 import { effectiveValues } from "./scoped-settings";
-import { projectKey } from "./settings";
+import { projectKey, sessionOverride } from "./settings";
 
 const reference = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/);
 const epoch = z.number().int().nonnegative();
@@ -97,6 +97,7 @@ export const runsPageRpc = defineZelqioRpc({
 });
 
 const runDetailData = z.strictObject({
+  requested: sessionOverride.optional(),
   ...runSummary.shape,
   local: localSummary.extend({ objective: text(300), acceptance: text(500), files: z.array(text(200)).max(20) }).nullable(),
   prompt: excerpt(runViewLimits.prompt),
