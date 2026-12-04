@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Linking, View } from "react-native";
 import type { CatalogProvider } from "../shared/providers";
+import { normalizeProjectKey } from "../shared/scoped-settings";
 import { unwrapResult } from "../shared/rpc";
 import { STRATEGIES, type ZelqioSettings } from "../shared/settings";
 import { deliveriesDecideRpc, runsCancelRpc, runsListRpc } from "../shared/runs";
@@ -144,7 +145,7 @@ export function UsageSection() {
   );
 }
 
-export function RunsSection() {
+export function RunsSection({ project = null }: { project?: string | null } = {}) {
   const { t, locale } = useTranslation(messages);
   const read = useRpc(runsListRpc);
   const stop = useRpc(runsCancelRpc);
@@ -166,7 +167,8 @@ export function RunsSection() {
     run.status === "running" && run.stall
       ? t("runs.stalled", { minutes: Math.max(1, Math.floor((Date.now() - run.stall.lastProgressAt) / 60_000)) })
       : run.attention ? t("runs.takeover") : "";
-  const list = groupRunsUnderParents([...(runs.data?.runs ?? [])].sort((a, b) => b.createdAt - a.createdAt)).slice(0, 20);
+  const visible = (runs.data?.runs ?? []).filter(run => !project || (run.projectKey ?? normalizeProjectKey(run.cwd)) === project);
+  const list = groupRunsUnderParents(visible.sort((a, b) => b.createdAt - a.createdAt)).slice(0, 20);
   return (
     <SettingsSection title={t("runs.title")} testID="zelqio-runs">
       {runs.isPending ? <SettingsRow label={t("runs.loading")} /> : null}

@@ -168,6 +168,23 @@ export class VersionedStore<T> {
     return this.enqueue(() => this.loadNow(options?.backupOnly ? "backup" : "all"));
   }
 
+  /** Reads a display snapshot from the primary or its backup without changing storage or write state. */
+  snapshot(): Promise<T> {
+    return this.enqueue(async () => {
+      const mainText = await this.fs.readFile(this.path());
+      const main = this.decode(mainText);
+      if (main === "newer") throw new ZelqioError("disabled", "Stored data was written by a newer version.");
+      if (main) return main.data;
+
+      const backupText = await this.fs.readFile(this.path(".bak"));
+      const backup = this.decode(backupText);
+      if (backup === "newer") throw new ZelqioError("disabled", "Stored data was written by a newer version.");
+      if (backup) return backup.data;
+      if (mainText !== null || backupText !== null) throw new ZelqioError("disabled", "Stored state requires reconciliation.");
+      return this.options.defaults();
+    });
+  }
+
   private async loadNow(repair: "all" | "backup" | "none" = "all"): Promise<LoadResult<T>> {
     await this.fs.mkdir(this.options.dir);
     this.checked = true;

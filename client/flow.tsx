@@ -1,4 +1,4 @@
-import { flowProjectsRpc as projectsListRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
+import { flowConnectRpc, flowProjectsRpc as projectsListRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
 
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
@@ -120,6 +120,15 @@ function Overview({ openRun, compact, colors, project, setProject, openResources
 export function FlowScreen(props: PluginScreenProps) {
   const { t } = useTranslation(messages);
   const settings = useZelqioSettings();
+  const connect = useRpc(flowConnectRpc);
+  const connection = useQuery({
+    queryKey: ["zelqio.flow.connect", props.host.id],
+    queryFn: async () => unwrapResult(await connect({})),
+    enabled: settings.status === "ready" && settings.values.onboardingCompleted,
+    retry: false,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+  });
   const [section, setSection] = useState<Section>("overview");
   const [project, setProject] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
@@ -153,6 +162,8 @@ export function FlowScreen(props: PluginScreenProps) {
   const content = (
     <ScrollView contentContainerStyle={{ padding: compact ? 16 : 24 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "600", marginBottom: 8 }}>{t(`flow.${section}`)}</Text>
+      {connection.isError ? <SettingsAction label={t("runs.unavailable")}
+        actionLabel={t("resources.retry")} onPress={() => void connection.refetch()} /> : null}
       {section === "overview" ? <Overview compact={compact} colors={colors} project={project} setProject={changeProject}
         openRun={id => { setRunId(id); setSection("runs"); }} openResources={() => navigate("resources")} openRuns={() => { setRunId(null); navigate("runs"); }} /> : null}
       {section === "runs" ? <>

@@ -1,8 +1,21 @@
+import { z } from "zod";
+import { localAvailabilityRpc } from "./local-availability";
+import { defineZelqioRpc } from "./rpc";
 import { evidencePreviewRpc } from "./evidence-preview";
 import { projectsListRpc } from "./local-state";
 import { runsGetRpc, runsPageRpc } from "./run-views";
 
 // The Flow UI polls stored snapshots. Keep the existing RPCs for callers that depend on their native refresh behavior.
+/** Attaches the runtime when a person opens Flow. Snapshot reads are independent of this command. */
+export const flowConnectRpc = defineZelqioRpc({ name: "flow.connect", input: z.strictObject({}), data: z.strictObject({ connected: z.literal(true) }) });
+
+/** Refreshes only configured local models of the selected provider. */
+export const flowAvailabilityRpc = {
+  ...localAvailabilityRpc,
+  name: "zelqio.flow.availability",
+  input: z.strictObject({ provider: z.string().min(1).max(200) }),
+};
+
 export const flowRunsPageRpc = { ...runsPageRpc, name: "zelqio.flow.runs.page" };
 export const flowRunsGetRpc = { ...runsGetRpc, name: "zelqio.flow.runs.get" };
 export const flowEvidenceRpc = { ...evidencePreviewRpc, name: "zelqio.flow.evidence" };

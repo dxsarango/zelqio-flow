@@ -1,9 +1,8 @@
-import { flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
+import { flowAvailabilityRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
 
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { localAvailabilityRpc } from "../shared/local-availability";
 import { unwrapResult } from "../shared/rpc";
 import { modelFundingOf } from "../shared/settings";
 import { dateFormatter } from "./format";
@@ -19,14 +18,14 @@ function ProviderCatalog({ selection, changeSelection, openSettings }: { selecti
   const { t, locale } = useTranslation(messages);
   const { catalog, loading, failed, retry } = useCatalog();
   const settings = useZelqioSettings();
-  const read = useRpc(localAvailabilityRpc);
+  const read = useRpc(flowAvailabilityRpc);
   const { selected, showInactive } = selection;
   const select = (value?: string) => changeSelection({ ...selection, selected: value });
   const provider = catalog?.providers.find(item => item.id === selected);
   const configured = settings.status === "ready" ? settings.values.providers : undefined;
   const availability = useQuery({
-    queryKey: ["zelqio.flow.localAvailability"],
-    queryFn: async () => unwrapResult(await read({})),
+    queryKey: ["zelqio.flow.localAvailability", selected],
+    queryFn: async () => unwrapResult(await read({ provider: selected ?? "" })),
     enabled: !!provider,
     refetchInterval: 30_000,
     retry: false,

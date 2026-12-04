@@ -45,7 +45,7 @@ export function RunIndex({ project, changeProject, filters, changeFilters, open 
   const dates = dateFormatter(locale, "short");
   if (operations) return <>
     <SettingsSection title=""><SettingsAction label={t("runInspector.operations")} actionLabel={t("flow.back")} onPress={() => setOperations(false)} /></SettingsSection>
-    <RunsSection />
+    <RunsSection project={project} />
   </>;
   return <SettingsSection title="">
     <SettingsSelect label={t("flow.scope")} value={project ?? ""} options={options} onValueChange={value => changeProject(value || null)} />
