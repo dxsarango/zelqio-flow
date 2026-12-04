@@ -1,3 +1,4 @@
+import { flowProjectsRpc as projectsListRpc } from "../shared/flow-snapshots";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings, useTranslation } from "@getpaseo/plugin/client";
 import {
@@ -9,9 +10,9 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { ZelqioError } from "../shared/errors";
-import { projectsListRpc, stateDeleteRpc, stateExportRpc, statePurgeRpc } from "../shared/local-state";
+import { stateDeleteRpc, stateExportRpc, statePurgeRpc } from "../shared/local-state";
 import { unwrapResult } from "../shared/rpc";
 import { resolveSettings } from "../shared/scoped-settings";
 import type { ProviderCatalogData } from "../shared/providers";
@@ -38,6 +39,10 @@ import { IssueList, useCatalog, useZelqioSettings } from "./settings-common";
 import { messages } from "./translations";
 
 type Props = PluginSurfaceProps;
+
+const CATEGORIES = ["general", "providers", "roles", "modes", "git", "projects", "scopes", "retention", "about"] as const;
+type CategoryId = (typeof CATEGORIES)[number];
+type ActiveCategory = CategoryId | "index";
 
 function slug(label: string): string {
   const base = label.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
@@ -349,14 +354,19 @@ function ModelChooser({ provider, authorized, onChange }: {
   );
 }
 
-export function SettingsScreen({ theme, layout }: Props) {
+export function SettingsScreen({ theme, layout, categoryRequest }: Props & { categoryRequest?: { category: "providers" } }) {
   const { t } = useTranslation(messages);
   const store = useZelqioSettings();
   const { catalog, failed: catalogFailed, retry } = useCatalog();
   const [draft, setDraft] = useState<ZelqioSettings | null>(null);
   const [confirmedElevated, setConfirmedElevated] = useState(false);
+  const [active, setActive] = useState<ActiveCategory>(layout.compact ? "index" : "general");
   const revision = store.status === "ready" || store.status === "invalid" ? store.revision : null;
   const c = theme.colors;
+
+  useEffect(() => {
+    if (categoryRequest) setActive(categoryRequest.category);
+  }, [categoryRequest]);
 
   useEffect(() => {
     setDraft(store.status === "ready" ? store.values : null);
@@ -399,109 +409,157 @@ export function SettingsScreen({ theme, layout }: Props) {
     set({ providers: { ...draft.providers, [id]: { ...(draft.providers[id] ?? { use: "off" as const, funding: "subscription" as const }), ...change } } });
   const providerIds = [...new Set([...(catalog?.providers.map((p) => p.id) ?? []), ...Object.keys(draft.providers)])];
 
-  return wrap(
-    <View>
-      <Text accessibilityRole="header" style={{ color: c.foreground, fontSize: 20, fontWeight: "600" }}>{t("prefs.title")}</Text>
-      <Text style={{ color: c.foregroundMuted, marginTop: 8 }}>{t("notice.effects")}</Text>
+  const renderSection = (id: CategoryId) => {
+    switch (id) {
+      case "general":
+        return (
+          <SettingsSection title={t("prefs.sections.general")}>
+            <SettingsRow label={t(saved.onboardingCompleted ? "prefs.setupDone" : "prefs.setupPending")} hint={t("prefs.setupHint")} />
+            <SettingsSelect
+              label={t("prefs.automaticEffort")}
+              hint={t("prefs.automaticEffortHint")}
+              value={draft.automaticEffort}
+              options={(["low", "medium", "high"] as const).map((level) => ({ value: level, label: t(`options.effort.${level}`) }))}
+              onValueChange={(automaticEffort) => set({ automaticEffort })}
+            />
+            <SettingsSwitch label={t("prefs.nativePermissionReview")} hint={t("prefs.nativePermissionReviewHint")} value={draft.nativePermissionReview} onValueChange={(nativePermissionReview) => set({ nativePermissionReview })} />
+            <SettingsSwitch label={t("prefs.preventSleep")} hint={t("prefs.preventSleepHint")} value={draft.power.preventSleep} onValueChange={(preventSleep) => set({ power: { preventSleep } })} />
+          </SettingsSection>
+        );
+      case "providers":
+        return (
+          <SettingsSection title={t("prefs.sections.providers")}>
+            {catalogFailed ? <SettingsAction label={t("state.catalogUnavailable")} actionLabel={t("state.retry")} onPress={retry} /> : null}
+            {providerIds.map((id) => {
+              const entry = catalog?.providers.find((p) => p.id === id);
+              const cur = draft.providers[id] ?? { use: "off" as const, funding: "subscription" as const };
+              const usable = !!entry && entry.enabled && entry.status === "ready";
+              return (
+                <View key={id}>
+                  <SettingsSelect
+                    label={entry?.label ?? id}
+                    hint={entry ? t("providers.summary", { status: t(`providers.status.${entry.status}`), count: entry.models.length }) : undefined}
+                    value={cur.use}
+                    options={PROVIDER_USES.filter((u) => u === "off" || usable || cur.use === u).map((u) => ({ value: u, label: t(`options.use.${u}`) }))}
+                    onValueChange={(use) => setProvider(id, { use })}
+                  />
+                  {cur.use !== "off" ? (
+                    <SettingsSelect
+                      label={`${entry?.label ?? id} · ${t("setup.sources.funding")}`}
+                      value={cur.funding}
+                      options={FUNDINGS.map((f) => ({ value: f, label: t(`options.funding.${f}`) }))}
+                      onValueChange={(funding) => setProvider(id, { funding })}
+                    />
+                  ) : null}
+                  {cur.use !== "off" && entry ? (
+                    <ModelChooser provider={entry} authorized={cur.models} onChange={(models) => setProvider(id, { models })} />
+                  ) : null}
+                </View>
+              );
+            })}
+            <SettingsSwitch label={t("prefs.optIn")} hint={t("prefs.optInHint")} value={draft.consumptionOptIn} onValueChange={(consumptionOptIn) => set({ consumptionOptIn })} />
+            <SettingsSelect
+              label={t("prefs.strategy")}
+              hint={t(`options.hint.strategy.${draft.strategy}`)}
+              value={draft.strategy}
+              options={STRATEGIES.map((s) => ({ value: s, label: t(`options.strategy.${s}`) }))}
+              onValueChange={(strategy) => set({ strategy })}
+            />
+          </SettingsSection>
+        );
+      case "roles":
+        return (
+          <SettingsSection title={t("prefs.sections.roles")}>
+            <RolesEditor theme={theme} catalog={catalog} />
+          </SettingsSection>
+        );
+      case "modes":
+        return (
+          <SettingsSection title={t("prefs.sections.modes")}>
+            <SettingsSelect
+              label={t("prefs.mode")}
+              hint={t(`options.hint.mode.${draft.mode}`)}
+              value={draft.mode}
+              options={MODES.map((m) => ({ value: m, label: t(`options.mode.${m}`) }))}
+              onValueChange={(mode) => set({ mode })}
+            />
+          </SettingsSection>
+        );
+      case "git":
+        return (
+          <SettingsSection title={t("prefs.sections.git")}>
+            <SettingsSelect
+              label={t("prefs.workflow")}
+              hint={t(`options.hint.workflow.${draft.git.workflow}`)}
+              value={draft.git.workflow}
+              options={WORKFLOWS.map((w) => ({ value: w, label: t(`options.workflow.${w}`) }))}
+              onValueChange={(workflow) => set({ git: { workflow } })}
+            />
+          </SettingsSection>
+        );
+      case "projects":
+        return (
+          <SettingsSection title={t("prefs.sections.projects")}>
+            <SettingsSelect
+              label={t("prefs.remote")}
+              hint={`${t(`options.hint.remote.${draft.remoteAuthorization}`)} ${t("prefs.remoteHint")}`}
+              value={draft.remoteAuthorization}
+              options={REMOTE_AUTHORIZATIONS.map((r) => ({ value: r, label: t(`options.remote.${r}`) }))}
+              onValueChange={(remoteAuthorization) => set({ remoteAuthorization })}
+            />
+          </SettingsSection>
+        );
+      case "scopes":
+        return (
+          <SettingsSection title={t("prefs.sections.scopes")}>
+            <ProjectOverrides draft={draft} set={set} theme={theme} />
+          </SettingsSection>
+        );
+      case "retention":
+        return (
+          <SettingsSection title={t("prefs.sections.retention")}>
+            <LocalData draft={draft} set={set} theme={theme} dirty={dirty} />
+          </SettingsSection>
+        );
+      case "about":
+        return (
+          <SettingsSection title={t("prefs.sections.about")}>
+            <Text style={{ color: c.foregroundMuted }}>{t("prefs.aboutPrivacy")}</Text>
+          </SettingsSection>
+        );
+    }
+  };
 
-      <SettingsSection title={t("prefs.sections.general")}>
-        <SettingsRow label={t(saved.onboardingCompleted ? "prefs.setupDone" : "prefs.setupPending")} hint={t("prefs.setupHint")} />
-        <SettingsSelect
-          label={t("prefs.automaticEffort")}
-          hint={t("prefs.automaticEffortHint")}
-          value={draft.automaticEffort}
-          options={(["low", "medium", "high"] as const).map((level) => ({ value: level, label: t(`options.effort.${level}`) }))}
-          onValueChange={(automaticEffort) => set({ automaticEffort })}
-        />
-        <SettingsSwitch label={t("prefs.nativePermissionReview")} hint={t("prefs.nativePermissionReviewHint")} value={draft.nativePermissionReview} onValueChange={(nativePermissionReview) => set({ nativePermissionReview })} />
-        <SettingsSwitch label={t("prefs.preventSleep")} hint={t("prefs.preventSleepHint")} value={draft.power.preventSleep} onValueChange={(preventSleep) => set({ power: { preventSleep } })} />
-      </SettingsSection>
+  const index = (
+    <View accessibilityLabel={t("prefs.categories")} style={{ width: layout.compact ? "100%" : 200 }}>
+      <Text accessibilityRole="header" style={{ color: c.foreground, fontWeight: "600", marginBottom: 8 }}>{t("prefs.categories")}</Text>
+      {CATEGORIES.map((id) => {
+        const selected = active === id;
+        const label = t(`prefs.sections.${id}`);
+        return (
+          <Pressable
+            key={id}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ selected }}
+            onPress={() => setActive(id)}
+            style={{
+              paddingVertical: 8,
+              paddingHorizontal: 10,
+              borderRadius: 6,
+              backgroundColor: selected ? c.surface2 : "transparent",
+            }}
+          >
+            <Text style={{ color: selected ? c.accent : c.foreground, fontWeight: selected ? "600" : "400" }}>{label}</Text>
+          </Pressable>
+        );
+      })}
+      {dirty ? <Text style={{ color: c.statusWarning, marginTop: 8 }}>{t("prefs.unsaved")}</Text> : null}
+    </View>
+  );
 
-      <SettingsSection title={t("prefs.sections.providers")}>
-        {catalogFailed ? <SettingsAction label={t("state.catalogUnavailable")} actionLabel={t("state.retry")} onPress={retry} /> : null}
-        {providerIds.map((id) => {
-          const entry = catalog?.providers.find((p) => p.id === id);
-          const cur = draft.providers[id] ?? { use: "off" as const, funding: "subscription" as const };
-          const usable = !!entry && entry.enabled && entry.status === "ready";
-          return (
-            <View key={id}>
-              <SettingsSelect
-                label={entry?.label ?? id}
-                hint={entry ? t("providers.summary", { status: t(`providers.status.${entry.status}`), count: entry.models.length }) : undefined}
-                value={cur.use}
-                options={PROVIDER_USES.filter((u) => u === "off" || usable || cur.use === u).map((u) => ({ value: u, label: t(`options.use.${u}`) }))}
-                onValueChange={(use) => setProvider(id, { use })}
-              />
-              {cur.use !== "off" ? (
-                <SettingsSelect
-                  label={`${entry?.label ?? id} · ${t("setup.sources.funding")}`}
-                  value={cur.funding}
-                  options={FUNDINGS.map((f) => ({ value: f, label: t(`options.funding.${f}`) }))}
-                  onValueChange={(funding) => setProvider(id, { funding })}
-                />
-              ) : null}
-              {cur.use !== "off" && entry ? (
-                <ModelChooser provider={entry} authorized={cur.models} onChange={(models) => setProvider(id, { models })} />
-              ) : null}
-            </View>
-          );
-        })}
-        <SettingsSwitch label={t("prefs.optIn")} hint={t("prefs.optInHint")} value={draft.consumptionOptIn} onValueChange={(consumptionOptIn) => set({ consumptionOptIn })} />
-        <SettingsSelect
-          label={t("prefs.strategy")}
-          hint={t(`options.hint.strategy.${draft.strategy}`)}
-          value={draft.strategy}
-          options={STRATEGIES.map((s) => ({ value: s, label: t(`options.strategy.${s}`) }))}
-          onValueChange={(strategy) => set({ strategy })}
-        />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.roles")}>
-        <RolesEditor theme={theme} catalog={catalog} />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.modes")}>
-        <SettingsSelect
-          label={t("prefs.mode")}
-          hint={t(`options.hint.mode.${draft.mode}`)}
-          value={draft.mode}
-          options={MODES.map((m) => ({ value: m, label: t(`options.mode.${m}`) }))}
-          onValueChange={(mode) => set({ mode })}
-        />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.git")}>
-        <SettingsSelect
-          label={t("prefs.workflow")}
-          hint={t(`options.hint.workflow.${draft.git.workflow}`)}
-          value={draft.git.workflow}
-          options={WORKFLOWS.map((w) => ({ value: w, label: t(`options.workflow.${w}`) }))}
-          onValueChange={(workflow) => set({ git: { workflow } })}
-        />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.projects")}>
-        <SettingsSelect
-          label={t("prefs.remote")}
-          hint={`${t(`options.hint.remote.${draft.remoteAuthorization}`)} ${t("prefs.remoteHint")}`}
-          value={draft.remoteAuthorization}
-          options={REMOTE_AUTHORIZATIONS.map((r) => ({ value: r, label: t(`options.remote.${r}`) }))}
-          onValueChange={(remoteAuthorization) => set({ remoteAuthorization })}
-        />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.scopes")}>
-        <ProjectOverrides draft={draft} set={set} theme={theme} />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.retention")}>
-        <LocalData draft={draft} set={set} theme={theme} dirty={dirty} />
-      </SettingsSection>
-
-      <SettingsSection title={t("prefs.sections.about")}>
-        <Text style={{ color: c.foregroundMuted }}>{t("prefs.aboutPrivacy")}</Text>
-      </SettingsSection>
-
+  const footer = (
+    <>
       <IssueList issues={issues} catalog={catalog} color={c.statusDanger} warningColor={c.statusWarning} />
       {needsConfirm ? (
         <SettingsSwitch
@@ -525,6 +583,55 @@ export function SettingsScreen({ theme, layout }: Props) {
         onPress={() => void store.save(candidate, store.revision)}
       />
       <SettingsAction label={t("prefs.discard")} actionLabel={t("prefs.discard")} disabled={!dirty} onPress={() => setDraft(saved)} />
+    </>
+  );
+
+  const back = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("prefs.back")}
+      onPress={() => setActive("index")}
+      style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 10, marginBottom: 8, borderRadius: 6, borderWidth: 1, borderColor: c.border }}
+    >
+      <Text style={{ color: c.foreground }}>{t("prefs.back")}</Text>
+    </Pressable>
+  );
+
+  // Every category stays mounted so local UI state (such as the role draft) survives switching.
+  const sections = CATEGORIES.map((id) => {
+    const visible = id === active;
+    return (
+      <View
+        key={id}
+        style={{ display: visible ? "flex" : "none" }}
+        accessibilityElementsHidden={!visible}
+        importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
+      >
+        {renderSection(id)}
+      </View>
+    );
+  });
+
+  return wrap(
+    <View>
+      <Text accessibilityRole="header" style={{ color: c.foreground, fontSize: 20, fontWeight: "600" }}>{t("prefs.title")}</Text>
+      <Text style={{ color: c.foregroundMuted, marginTop: 8 }}>{t("notice.effects")}</Text>
+
+      {layout.compact ? (
+        <View style={{ marginTop: 16 }}>
+          {active === "index" ? index : back}
+          {sections}
+          {active === "index" ? null : footer}
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", gap: 20, marginTop: 16 }}>
+          {index}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            {sections}
+            {footer}
+          </View>
+        </View>
+      )}
     </View>,
   );
 }

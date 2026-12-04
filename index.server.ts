@@ -33,8 +33,10 @@ import { statusRpc } from "./shared/status";
 import { powerCancelSuspendRpc, powerStateRpc, type PowerState } from "./shared/power";
 import { usageListRpc } from "./shared/usage";
 import { routingPreviewRpc } from "./shared/routing-preview";
+import { modelFundingOf } from "./shared/settings";
 import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
+import { flowAvailabilityRpc, flowConnectRpc, flowEvidenceRpc, flowProjectsRpc, flowRunsGetRpc, flowRunsPageRpc } from "./shared/flow-snapshots";
 import { activityGetRpc } from "./shared/activity";
 import { localAvailabilityRpc } from "./shared/local-availability";
 import { localPolicyRpc } from "./shared/local-policy";
@@ -183,7 +185,10 @@ export default function contribute(server: PluginServerContext) {
       if (loaded.status === "recovered_from_backup") storageRecovery = loaded.status;
       await runs.recoverAfterRestart();
       await purgeWhenDue();
-    }).catch(() => undefined);
+    }).catch(error => {
+      recovered = undefined;
+      throw error;
+    });
     return recovered;
   };
 
@@ -204,7 +209,6 @@ export default function contribute(server: PluginServerContext) {
 
   handleZelqio(server, statusRpc, getStatus);
   handleZelqio(server, providersListRpc, async (_input, { paseo }) => {
-    remember(paseo);
     const catalog = await readCatalog(paseoSnapshotSource(paseo));
     if (catalog.snapshotHash !== catalogHash) {
       catalogHash = catalog.snapshotHash;
@@ -212,9 +216,8 @@ export default function contribute(server: PluginServerContext) {
     }
     return catalog;
   });
-  handleZelqio(server, usageListRpc, (_input, { paseo }) => usage.read(() => remember(paseo).providers.listUsage()));
+  handleZelqio(server, usageListRpc, (_input, { paseo }) => usage.read(() => paseo.providers.listUsage()));
   handleZelqio(server, routingPreviewRpc, async (input, { paseo }) => {
-    remember(paseo);
     const preferences = await readSettings();
     if (!preferences) throw new ZelqioError("unavailable", "Routing preferences are unavailable.");
     const catalog = await readCatalog(paseoSnapshotSource(paseo));
@@ -255,6 +258,13 @@ export default function contribute(server: PluginServerContext) {
     await fresh(paseo);
     return buildRunDetail(await runs.list(), input.id, Date.now);
   });
+  const readFlowRuns = async () => (await runStore.snapshot()).runs;
+  handleZelqio(server, flowConnectRpc, async (_input, { paseo }) => {
+    await fresh(paseo);
+    return { connected: true as const };
+  });
+  handleZelqio(server, flowRunsPageRpc, async input => buildRunPage(await readFlowRuns(), input, Date.now));
+  handleZelqio(server, flowRunsGetRpc, async input => buildRunDetail(await readFlowRuns(), input.id, Date.now));
   handleZelqio(server, powerStateRpc, async (_input, { paseo }) => {
     await ready(paseo);
     return powerView();
@@ -269,11 +279,15 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // Read-only: projects what the run record already holds. No GitHub, no commands, no writes.
-  handleZelqio(server, evidencePreviewRpc, async (input, { paseo }) => {
-    await ready(paseo);
-    const run = (await runs.list()).find(item => item.id === input.runId);
+  const readEvidence = (records: Awaited<ReturnType<typeof runs.list>>, runId: string) => {
+    const run = records.find(item => item.id === runId);
     if (!run) throw new ZelqioError("not_found", "The run does not exist.");
     return projectRunEvidence(run, Date.now) ?? { available: false, reason: "no_candidate" } as const;
+  };
+  handleZelqio(server, flowEvidenceRpc, async input => readEvidence(await readFlowRuns(), input.runId));
+  handleZelqio(server, evidencePreviewRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    return readEvidence(await runs.list(), input.runId);
   });
 
   // Read-only: projects only the run records the plugin holds. The only caller input is an optional limit.
@@ -290,6 +304,15 @@ export default function contribute(server: PluginServerContext) {
       .flatMap(([provider, setting]) => Object.entries(setting.availability ?? {}).map(([model, { probeUrl }]) => ({ provider, model, probeUrl })));
     const models = await Promise.all(probes.map(({ provider, model, probeUrl }) => availability.check(provider, model, probeUrl)));
     return { models, events: availability.events() };
+  });
+  handleZelqio(server, flowAvailabilityRpc, async ({ provider }) => {
+    const saved = await readSettings();
+    const config = saved && Object.hasOwn(saved.providers, provider) ? saved.providers[provider] : undefined;
+    if (!config || config.use === "off") return { models: [], events: [] };
+    const probes = Object.entries(config.availability ?? {}).filter(([model]) =>
+      modelFundingOf(config, model) === "local" && (config.models?.includes(model) ?? true));
+    const models = await Promise.all(probes.map(([model, { probeUrl }]) => availability.check(provider, model, probeUrl)));
+    return { models, events: availability.events().filter(event => event.provider === provider && models.some(model => model.model === event.model)) };
   });
   // Read-only: reports the configured local policy and the grants already recorded for its window.
   handleZelqio(server, localPolicyRpc, async () => {
@@ -336,16 +359,20 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     return runs.maintain(() => deleteLocalState({ directory, store: runStore, attempts }));
   });
-  handleZelqio(server, projectsListRpc, async (_input, { paseo }) => {
-    await ready(paseo);
+  const readProjects = async (paseo: PaseoApi, records: Awaited<ReturnType<typeof runs.list>>) => {
     const known = new Map<string, string | null>();
-    for (const run of await runs.list()) known.set(run.projectKey ?? normalizeProjectKey(run.cwd), null);
+    for (const run of records) known.set(run.projectKey ?? normalizeProjectKey(run.cwd), null);
     // Paseo's own projects add a readable name; if it cannot be asked, the projects of earlier runs still show.
     for (const entry of await paseo.workspaces.list().then(result => result.entries, () => [])) {
       known.set(normalizeProjectKey(entry.projectRootPath), entry.projectDisplayName);
     }
     const projects = [...known].filter(([key]) => key.length <= 400).sort(([a], [b]) => a.localeCompare(b)).slice(0, 200);
     return { projects: projects.map(([key, name]) => ({ key, name })) };
+  };
+  handleZelqio(server, flowProjectsRpc, async (_input, { paseo }) => readProjects(paseo, await readFlowRuns()));
+  handleZelqio(server, projectsListRpc, async (_input, { paseo }) => {
+    await ready(paseo);
+    return readProjects(paseo, await runs.list());
   });
 
   // With Automatic on in the native New Agent / New Workspace screens, Zelqio chooses the model at creation.
@@ -381,7 +408,7 @@ export default function contribute(server: PluginServerContext) {
     await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined);
   });
   const timer = setInterval(() => {
-    if (latest) void runs.tick().then(syncPower).then(purgeWhenDue).catch(() => undefined);
+    if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
   }, TICK_MS);
   timer.unref?.();
 

@@ -131,6 +131,7 @@ export function buildRunDetail(runs: RunRecord[], id: string, clock: () => numbe
   const summary = summarizeRun(run);
   return {
     ...summary,
+    ...(run.overrides ? { requested: run.overrides } : {}),
     local: run.local && summary.local
       ? { ...summary.local, objective: clipped(run.local.objective, 300), acceptance: clipped(run.local.acceptance, 500),
         files: (run.local.files ?? []).map(file => clipped(file, 200)) }
