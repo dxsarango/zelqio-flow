@@ -36,7 +36,8 @@ it("exposes a closed agent's persistence without treating it as archived", async
 
 it("stops the live turn without reopening an idle or closed session", async () => {
   const refresh = vi.fn()
-    .mockResolvedValueOnce({ agent: { status: "running" } })
+    .mockResolvedValueOnce({ agent: { status: "idle", activeTurn: { turnId: "live" } } })
+    .mockResolvedValueOnce({ agent: { status: "idle" } })
     .mockResolvedValueOnce({ agent: { status: "idle" } })
     .mockResolvedValueOnce({ agent: { status: "closed" } });
   const reload = vi.fn(async () => null);
@@ -44,6 +45,14 @@ it("stops the live turn without reopening an idle or closed session", async () =
   const port = paseoAgentPort(() => api);
   for (const id of ["running-agent", "idle-agent", "closed-agent"]) await port.stop(id);
   expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it("rejects a stop when Paseo still reports an active turn after reload", async () => {
+  const refresh = vi.fn(async () => ({ agent: { status: "running" } }));
+  const reload = vi.fn(async () => null);
+  const api = { agents: { ref: () => ({ refresh, reload }) } } as unknown as PaseoApi;
+  await expect(paseoAgentPort(() => api).stop("running-agent")).rejects.toMatchObject({ code: "unavailable" });
+  expect(refresh).toHaveBeenCalledTimes(2);
 });
 
 it("never asks Paseo for an agent without a provider and a model", async () => {
