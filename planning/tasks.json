@@ -2470,8 +2470,8 @@
       ],
       "role": "UI Developer",
       "risk": "medium",
-      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Etapa de revisión integral de la interfaz: navegación (Resumen, Ejecuciones, Agentes, Recursos, Ajustes), dashboard compacto, cuotas visuales, historial expandible, estados diferenciados, Markdown, traducciones, menos desplazamiento y compatibilidad compacta, de escritorio y con los temas de Paseo. Diseño y auditoría aprobados por el propietario el 2026-11-30 (docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md): la implementación visual aún no está autorizada y se cierra solo con evidencia funcional y visual y la aceptación del propietario en Paseo",
-      "status": "todo",
+      "acceptance": "Resultado funcional o bloqueo honesto, preview/PR/diff según modo. Revisión integral de navegación, dashboard, cuotas, historial, estados, Markdown, traducciones y adaptación a los diseños y temas de Paseo. Primera iteración validada por el propietario en la instalación habitual. El cierre requiere completar el alcance de docs/ux/Zelqio-Flow-S08-T04-HANDOFF-UIUX-v1.0.md y validar la segunda iteración. Los cambios visuales sustanciales requieren aprobación previa de su propuesta.",
+      "status": "in_progress",
       "evidence": [
         {
           "kind": "approval",
@@ -2480,7 +2480,7 @@
           "sha": "b7783b69e8ce4c9922c79aaee83954f6f028abc5",
           "date": "2026-12-01",
           "notes": "Aprobadas las siete superficies (Overview, Runs, Agents, Resources, Settings, Setup y compositor nativo), el sistema de diseño, las correcciones AUD-001 a AUD-016 y la inclusión de EXT-01 a EXT-18 en la revisión inicial de alcance; documentos versionados en docs/ux sin cambios",
-          "limitations": "Es una aprobación de diseño, no de un candidato implementado; la implementación visual no está autorizada y S08-T04 sigue en todo"
+          "limitations": "En esa fecha solo se aprobó el diseño."
         },
         {
           "kind": "approval",
@@ -2489,12 +2489,30 @@
           "sha": "b51f0858eb9565d26425de331d4440e2f9aee0f1",
           "date": "2026-12-01",
           "notes": "Los contratos que el rediseño consumirá ya existen en el backend: runs.page, runs.get, activity.get, evidence.preview, deliveries.decide, power.state, power.cancelSuspend, preferOrder y memoria de agotamiento; documentados en docs/ux/FEATURES-FOR-DESIGN.md",
-          "limitations": "Sin implementación visual (no autorizada)"
+          "limitations": "El PR #136 documentó los contratos disponibles en esa fecha."
+        },
+        {
+          "kind": "approval",
+          "command": "Validación del propietario en la instalación habitual de Paseo, Engram #99",
+          "result": "PASS",
+          "sha": "8af2603ed93eaff7396a12c5faf67166330b9259",
+          "date": "2026-12-04",
+          "notes": "El propietario revisó y aceptó la primera iteración con datos reales en Shell y Overview, Runs, Agents, Resources, Settings, Setup y Composer. Lectura posterior de Settings confirmó Pull request, Ask per project y consumo desactivado.",
+          "limitations": "S08-T04 sigue abierta. La aprobación cubre el SHA instalado y la primera iteración. La recuperación automática en frío del PR #156 sigue bloqueada por separado."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check",
+          "result": "PASS",
+          "sha": "73e5df38a92fa0602aa1d06527636827afec9acc",
+          "date": "2026-12-04",
+          "notes": "Typecheck y lint correctos. Vitest: 1.040 pruebas aprobadas y siete omitidas, en 69 archivos aprobados y uno omitido. Evidencia del árbol funcional anterior al commit de planificación.",
+          "limitations": "Verificación local en Windows. Revisión independiente, CI protegida y validación del incremento sobre el candidato de entrega siguen pendientes."
         }
       ],
-      "owner": null,
-      "branch": null,
-      "pr": null,
+      "owner": "orchestrator",
+      "branch": "fix/flow-runtime-safety",
+      "pr": 157,
       "blockers": []
     },
     {
@@ -3515,7 +3533,7 @@
       "role": "Senior Developer",
       "risk": "high",
       "acceptance": "Concesión individual acotada y revocable al despacho, contador persistente, entrega solo local y revisión independiente. Habilitación únicamente con autoridad verificable, confinamiento efectivo, aprobación explícita, CI protegida sobre el SHA exacto y verificación funcional.",
-      "status": "in_progress",
+      "status": "awaiting_validation",
       "evidence": [
         {
           "kind": "real",
@@ -3525,14 +3543,22 @@
           "date": "2026-12-02",
           "notes": "Reasignación natural Claude a Junie Lite y entrega Git local verificadas. Relevo manual de la raíz autorizado por el propietario.",
           "limitations": "La sesión coordinadora raíz no era un run gestionado; sin sucesión automática ni schedule vigente. Ver docs/evidence/S11-local-policy-handoff.md."
+        },
+        {
+          "kind": "remote",
+          "command": "GitHub PR #155 y git log de la base de la instalación",
+          "result": "PASS",
+          "sha": "ab22a3e301f945a96187ca4fd5f581cb7f6d0249",
+          "date": "2026-12-04",
+          "notes": "Integración de código verificada en main. La instalación aprobada en 8af2603 incluye ese commit y conserva Ask per task.",
+          "limitations": "La fusión acredita la integración de código. Siguen pendientes la autorización verificable al despacho, la revocación, el confinamiento efectivo y la aprobación explícita de habilitación."
         }
       ],
       "owner": "orchestrator",
       "branch": "fix/local-policy-review",
-      "pr": null,
+      "pr": 155,
       "blockers": [
-        "Integración de seguridad pendiente de aprobación explícita del propietario en Smart Review.",
-        "Habilitación pendiente de garantías verificadas de autorización, herramientas y aislamiento durante el turno. Mantener Ask per task."
+        "Habilitación pendiente de garantías verificadas de autorización, herramientas y aislamiento durante el turno, CI protegida sobre el SHA exacto, validación funcional y aprobación explícita. Mantener Ask per task."
       ]
     }
   ]
