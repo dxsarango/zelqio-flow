@@ -117,9 +117,15 @@ export async function withCoordinationJournalLock<T>(directory: string, operatio
         lock.exec("BEGIN IMMEDIATE");
         break;
       } catch (error) {
+        const sqliteCode = error instanceof Error && "errcode" in error ? error.errcode : undefined;
+        if (sqliteCode === 11 || sqliteCode === 26) {
+          throw new ZelqioError("disabled", "Coordination lease lock requires offline reconciliation.");
+        }
         // SQLITE_BUSY. The current writer may be running in this process.
-        if (!(error instanceof Error) || !("errcode" in error) || error.errcode !== 5) throw error;
-        if (performance.now() >= deadline) throw new ZelqioError("unavailable", "Coordination lease journal is busy.");
+        if (sqliteCode !== 5) throw error;
+        if (performance.now() >= deadline) {
+          throw new ZelqioError("unavailable", "Coordination lease journal is busy.", { retryable: true });
+        }
         await setTimeout(20);
       }
     }

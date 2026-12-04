@@ -55,6 +55,14 @@ it("rejects a stop when Paseo still reports an active turn after reload", async 
   expect(refresh).toHaveBeenCalledTimes(2);
 });
 
+it("keeps an unverified native stop pending when Paseo cannot observe the agent", async () => {
+  const refresh = vi.fn(async () => null);
+  const reload = vi.fn(async () => null);
+  const api = { agents: { ref: () => ({ refresh, reload }) } } as unknown as PaseoApi;
+  await expect(paseoAgentPort(() => api).stop("unverified-agent")).rejects.toMatchObject({ code: "unavailable" });
+  expect(reload).not.toHaveBeenCalled();
+});
+
 it("never asks Paseo for an agent without a provider and a model", async () => {
   const create = vi.fn(async () => ({ id: "agent-1" }));
   const api = { agents: { create } } as unknown as PaseoApi;

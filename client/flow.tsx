@@ -3,8 +3,8 @@ import { flowConnectionRpc, flowConnectRpc, flowProjectsRpc as projectsListRpc, 
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { type RunSummary } from "../shared/run-views";
@@ -142,17 +142,26 @@ export function FlowScreen(props: PluginScreenProps) {
   const settings = useZelqioSettings();
   const readConnection = useRpc(flowConnectionRpc);
   const connect = useRpc(flowConnectRpc);
+  const attemptedHost = useRef<string | null>(null);
   const connection = useQuery({
     queryKey: ["zelqio.flow.connect", props.host.id],
     queryFn: async () => {
+      const initial = attemptedHost.current !== props.host.id;
+      attemptedHost.current = props.host.id;
       const observed = unwrapResult(await readConnection({}));
-      return observed.connected ? observed : unwrapResult(await connect({}));
+      return initial && !observed.connected ? unwrapResult(await connect({})) : observed;
     },
     enabled: settings.status === "ready" && settings.values.onboardingCompleted,
     retry: false,
     refetchInterval: 15_000,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
+  });
+  const reconnect = useMutation({
+    mutationFn: async () => {
+      unwrapResult(await connect({}));
+      await connection.refetch();
+    },
   });
   const [section, setSection] = useState<Section>("overview");
   const [project, setProject] = useState<string | null>(null);
@@ -187,8 +196,6 @@ export function FlowScreen(props: PluginScreenProps) {
   const content = (
     <ScrollView contentContainerStyle={{ padding: compact ? 16 : 24 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "600", marginBottom: 8 }}>{t(`flow.${section}`)}</Text>
-      {connection.isError ? <SettingsAction label={t("runs.unavailable")}
-        actionLabel={t("resources.retry")} onPress={() => void connection.refetch()} /> : null}
       {section === "overview" ? <Overview compact={compact} colors={colors} project={project} setProject={changeProject}
         openRun={id => { setRunId(id); setSection("runs"); }} openResources={() => navigate("resources")} openRuns={() => { setRunId(null); navigate("runs"); }} /> : null}
       {section === "runs" ? <>
@@ -214,6 +221,9 @@ export function FlowScreen(props: PluginScreenProps) {
           ))}
         </View>
       ))}
+      {!setup && (connection.isError || connection.data?.connected === false || reconnect.isError)
+        ? <SettingsAction label={t("flow.runtimeDisconnected")} actionLabel={t("flow.reconnect")}
+          disabled={reconnect.isPending} onPress={() => reconnect.mutate()} /> : null}
       {settingsVisited ? (
         <View style={{ flex: 1, display: !setup && section === "settings" ? "flex" : "none" }}
           accessibilityElementsHidden={setup || section !== "settings"} importantForAccessibility={setup || section !== "settings" ? "no-hide-descendants" : "auto"}>
