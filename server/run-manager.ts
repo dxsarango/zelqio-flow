@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
-import { runsState, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState } from "../shared/runs";
+import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState } from "../shared/runs";
 import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } from "../shared/scoped-settings";
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
@@ -23,7 +23,7 @@ import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from ".
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
 import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
 import { compileTaskGraph } from "./task-graph";
-import { preferIndependent } from "./independent-review";
+import { preferIndependent, reviewIsIndependent } from "./independent-review";
 
 /** What a coordinator (or the owner) can read about the authority of a root run. */
 export interface AuthorityReport {
@@ -663,6 +663,39 @@ export class RunManager {
       await this.requireAuthority(parent!);
       if (TERMINAL.has(child.status)) return child;
       return this.stopRun(child);
+    });
+  }
+
+  /**
+   * The coordinator attests the verdict of one delegated review for one exact candidate commit. The server checks what it can:
+   * the coordinator's authority, that the review is its own delivered review task, and that the task was assigned this commit
+   * (its prompt names it). Independence is derived here from the real providers of the work and of the review, never declared.
+   */
+  recordReview(coordinatorAgentId: string, input: { reviewTask: string; sha: string; verdict: "approved" | "changes_requested" }): Promise<RunReview> {
+    return this.exclusive(async () => {
+      const runs = await this.list();
+      const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
+      if (!parent) throw new ZelqioError("not_found", "Only the coordinator of a run can record a review.");
+      const review = runs.find(run => run.id === input.reviewTask && run.parentRunId === parent.id);
+      if (!review || review.capability !== "review") throw new ZelqioError("not_found", "That is not a delegated review task of this run.");
+      if (review.status !== "delivered") throw new ZelqioError("invalid_input", "The review task has not finished.");
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
+      if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
+      await this.requireAuthority(parent);
+      const reviewer = review.current;
+      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && WRITERS.has(run.capability))]
+        .flatMap(run => (run.current ? [{ provider: run.current.provider, model: run.current.model }] : []));
+      const recorded: RunReview = {
+        sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
+        independent: !!reviewer && reviewIsIndependent(authors, { provider: reviewer.provider, model: reviewer.model }),
+      };
+      await this.deps.store.update(state => {
+        const next = state.runs.map(run => run.id === parent.id
+          ? { ...run, reviews: [...(run.reviews ?? []).filter(entry => !(entry.sha === recorded.sha && entry.reviewerRunId === recorded.reviewerRunId)), recorded].slice(-8) }
+          : run);
+        return { result: undefined, next: runsState.parse({ runs: next }) };
+      });
+      return recorded;
     });
   }
 

@@ -28,6 +28,8 @@ export interface DelegationPort {
   }): Promise<ChildSummary>;
   children(coordinatorAgentId: string): Promise<ChildSummary[]>;
   cancel(coordinatorAgentId: string, childId: string): Promise<ChildSummary>;
+  /** Records the coordinator's verdict of one finished review task for one exact commit. Independence is derived by the server. */
+  recordReview(coordinatorAgentId: string, input: { reviewTask: string; sha: string; verdict: "approved" | "changes_requested" }): Promise<{ independent: boolean }>;
   /** Read-only: whether this agent is the confirmed coordinator of a live run, and whether its checkout can host work. */
   authority(coordinatorAgentId: string): Promise<AuthorityReport>;
 }
@@ -70,6 +72,24 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
           return { text: `Delegated ${child.id} (${child.status}).`, structuredContent: child };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not delegate the task." };
+        }
+      },
+    }),
+    defineAgentTool({
+      name: "zelqio_review",
+      title: "Record a review verdict",
+      description: "After a delegated review task has finished and you read its result, record its verdict for the exact commit it was asked to review (the task's instructions must name the full commit hash). Zelqio Flow decides whether the review counts as independent from the real providers; a change to the commit makes the verdict stale.",
+      input: z.strictObject({
+        reviewTask: reference,
+        sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+        verdict: z.enum(["approved", "changes_requested"]),
+      }),
+      async execute(input, { agent }) {
+        try {
+          const recorded = await port.recordReview(agent.id, input);
+          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent (the reviewer is not from a different provider than every author).", structuredContent: recorded };
+        } catch (error) {
+          return { isError: true, text: error instanceof Error ? error.message : "Could not record the review." };
         }
       },
     }),

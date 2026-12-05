@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessIndependence, countsAsIndependent, preferIndependent, selectReviewer } from "../server/independent-review";
+import { assessIndependence, countsAsIndependent, preferIndependent, reviewEvidence, reviewIsIndependent, selectReviewer } from "../server/independent-review";
 
 const claude = { provider: "claude", model: "opus" };
 const claudeOther = { provider: "claude", model: "sonnet" };
@@ -44,5 +44,23 @@ describe("independent review", () => {
     expect(preferIndependent([claude, codex], [claude, codex, free])).toEqual([free, claude, codex]);
     expect(preferIndependent([claude], [claude])).toEqual([claude]);
     expect(preferIndependent([claude], [])).toEqual([]);
+  });
+
+  it("derives the evidence of one exact commit from its recorded reviews", () => {
+    const sha = "a".repeat(40), other = "b".repeat(40);
+    const approved = { sha, verdict: "approved" as const, independent: true };
+    expect(reviewEvidence(undefined, sha)).toBe("unknown");
+    expect(reviewEvidence([approved], sha)).toBe("passed");
+    expect(reviewEvidence([approved], other)).toBe("unknown");
+    expect(reviewEvidence([{ ...approved, independent: false }], sha)).toBe("missing");
+    expect(reviewEvidence([approved, { ...approved, verdict: "changes_requested" }], sha)).toBe("failed");
+    expect(reviewEvidence([{ ...approved, independent: false }, approved], sha)).toBe("passed");
+  });
+
+  it("is independent only against every author and never without one", () => {
+    expect(reviewIsIndependent([claude, claudeOther], codex)).toBe(true);
+    expect(reviewIsIndependent([claude, codex], codex)).toBe(false);
+    expect(reviewIsIndependent([claude], claudeOther)).toBe(false);
+    expect(reviewIsIndependent([], codex)).toBe(false);
   });
 });

@@ -46,3 +46,21 @@ export function preferIndependent<T extends ReviewTarget>(authors: readonly Revi
   return candidates.map((candidate, index) => ({ candidate, index, level: authors.length ? level(candidate) : 0 }))
     .sort((a, b) => a.level - b.level || a.index - b.index).map(entry => entry.candidate);
 }
+
+export type ReviewEvidence = "passed" | "failed" | "missing" | "unknown";
+
+/**
+ * What the recorded reviews say about one exact candidate. Only a review of this very commit counts, so a new candidate starts with
+ * no evidence. A change request on it fails the evidence; an approval counts as independent only when the server derived it as such.
+ */
+export function reviewEvidence(reviews: ReadonlyArray<{ sha: string; verdict: "approved" | "changes_requested"; independent: boolean }> | undefined, candidate: string): ReviewEvidence {
+  const own = (reviews ?? []).filter(review => review.sha === candidate);
+  if (!own.length) return "unknown";
+  if (own.some(review => review.verdict === "changes_requested")) return "failed";
+  return own.some(review => review.independent) ? "passed" : "missing";
+}
+
+/** Whether a review by `reviewer` of work by `authors` is independent: a different provider than every author, and at least one author. */
+export function reviewIsIndependent(authors: readonly ReviewTarget[], reviewer: ReviewTarget): boolean {
+  return authors.length > 0 && authors.every(author => countsAsIndependent(author, reviewer));
+}

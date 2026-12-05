@@ -2516,6 +2516,14 @@
           "date": "2026-12-05",
           "notes": "Una revisión delegada que depende de otras tareas se enruta preferentemente a un proveedor distinto del autor entre los destinos que el router ya permite (solo reordena: no añade ni autoriza). Sin otro proveedor autorizado, la revisión continúa en el mismo y se evalúa como limitada. Una ejecución que continúa conserva su destino.",
           "limitations": "La decisión de entrega no consume esta señal: la revisión independiente sigue acreditándose solo por la ruta diferida existente, porque aún no hay una revisión ligada al SHA candidato. Sin validación en uso real."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/delegation.test.ts, test/independent-review.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "La decisión de entrega acredita la revisión independiente de la ruta diferida solo con una revisión registrada para el SHA exacto del candidato: el coordinador (con autoridad confirmada) la registra con zelqio_review sobre una tarea de revisión suya ya entregada cuyo encargo nombra ese commit; el servidor deriva la independencia comparando proveedores reales de todos los autores y del revisor. Un candidato nuevo no tiene evidencia, una petición de cambios la falla y una revisión del mismo proveedor queda como limitada. La concesión diferida sola ya no basta.",
+          "limitations": "La aprobación es una atestación del coordinador sobre el resultado del revisor; el servidor no puede comprobar que el revisor leyó ese commit más allá de que su encargo lo nombra. Solo se aplica a la ruta diferida de Smart Review y a la ejecución raíz que entrega. El escenario con GitHub real (test/smart-review-sandbox.test.ts) se actualizó pero no se ejecutó. Un campo nuevo opcional en el registro de la ejecución: una versión anterior rechazaría ese registro sin reescribirlo. Sin validación en uso real."
         }
       ],
       "owner": null,
