@@ -1669,6 +1669,14 @@
           "date": "2026-11-28",
           "notes": "delegate rechaza una capacidad que el rol elegido no declara y no crea ejecución hija",
           "limitations": "Falta restringir por rol en la herramienta MCP más allá de este control"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/delegation.test.ts (privilegio mínimo)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Privilegio mínimo comprobado: solo el coordinador raíz con autoridad verificada delega y cancela; la identidad sale del vínculo agente-run, nunca de un rol declarado. Un agente delegado con cualquiera de los siete roles integrados no puede delegar, cancelar ni leer las tareas del coordinador; un coordinador sin autoridad confirmada no cancela. Las consultas de solo lectura (status, wait) quedan acotadas a las tareas del propio coordinador.",
+          "limitations": "Pruebas automatizadas con dobles; sin cambios de producción (el control ya existía y queda fijado por pruebas). Sin validación en uso real con agentes gestionados."
         }
       ],
       "owner": "orchestrator",

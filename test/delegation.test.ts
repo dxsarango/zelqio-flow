@@ -10,6 +10,8 @@ import { VersionedStore } from "../server/store";
 import { runsState, type RunRecord } from "../shared/runs";
 import type { ProviderCatalogData } from "../shared/providers";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
+import { BUILTIN_ROLE_IDS } from "../shared/roles";
+import { resolveRoles } from "../server/roles";
 
 const START = Date.parse("2026-11-27T12:00:00Z");
 
@@ -142,6 +144,26 @@ describe("delegation to native agents", () => {
     expect([await status(a.id), await status(b.id)]).toEqual(["failed", "failed"]);
     expect((await manager.list()).find(run => run.id === a.id)?.error).toMatch(/cycle/);
     expect(await status(first.id)).toBe("running");
+  });
+
+  it.each(BUILTIN_ROLE_IDS)("gives a delegated %s no authority to delegate, cancel or read the tasks of its coordinator", async role => {
+    const { agentId } = await root();
+    const entry = resolveRoles({}).find(candidate => candidate.id === role)!;
+    const worker = await manager.delegate(agentId, { title: "Work", prompt: "Work", role, capability: entry.capabilities[0] });
+    const sibling = await manager.delegate(agentId, { title: "Sibling", prompt: "Sibling", role: "reviewer", capability: "review" });
+    const workerAgent = worker.current!.agentId;
+    await expect(manager.delegate(workerAgent, { title: "More", prompt: "More" })).rejects.toThrow(/coordinator/);
+    await expect(manager.cancelChild(workerAgent, sibling.id)).rejects.toThrow("not found");
+    expect(await manager.children(workerAgent)).toEqual([]);
+    expect(await status(sibling.id)).not.toBe("cancelled");
+  });
+
+  it("does not stop a delegated task for a coordinator whose authority is not confirmed", async () => {
+    const { agentId } = await root();
+    const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
+    Object.assign(paseo.agents.get(agentId)!, { provider: undefined, sessionId: undefined });
+    await expect(manager.cancelChild(agentId, child.id)).rejects.toThrow("authority is not confirmed");
+    expect(await status(child.id)).not.toBe("cancelled");
   });
 
   it("reassigns a coordinator that lost its agent, keeps its children and gives the replacement their report", async () => {
