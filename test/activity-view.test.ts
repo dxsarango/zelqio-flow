@@ -4,7 +4,7 @@ import type { ActivityData } from "../shared/activity";
 
 const freshness = { status: "fresh", ageMs: 0, maxAgeMs: 1 } as const;
 const run = (over: Partial<ActivityData["runs"][number]> = {}): ActivityData["runs"][number] => ({
-  id: "run-1", parentRunId: null, childRunIds: [], role: "developer", status: "running", attention: false, stalled: false,
+  id: "run-1", parentRunId: null, childRunIds: [], dependsOn: [], role: "developer", status: "running", attention: false, stalled: false,
   deliveryState: null, outcome: null, attempts: 1, provider: "a", lastEvent: null, history: {}, createdAt: 1, updatedAt: 2, ...over,
 });
 const data = (runs: ActivityData["runs"], providers: ActivityData["providers"] = []): ActivityData =>
