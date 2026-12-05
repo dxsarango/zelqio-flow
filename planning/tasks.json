@@ -1895,6 +1895,14 @@
           "date": "2026-12-05",
           "notes": "La superficie Agents aprobada consume activity.get: estancada, requiere atención y reintentada por ejecución, último evento y actividad/cuota por proveedor, solo ids y estados; si falla, conserva los datos registrados y lo indica. EN/ES.",
           "limitations": "Implementación y pruebas de la lógica de proyección; sin validación visual ni funcional del propietario ni revisión del render en un host real. Sin árbol de relaciones, grafo ni DAG (pendientes en S08-T04)."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (1096 pruebas aprobadas, 7 omitidas); client/agent-topology.ts, client/agents-screen.tsx, test/agent-topology.test.ts, activity.get con dependsOn",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Agents implementa el diseño aprobado del handoff v1.0 (sección 5.3): árbol expandible por proyecto, inspector con Resumen, Relaciones y Actividad, y grafo complementario de solo lectura con aristas de delegación continuas y de dependencia discontinuas, leyenda y alternativa textual (pestaña Relaciones). Solo se dibujan relaciones registradas; padres o dependencias fuera de la vista se listan como no disponibles. activity.get expone dependsOn (solo ids) para las aristas de dependencia. Reasignaciones separadas de los agentes activos. EN/ES.",
+          "limitations": "Implementación y pruebas de la lógica de proyección y del modelo; sin validación visual ni funcional del propietario. Pan/zoom del grafo no implementado (desplazamiento horizontal). El render no se ha observado en un host real hasta que el propietario revise el candidato."
         }
       ],
       "owner": "orchestrator",
@@ -2599,6 +2607,38 @@
           "date": "2026-12-05",
           "notes": "La superficie Agents aprobada consume activity.get: estancada, requiere atención y reintentada por ejecución, último evento y actividad/cuota por proveedor, solo ids y estados; si falla, conserva los datos registrados y lo indica. EN/ES.",
           "limitations": "Implementación y pruebas de la lógica de proyección; sin validación visual ni funcional del propietario ni revisión del render en un host real. Sin árbol de relaciones, grafo ni DAG (pendientes en S08-T04)."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (1096 pruebas aprobadas, 7 omitidas); client/agent-topology.ts, client/agents-screen.tsx, test/agent-topology.test.ts, activity.get con dependsOn",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Agents implementa el diseño aprobado del handoff v1.0 (sección 5.3): árbol expandible por proyecto, inspector con Resumen, Relaciones y Actividad, y grafo complementario de solo lectura con aristas de delegación continuas y de dependencia discontinuas, leyenda y alternativa textual (pestaña Relaciones). Solo se dibujan relaciones registradas; padres o dependencias fuera de la vista se listan como no disponibles. activity.get expone dependsOn (solo ids) para las aristas de dependencia. Reasignaciones separadas de los agentes activos. EN/ES.",
+          "limitations": "Implementación y pruebas de la lógica de proyección y del modelo; sin validación visual ni funcional del propietario. Pan/zoom del grafo no implementado (desplazamiento horizontal). El render no se ha observado en un host real hasta que el propietario revise el candidato."
+        },
+        {
+          "kind": "local",
+          "command": "Entorno de revisión aislado en e154a43 (poc/e2e/preview.mjs, tools/serve-app.mjs); docs/evidence/S08-T04-agents-review.md",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Daemon 0.19.1 aislado con el plugin del SHA y seis ejecuciones sintéticas; el servidor web responde y runs.list devuelve el árbol. Candidato listo para la revisión del propietario; PR #166 abierto con CI y sin fusionar hasta esa validación.",
+          "limitations": "El render no se observó (sin navegador disponible); la apertura del enlace y toda la validación visual quedan por confirmar por el propietario. Nada instalado en la instalación habitual."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; observación en Chrome sin interfaz sobre un daemon Paseo 0.19.1 aislado (poc/e2e/preview.mjs)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Segunda iteración de Agents tras la revisión visual: filas compactas, jerarquía y estados semánticos, inspector lateral (ancho amplio), bajo demanda (intermedio) y como detalle (móvil), grafo que ocupa el ancho disponible con aristas ortogonales que no cruzan nodos (probado), títulos completos en el inspector, selección compartida y alternativa textual. Observado en escritorio, ancho intermedio y 430 px, en tema oscuro y claro.",
+          "limitations": "Pendiente de la validación visual del propietario. Solo se observó con el tema del sistema de Paseo (claro/oscuro) y en un navegador de escritorio, no en un dispositivo móvil real ni con otros temas de Paseo. Un tema propio de Zelqio queda previsto en el sistema de diseño pero no implementado hasta aprobar su propuesta."
+        },
+        {
+          "kind": "approval",
+          "command": "Revisión visual del propietario del PR #166 (segunda iteración) en escritorio, tema Light",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "El propietario aprobó visualmente la segunda iteración de Agents en escritorio Light, y el icono propio del Composer (PR #178).",
+          "limitations": "No validado por el propietario en móvil, en tema oscuro ni con temas personalizados de Paseo; se registran como validaciones pendientes y no bloquean otro trabajo. Un tema propio de Zelqio se diseñará y aprobará por separado. Aprobación local no verificada como identidad."
         }
       ],
       "owner": "orchestrator",

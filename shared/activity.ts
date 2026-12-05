@@ -25,6 +25,8 @@ const activityRun = z.strictObject({
   id: reference,
   parentRunId: reference.nullable(),
   childRunIds: z.array(reference),
+  /** Sibling tasks this one waits for. Ids only: the edges of the dependency graph, never inferred. */
+  dependsOn: z.array(reference).max(10),
   role: reference,
   status: runStatus,
   attention: z.boolean(),
