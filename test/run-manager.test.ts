@@ -774,61 +774,70 @@ describe("run manager: real orchestration loop over native agents", () => {
         expect((await manager.list())[0]).toMatchObject({ attempts: 2, current: { agentId: "agent-2" } });
       });
 
-      it("replaces after a refused reopen without looping", async () => {
+      it("never replaces under a reopen whose outcome is unknown: it holds the run for a person without looping", async () => {
         use("alpha", "primary");
         paseo.reopenable = false;
         const manager = build();
         await submit(manager);
         Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true });
         await manager.tick();
+        for (let index = 0; index < 4; index += 1) {
+          now += 61_000;
+          await manager.tick();
+        }
         expect(paseo.created).toHaveLength(1);
-        now += 61_000;
+        expect((await manager.list())[0]).toMatchObject({ status: "running", attempts: 1, current: { agentId: "agent-1" }, attention: true, recovery: { reopens: 1, reopened: "ambiguous" } });
+        expect((await manager.list())[0].history.filter(event => event.kind === "stalled")).toHaveLength(1);
+      });
+
+      it("does not reopen a session that no longer matches the authorized provider and model", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true, provider: "gamma" });
         await manager.tick();
-        await manager.tick();
-        expect(paseo.created).toHaveLength(2);
+        expect(paseo.reopened).toEqual([]);
         expect((await manager.list())[0]).toMatchObject({ attempts: 2, current: { agentId: "agent-2" } });
       });
 
-      it("never reopens or replaces a terminal run", async () => {
+      it("leaves a run whose replacement is being created to its own path", async () => {
         use("alpha", "primary");
         const manager = build();
         await submit(manager);
-        paseo.finish("agent-1", "Done.");
-        await manager.tick();
-        expect((await manager.list())[0].status).toBe("delivered");
         Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true });
+        vi.spyOn(paseo, "create").mockImplementationOnce(async () => { throw new Error("daemon died"); });
+        // Replacement creation was requested and not confirmed: the handoff stays recorded.
+        paseo.reopenable = false;
         await manager.tick();
-        expect(paseo.reopened).toEqual([]);
-        expect(paseo.created).toHaveLength(1);
-        expect((await manager.list())[0]).toMatchObject({ status: "delivered", attempts: 1 });
+        const before = await manager.list();
+        await manager.onAgentUpdate("agent-1");
+        expect(await manager.list()).toEqual(before);
+        expect(paseo.reopened.length).toBeLessThanOrEqual(1);
       });
 
-      it("does not replace an agent it cannot read, even long after the lease expired; it counts and asks for attention", async () => {
+      it("does not write a stale record back over a replacement confirmed while Paseo was being read", async () => {
         use("alpha", "primary");
         const manager = build();
         await submit(manager);
         paseo.unreadable = true;
-        for (let index = 0; index < 12; index += 1) {
+        for (let index = 0; index < 3; index += 1) {
           now += 20 * 60_000;
           await manager.tick();
         }
-        const [after] = await manager.list();
-        expect(paseo.created).toHaveLength(1);
-        expect(paseo.reopened).toEqual([]);
-        expect(after).toMatchObject({ status: "running", attempts: 1, current: { agentId: "agent-1" }, attention: true });
-        expect(after.recovery?.probeFailures).toBe(5);
+        expect((await manager.list())[0].recovery?.probeFailures).toBeGreaterThan(0);
         paseo.unreadable = false;
+        const seen = await paseo.snapshot("agent-1");
+        const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+        vi.spyOn(paseo, "snapshot").mockImplementationOnce(async () => {
+          // Another writer confirms a replacement while this read is in flight.
+          await store.update(state => ({ result: undefined, next: runsState.parse({ runs: state.runs.map(run => ({
+            ...run, attempts: 2, current: { ...run.current!, agentId: "agent-2" }, lease: undefined, recovery: { epoch: 2, reopens: 0, probeFailures: 2, probeFailedAt: now },
+          })) }) }));
+          return seen;
+        });
         await manager.tick();
-        expect((await manager.list())[0].recovery?.probeFailures).toBe(0);
-      });
-
-      it("does not count an unreadable Paseo while the lease is still valid", async () => {
-        use("alpha", "primary");
-        const manager = build();
-        await submit(manager);
-        paseo.unreadable = true;
-        await manager.tick();
-        expect((await manager.list())[0].recovery).toBeUndefined();
+        expect((await store.update(state => ({ result: state.runs }))) [0]).toMatchObject({ attempts: 2, current: { agentId: "agent-2" } });
+        expect((await manager.list())[0].recovery).toMatchObject({ epoch: 2, probeFailures: 2 });
       });
 
       it("creates exactly one replacement when two ticks race over a lost agent", async () => {

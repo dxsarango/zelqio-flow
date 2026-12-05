@@ -72,11 +72,13 @@ describe("planAgentLoss", () => {
   it("reopens a restorable closed session once, waits for it to show, then replaces", () => {
     expect(planAgentLoss({ restorable: true, reopens: 0 }, 1000, bounds)).toEqual({ action: "reopen" });
     expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000 }, 1030, bounds)).toEqual({ action: "wait", until: 1060 });
-    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000 }, 1060, bounds)).toEqual({ action: "replace" });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000, outcome: "completed" }, 1060, bounds)).toEqual({ action: "replace" });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000, outcome: "ambiguous" }, 1060, bounds)).toEqual({ action: "hold" });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000, outcome: "requested" }, 1060, bounds)).toEqual({ action: "hold" });
   });
   it("replaces a session that cannot be restored and never reopens past the limit", () => {
     expect(planAgentLoss({ restorable: false, reopens: 0 }, 1000, bounds)).toEqual({ action: "replace" });
-    expect(planAgentLoss({ restorable: true, reopens: 2, reopenedAt: 100 }, 1000, bounds)).toEqual({ action: "replace" });
+    expect(planAgentLoss({ restorable: true, reopens: 2, reopenedAt: 100, outcome: "completed" }, 1000, bounds)).toEqual({ action: "replace" });
   });
   it("fails toward replacing only on malformed numbers, never toward another reopen", () => {
     expect(planAgentLoss({ restorable: true, reopens: -1 }, 1000, bounds)).toEqual({ action: "replace" });

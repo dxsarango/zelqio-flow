@@ -1141,6 +1141,9 @@ export class RunManager {
 
   private async reconcile(seen: RunRecord, hint?: { error?: { message: string; code?: string | null } }): Promise<void> {
     if (!seen.current) return;
+    // While a replacement is being created, the predecessor is neither reconciled nor recovered: the creation is
+    // finished or abandoned by its own path (`relaunchUnconfirmed`), so two coordinators never overlap.
+    if (seen.handoff || seen.pending?.kind === "create") return;
     let snapshot: AgentSnapshot | null;
     try {
       snapshot = await this.deps.port.snapshot(seen.current.agentId);
@@ -1148,7 +1151,9 @@ export class RunManager {
       await this.recordProbeFailure(seen);
       throw error;
     }
-    const rebound = await this.rebindRoot(await this.clearProbeFailures(seen) as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
+    const cleared = await this.clearProbeFailures(seen);
+    if (!cleared) return;
+    const rebound = await this.rebindRoot(cleared as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
     // The heartbeat never clears `current`; keep the narrowed type for the rest of the reconciliation.
     const run = await this.heartbeat(rebound, snapshot, this.clock()) as RunRecord & { current: NonNullable<RunRecord["current"]> };
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
@@ -1160,7 +1165,7 @@ export class RunManager {
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
       // A closed session that can be restored is reopened first, a bounded number of times.
-      if (snapshot && !snapshot.archived && await this.reopenClosed(run, snapshot)) return;
+      if (await this.reopenClosed(run, snapshot)) return;
       if (!snapshot?.archived && await this.reassignLost(run, children)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
@@ -1236,55 +1241,103 @@ export class RunManager {
     await this.exhausted({ ...run, userBaseline: snapshot.lastUserMessageAt }, message, signal.resetsAt, signal.kind === "rate_limit");
   }
 
+  /**
+   * Changes only what a recovery step owns, against the latest stored record, in one store transaction. It applies only
+   * while that record is still the live, settled attempt that was observed (same status, agent and attempt, no
+   * replacement being created); otherwise it changes nothing and returns undefined, and the caller stops.
+   */
+  private async patchLive(
+    run: RunRecord & { current: NonNullable<RunRecord["current"]> },
+    change: (latest: RunRecord & { current: NonNullable<RunRecord["current"]> }) => RunRecord | undefined,
+  ): Promise<RunRecord | undefined> {
+    let applied: RunRecord | undefined;
+    await this.deps.store.update(state => {
+      const latest = state.runs.find(entry => entry.id === run.id);
+      if (!latest?.current || latest.status !== "running" || latest.current.agentId !== run.current.agentId
+        || latest.attempts !== run.attempts || latest.handoff || latest.pending?.kind === "create") return { result: undefined };
+      const next = change(latest as RunRecord & { current: NonNullable<RunRecord["current"]> });
+      if (!next) return { result: undefined };
+      applied = { ...next, updatedAt: this.clock(), history: next.history.slice(-MAX_HISTORY) };
+      return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => (entry.id === run.id ? applied! : entry)) }) };
+    });
+    return applied;
+  }
+
+  /** Marks the run as needing a person, once, without acting on the agent. */
+  private async holdForPerson(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, why: string): Promise<boolean> {
+    await this.patchLive(run, latest => latest.attention ? undefined : this.note({ ...latest, attention: true }, "stalled", { agentId: latest.current.agentId, note: why }));
+    return true;
+  }
+
   /** Whether the agent still has messages queued. An unreadable queue is unknown, never empty, and does not block. */
   private async queuePending(run: RunRecord & { current: NonNullable<RunRecord["current"]> }): Promise<boolean> {
     const queued = await this.deps.port.queue?.(run.current.agentId).catch(() => null);
     if (!queued || queued.depth === 0) return false;
     // A queue that is held does not drain by itself: ask the person to look, without acting on the agent.
-    if (queued.held && !run.attention) await this.save(this.note({ ...run, attention: true }, "stalled", { agentId: run.current.agentId, note: "its message queue is held" }));
+    if (queued.held) await this.holdForPerson(run, "its message queue is held");
     return true;
   }
 
   /**
    * A closed session that Paseo can restore is reopened, at most `maxReopens` times per attempt, before the agent is
-   * replaced. The reopen is recorded before it is requested, so a crash between the two never repeats it. Returns true
-   * while the reopen is requested or has not yet had time to show.
+   * replaced. The reopen is claimed in a conditional transaction before it is requested, so neither a crash nor a second
+   * manager repeats it. The agent is replaced only when the reload is known to have finished and the session still reads
+   * as closed; a reload whose outcome is unknown could still take effect later, so the run is held for a person instead.
+   * Returns true while the reopen is requested, waiting, or held; false when the agent may be replaced now.
    */
-  private async reopenClosed(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot: AgentSnapshot): Promise<boolean> {
+  private async reopenClosed(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot: AgentSnapshot | null): Promise<boolean> {
     const port = this.deps.port;
-    if (!port.reopen || snapshot.status !== "closed" || run.local) return false;
+    if (snapshot?.archived || run.local || !port.reopen) return false;
     const recovery = run.recovery?.epoch === run.attempts ? run.recovery : undefined;
+    const reopens = recovery?.reopens ?? 0;
+    if (snapshot && snapshot.status !== "closed") return false;
+    // The session must still be the one that was authorized: another provider or model is never reopened.
+    const sameBinding = !snapshot || ((!snapshot.provider || snapshot.provider === run.current.provider)
+      && (!snapshot.model || snapshot.model === run.current.model));
     const now = this.clock();
-    const plan = planAgentLoss({ restorable: snapshot.restorable, reopens: recovery?.reopens ?? 0, reopenedAt: recovery?.reopenedAt }, now, LOSS_LIMITS);
+    const plan = planAgentLoss({
+      restorable: snapshot !== null && snapshot.restorable && sameBinding, reopens, reopenedAt: recovery?.reopenedAt, outcome: recovery?.reopened,
+    }, now, LOSS_LIMITS);
     if (plan.action === "replace") return false;
     if (plan.action === "wait") return true;
-    await this.save(this.note({ ...run, recovery: { ...recovery, epoch: run.attempts, reopens: (recovery?.reopens ?? 0) + 1, reopenedAt: now, probeFailures: recovery?.probeFailures ?? 0 } },
-      "reconciled", { agentId: run.current.agentId, note: "reopening its closed session" }));
-    // The settle window decides whether it worked; a refused reopen leads to the replacement afterwards.
-    await port.reopen(run.current.agentId).catch(() => undefined);
+    if (plan.action === "hold") return this.holdForPerson(run, "its reopen has no confirmed outcome; the agent is kept as it is");
+    const claimed = await this.patchLive(run, latest => {
+      const mine = latest.recovery?.epoch === latest.attempts ? latest.recovery : undefined;
+      if ((mine?.reopens ?? 0) !== reopens) return undefined;
+      return this.note({ ...latest, recovery: { ...mine, epoch: latest.attempts, reopens: reopens + 1, reopenedAt: now, reopened: "requested", probeFailures: mine?.probeFailures ?? 0 } },
+        "reconciled", { agentId: latest.current.agentId, note: "reopening its closed session" });
+    });
+    if (!claimed) return true;
+    let outcome: "completed" | "ambiguous" = "completed";
+    await port.reopen(run.current.agentId).catch(() => { outcome = "ambiguous"; });
+    await this.patchLive(run, latest => latest.recovery?.epoch === latest.attempts && latest.recovery.reopened === "requested"
+      ? { ...latest, recovery: { ...latest.recovery, reopened: outcome } } : undefined);
     return true;
   }
 
   /** Paseo could not be read. After the lease expired this is counted, never taken as proof that the agent is gone. */
   private async recordProbeFailure(seen: RunRecord): Promise<void> {
-    const run = await this.find(seen.id);
-    const lease = run && run.status === "running" ? runLease(run) : null;
-    if (!run || !lease || run.current?.agentId !== seen.current?.agentId || run.attempts !== seen.attempts) return;
+    if (!seen.current || seen.status !== "running") return;
     const now = this.clock();
-    const recovery = run.recovery?.epoch === run.attempts ? run.recovery : undefined;
-    const outcome = planProbeFailure(recovery ? { failures: recovery.probeFailures, failedAt: recovery.probeFailedAt } : undefined, lease, now, PROBE_LIMITS);
-    if (outcome.status === "skip") return;
-    const next: RunRecord = { ...run, recovery: { reopens: 0, ...recovery, epoch: run.attempts, probeFailures: outcome.failures, probeFailedAt: outcome.failedAt } };
-    await this.save(outcome.status === "exhausted" && !run.attention
-      ? this.note({ ...next, attention: true }, "stalled", { agentId: run.current!.agentId, note: "Paseo cannot be read; the agent is kept as it is" })
-      : next);
+    await this.patchLive(seen as RunRecord & { current: NonNullable<RunRecord["current"]> }, latest => {
+      const lease = runLease(latest);
+      if (!lease) return undefined;
+      const recovery = latest.recovery?.epoch === latest.attempts ? latest.recovery : undefined;
+      const outcome = planProbeFailure(recovery ? { failures: recovery.probeFailures, failedAt: recovery.probeFailedAt } : undefined, lease, now, PROBE_LIMITS);
+      // Once the budget is spent and a person was asked, further failures write nothing.
+      if (outcome.status === "skip" || (outcome.status === "exhausted" && recovery && recovery.probeFailures >= PROBE_LIMITS.maxFailures && latest.attention)) return undefined;
+      const next: RunRecord = { ...latest, recovery: { reopens: 0, ...recovery, epoch: latest.attempts, probeFailures: outcome.failures, probeFailedAt: outcome.failedAt } };
+      return outcome.status === "exhausted" && !latest.attention
+        ? this.note({ ...next, attention: true }, "stalled", { agentId: latest.current.agentId, note: "Paseo cannot be read; the agent is kept as it is" })
+        : next;
+    });
   }
 
-  private async clearProbeFailures(run: RunRecord): Promise<RunRecord> {
+  /** Clears the failure count after a successful read. Undefined means the run is no longer the attempt that was observed. */
+  private async clearProbeFailures(run: RunRecord): Promise<RunRecord | undefined> {
     if (!run.recovery?.probeFailures) return run;
-    const cleared: RunRecord = { ...run, recovery: { ...run.recovery, probeFailures: 0, probeFailedAt: undefined } };
-    await this.save(cleared);
-    return cleared;
+    return this.patchLive(run as RunRecord & { current: NonNullable<RunRecord["current"]> }, latest => latest.recovery
+      ? { ...latest, recovery: { ...latest.recovery, probeFailures: 0, probeFailedAt: undefined } } : undefined) ?? undefined;
   }
 
   /**

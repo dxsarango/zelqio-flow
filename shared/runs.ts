@@ -127,6 +127,8 @@ export const runRecord = z.strictObject({
     epoch: z.number().int().positive(),
     reopens: z.number().int().nonnegative(),
     reopenedAt: epoch.optional(),
+    /** Whether the reload finished: "requested" is recorded before it is sent, so a crash leaves it unknown. */
+    reopened: z.enum(["requested", "completed", "ambiguous"]).optional(),
     probeFailures: z.number().int().nonnegative(),
     probeFailedAt: epoch.optional(),
   }).optional(),

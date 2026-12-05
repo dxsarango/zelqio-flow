@@ -117,23 +117,27 @@ export interface LossLimits {
 export type AgentLoss =
   | { action: "reopen" }
   | { action: "replace" }
+  | { action: "hold" }
   | { action: "wait"; until: number };
 
 /**
  * What to do with a coordinator whose runtime says the session is gone. Only a closed or absent session is acted on;
  * a lease that merely expired never is. A restorable closed session is reopened a bounded number of times first, and
- * is replaced only after a reopen had time to show and the session still reads as closed. Pure: it grants nothing.
+ * is replaced only after a reopen is known to have finished, had time to show and the session still reads as closed.
+ * A reopen with an unknown outcome is held, never replaced. Pure: it grants nothing.
  */
 export function planAgentLoss(
-  state: { restorable: boolean; reopens: number; reopenedAt?: number },
+  state: { restorable: boolean; reopens: number; reopenedAt?: number; outcome?: "requested" | "completed" | "ambiguous" },
   now: number,
   limits: LossLimits,
 ): AgentLoss {
-  const { restorable, reopens, reopenedAt } = state;
+  const { restorable, reopens, reopenedAt, outcome } = state;
   if (!time(now) || !time(reopens) || !time(limits.maxReopens) || !time(limits.reopenSettleMs)) return { action: "replace" };
   if (reopens > 0 && reopenedAt !== undefined && time(reopenedAt) && now < reopenedAt + limits.reopenSettleMs) {
     return { action: "wait", until: reopenedAt + limits.reopenSettleMs };
   }
+  // A reload that was requested but not known to have finished could still take effect: never replace under it.
+  if (reopens > 0 && outcome !== "completed") return { action: "hold" };
   return restorable && reopens < limits.maxReopens ? { action: "reopen" } : { action: "replace" };
 }
 
