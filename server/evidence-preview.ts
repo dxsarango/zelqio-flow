@@ -12,6 +12,8 @@ function checkKey(check: Pick<Check, "kind" | "command">): string {
 }
 
 function projectCheck(check: Check, items: EvidenceItem[], candidateSha: string, now: number): EvidencePreviewProjection["evidence"]["local"][number] {
+  // A check the plan marks as not applicable to this candidate is neither run nor required, and nothing can make it pass.
+  if (!check.applicable) return { command: check.command, required: false, status: "not_applicable", hasStaleEvidence: false, limitations: [] };
   const current = items.filter(item => item.sha === candidateSha && Date.parse(item.date) <= now);
   const hasStaleEvidence = items.some(item => item.sha !== candidateSha);
   const strongest = current.reduce<EvidenceItem | undefined>((strongest, item) =>

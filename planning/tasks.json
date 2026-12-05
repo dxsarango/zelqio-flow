@@ -2449,6 +2449,14 @@
           "date": "2026-11-29",
           "notes": "RPC de solo lectura evidence.preview: el candidato sale del registro de la ejecución, no llama a GitHub ni ejecuta comandos y no proyecta el fin del agente como un check local aprobado",
           "limitations": "Sin checks locales recogidos ni plan proporcional; sin UI que lo muestre"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/check-plan.test.ts; test/evidence-preview.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Plan proporcional puro (server/check-plan.ts): cada comprobación declara su alcance (código, documentación, interfaz o cualquiera) y el candidato se clasifica por sus archivos; una ruta desconocida cuenta como código y un cambio vacío no reduce nada. La proyección de evidencia añade el estado not_applicable: no bloquea ni satisface la preparación, y su evidencia se ignora.",
+          "limitations": "Solo el plan y la proyección. Falta recoger resultados de comprobaciones locales (ejecutar comandos del proyecto exige una autorización de efecto que no se ha concedido) y mostrar el plan en la interfaz. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",

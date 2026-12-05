@@ -18,8 +18,8 @@ function input(overrides: Partial<EvidencePreviewInput> = {}): EvidencePreviewIn
     preview: [healthy],
     policy: {
       checks: [
-        { kind: "local", command: localPass.command, required: true },
-        { kind: "ci", command: ciPass.command, required: true },
+        { kind: "local", command: localPass.command, required: true, applicable: true },
+        { kind: "ci", command: ciPass.command, required: true, applicable: true },
       ],
       requireHealthyPreview: true,
       previewMaxAgeMs: 60_000,
