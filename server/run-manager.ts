@@ -990,6 +990,17 @@ export class RunManager {
       await this.stopRun({ ...run, local: { ...run.local, state: "expired" } }, "local authorization unavailable");
       return true;
     }
+    // A target recorded before a restart is executed only if it is still authorized, available and fundable under the
+    // current settings. Quota suspensions are not re-judged here: they were weighed when the target was chosen.
+    if (recorded && !(await this.choose(run, ctx, { continuity: run.current ?? undefined, suspended: {} })).ranked.some(entry => sameTarget(entry, recorded.target))) {
+      if (retry) {
+        // Paseo may already hold an agent under this key on a target that is no longer allowed: never request it again.
+        await this.save(this.note({ ...run, status: "failed", pending: null, attention: true,
+          error: `The recorded target is no longer authorized. An agent may exist under ${recorded.key}; check Paseo.` }, "failed"));
+        return true;
+      }
+      forced = undefined;
+    }
     const decision = forced ? { selected: forced } : await this.choose(run, ctx, { continuity: run.current ?? undefined });
     // An approved run starts only on the exact target the owner approved, and only with the provider's own read-only mode.
     if (grant && (!("ranked" in decision) || !decision.ranked.some(entry => sameTarget(entry, grant))
@@ -1508,14 +1519,15 @@ export class RunManager {
   }
 
   /** The current agent is gone: hand the work to a replacement when attempts and an authorized target remain. */
-  private async reassignLost(run: RunRecord, children: RunRecord[]): Promise<boolean> {
+  private async reassignLost(run: RunRecord, children: RunRecord[], quotaWait = false): Promise<boolean> {
     if (run.local?.localOnly) return this.failRestricted(run);
     if (run.attempts >= this.maxAttempts) return false;
     let target: RoutingTarget | undefined;
     try {
       // The wait of a limit that already passed does not exclude the same provider for the replacement.
-      const suspended = Object.fromEntries(Object.entries(run.suspended).filter(([name]) => name !== run.current!.provider));
-      target = (await this.choose({ ...run, suspended }, await this.context(), { continuity: run.current ?? undefined, suspended })).selected ?? undefined;
+      // A run waiting for quota keeps that wait: losing the agent does not show that the quota came back.
+      const suspended = quotaWait ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([name]) => name !== run.current!.provider));
+      target = (await this.choose({ ...run, suspended }, await this.context(), { continuity: quotaWait ? undefined : run.current ?? undefined, suspended })).selected ?? undefined;
     } catch {
       return false;
     }
@@ -1616,7 +1628,7 @@ ${childReport(children)}` : "");
     const now = this.clock();
     const snapshot = await this.deps.port.snapshot(current.agentId);
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !snapshot.restorable)) {
-      if (!snapshot?.archived && await this.reassignLost(run, run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [])) return;
+      if (!snapshot?.archived && await this.reassignLost(run, run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [], true)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", resumeAt: null }, "failed", { agentId: current.agentId }));
       return;
     }

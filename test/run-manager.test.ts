@@ -485,8 +485,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(persisted).toMatchObject({ status: "running", attempts: 2, pending: { kind: "create", key: `${run.id}-a2` }, current: { agentId: "agent-1" } });
       expect(persisted.handoff).toMatchObject({ key: `${run.id}-a2`, reason: "quota", fromAgentId: "agent-1", fromEpoch: 1, target: { provider: "beta", model: "beta-model" }, prompt: attempted!.prompt.split("\n\nWork in the assigned")[0] });
 
-      // Routing and activity would now give a different answer; the recorded decision must win.
-      settings.providers.beta = { use: "off", funding: "subscription" };
+      // Routing and activity would now give a different answer; the recorded decision must win while it is still authorized.
       use("alpha", "primary");
       paseo.recentActivity = async () => "something else entirely";
       const restarted = build();
@@ -498,6 +497,32 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(recovered.handoff).toBeUndefined();
       await restarted.recoverAfterRestart();
       expect(paseo.created).toHaveLength(2);
+    });
+
+    it("does not execute a recorded target the owner disabled, whether or not its creation was requested", async () => {
+      for (const created of [true, false]) {
+        paseo = new FakePaseo();
+        settings = { ...defaultSettings(), providers: {} };
+        use("alpha", "primary");
+        use("beta", "auxiliary");
+        const manager = build();
+        const run = await submit(manager);
+        paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+        if (created) vi.spyOn(paseo, "create").mockImplementationOnce(async () => { throw new Error("daemon died"); });
+        else vi.spyOn(AttemptJournal.prototype, "reserve").mockRejectedValueOnce(new Error("daemon died"));
+        await manager.tick().catch(() => undefined);
+        expect((await build().list()).find(entry => entry.id === run.id)!.handoff).toMatchObject({ target: { provider: "beta" } });
+        settings.providers.beta = { use: "off", funding: "subscription" };
+        const restarted = build();
+        await restarted.recoverAfterRestart();
+        await restarted.tick();
+        expect(paseo.created.filter(input => input.provider === "beta" && input.key.endsWith("-a2"))).toHaveLength(0);
+        const after = (await restarted.list()).find(entry => entry.id === run.id)!;
+        expect(after.status).toBe("failed");
+        expect(after.handoff).toBeUndefined();
+        if (created) expect(after).toMatchObject({ attention: true, error: expect.stringContaining("no longer authorized") });
+        vi.restoreAllMocks();
+      }
     });
 
     it("does not replace an agent that a person archived while the plugin was down", async () => {
@@ -530,7 +555,6 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(persisted.handoff).toMatchObject({ key: `${run.id}-a2`, target: { provider: "beta", model: "beta-model" } });
       const prompt = persisted.handoff!.prompt;
 
-      settings.providers.beta = { use: "off", funding: "subscription" };
       const restarted = build();
       await restarted.recoverAfterRestart();
       expect(paseo.created).toHaveLength(2);
@@ -877,7 +901,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       });
     });
 
-    it("reassigns a waiting run whose agent closed while it waited", async () => {
+    it("does not treat a lost agent as a quota recovery: the suspended provider is not reused without fresh quota", async () => {
       use("alpha", "primary");
       const manager = build();
       await submit(manager);
@@ -888,8 +912,22 @@ describe("run manager: real orchestration loop over native agents", () => {
       Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
       now = waiting.resumeAt! + 1;
       await manager.tick();
-      const [after] = await manager.list();
-      expect(after).toMatchObject({ status: "running", attempts: 2, current: { agentId: "agent-2" } });
+      expect(paseo.created).toHaveLength(1);
+      expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
+    });
+
+    it("reassigns a lost waiting agent to the same provider once Paseo reports fresh quota after the suspension", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      await submit(manager);
+      paseo.fail("agent-1", "Usage limit reached. Try again in 1 hour.");
+      await manager.tick();
+      const waiting = (await manager.list())[0];
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running", attempts: 2, current: { agentId: "agent-2", provider: "alpha" } });
     });
   });
 

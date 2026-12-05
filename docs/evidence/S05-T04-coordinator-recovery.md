@@ -29,6 +29,6 @@ La caducidad del lease **nunca** acredita que el proceso anterior murió. La se�
 ## Limitaciones conocidas (no corregidas aquí)
 
 1. La atomicidad de `store.update` y `exclusive()` vale dentro de un proceso del plugin, que es la topología soportada. Entre procesos distintos no hay bloqueo; no se introduce uno nuevo.
-2. Un relevo ya registrado se reanuda con el destino registrado aunque el propietario desactive ese proveedor entre el registro y el reinicio (existente desde #97). Recomendación: revalidar el destino con la política vigente antes de crear.
-3. `recover` de un run en `waiting_quota` cuyo agente se perdió quita la suspensión del proveedor al reasignar (existente desde #98). Recomendación: conservar la suspensión hasta ver cuota fresca positiva.
+2. ~~Relevo registrado sin revalidar~~ Corregido: antes de crear, el destino registrado se revalida con la política vigente (autorización, disponibilidad, financiación); si ya no es válido y la creación pudo haberse pedido, el run falla con atención y no se vuelve a pedir; si no se pidió, se enruta de nuevo.
+3. ~~`recover` quitaba la suspensión por cuota~~ Corregido: un run en `waiting_quota` que pierde su agente conserva la suspensión; solo vuelve al mismo proveedor con cuota fresca posterior.
 4. El `reload` real de Paseo no se ejercitó contra un daemon; las pruebas usan dobles.
