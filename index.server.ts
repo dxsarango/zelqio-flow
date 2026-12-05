@@ -13,6 +13,7 @@ import { GitOperationJournal } from "./server/git-operation-journal";
 import { paseoAgentPort } from "./server/paseo-agent-port";
 import { platformPowerAdapter, PowerManager } from "./server/power-manager";
 import { runsActivity, stubSuspendAdapter, SuspendPlanner } from "./server/power-suspend";
+import { agentsSignal } from "./server/power-signals";
 import { paseoSnapshotSource, readCatalog } from "./server/providers";
 import { handleZelqio } from "./server/rpc";
 import { RunManager } from "./server/run-manager";
@@ -142,8 +143,8 @@ export default function contribute(server: PluginServerContext) {
       optionEnabled: (await readSettings())?.power.suspendOnFinish === true,
       runs: runsActivity((await runs.list()).map(run => run.status)),
       holdActive: power.holding,
-      // Nothing observes other agents or the user's own processes yet; unknown never allows a suspension.
-      agents: "unknown",
+      // Native agents of any source are read from Paseo; the user's own processes still need a platform adapter, and unknown never allows a suspension.
+      agents: agentsSignal(await api().agents.list({ filter: { statuses: ["running", "initializing"], includeInternal: true, includeBackground: true } }).catch(() => null)),
       userProcesses: "unknown",
     }),
   });
