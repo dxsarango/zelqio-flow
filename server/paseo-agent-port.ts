@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoAgentQueueHandle, PaseoApi } from "@getpaseo/client";
 import { relative, isAbsolute, sep } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { AgentPort, AgentSnapshot } from "./run-manager";
@@ -93,6 +93,22 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         updatedAt: typeof agent.updatedAt === "string" ? Date.parse(agent.updatedAt) || null : null,
         turnStartedAt: typeof agent.activeTurn?.startedAt === "string" ? Date.parse(agent.activeTurn.startedAt) || null : null,
       };
+    },
+
+    async queue(agentId) {
+      // `queue` exists on the handle from SDK 0.19 and works on hosts from 0.18.2; an older runtime lacks it or rejects.
+      const queue: PaseoAgentQueueHandle | undefined = api().agents.ref(agentId).queue;
+      if (!queue) return null;
+      try {
+        const state = await queue.list({ timeout: 5_000 });
+        return { depth: state.items.length, held: state.held };
+      } catch {
+        return null;
+      }
+    },
+
+    async reopen(agentId) {
+      await api().agents.ref(agentId).reload();
     },
 
     async send(agentId, text, messageId) {

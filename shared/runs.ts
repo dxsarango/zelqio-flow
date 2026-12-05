@@ -119,6 +119,17 @@ export const runRecord = z.strictObject({
     expiresAt: epoch,
   }).refine(record => record.acquiredAt <= record.progressedAt && record.progressedAt < record.expiresAt,
     "the lease must progress before it expires").optional(),
+  /**
+   * Bounded recovery of the current attempt: how often its closed session was reopened and how often Paseo could not
+   * be read since the lease expired. It is tied to the attempt (`epoch`), so a replacement starts clean.
+   */
+  recovery: z.strictObject({
+    epoch: z.number().int().positive(),
+    reopens: z.number().int().nonnegative(),
+    reopenedAt: epoch.optional(),
+    probeFailures: z.number().int().nonnegative(),
+    probeFailedAt: epoch.optional(),
+  }).optional(),
   /** Providers that returned a limit, with the time it happened. They stay out until Paseo reports fresh quota. */
   suspended: z.record(z.string(), epoch),
   /** When a waiting run should be checked again. */

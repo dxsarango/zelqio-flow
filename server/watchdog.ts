@@ -106,3 +106,62 @@ export function evaluateCoordinatorRecovery(request: {
   }
   return { status: "propose_takeover", expectedEpoch: lease.epoch, provider: quota.provider } as const;
 }
+
+export interface LossLimits {
+  /** Times a closed session may be reopened in one attempt before it is replaced. */
+  maxReopens: number;
+  /** How long a reopened session may still read as closed before that attempt counts as failed. */
+  reopenSettleMs: number;
+}
+
+export type AgentLoss =
+  | { action: "reopen" }
+  | { action: "replace" }
+  | { action: "wait"; until: number };
+
+/**
+ * What to do with a coordinator whose runtime says the session is gone. Only a closed or absent session is acted on;
+ * a lease that merely expired never is. A restorable closed session is reopened a bounded number of times first, and
+ * is replaced only after a reopen had time to show and the session still reads as closed. Pure: it grants nothing.
+ */
+export function planAgentLoss(
+  state: { restorable: boolean; reopens: number; reopenedAt?: number },
+  now: number,
+  limits: LossLimits,
+): AgentLoss {
+  const { restorable, reopens, reopenedAt } = state;
+  if (!time(now) || !time(reopens) || !time(limits.maxReopens) || !time(limits.reopenSettleMs)) return { action: "replace" };
+  if (reopens > 0 && reopenedAt !== undefined && time(reopenedAt) && now < reopenedAt + limits.reopenSettleMs) {
+    return { action: "wait", until: reopenedAt + limits.reopenSettleMs };
+  }
+  return restorable && reopens < limits.maxReopens ? { action: "reopen" } : { action: "replace" };
+}
+
+export type ProbeOutcome =
+  | { status: "count"; failures: number; failedAt: number }
+  | { status: "skip" }
+  | { status: "exhausted"; failures: number; failedAt: number };
+
+/**
+ * Accounts for a runtime read that failed after the lease expired. The failure carries no evidence about the session,
+ * so it never leads to a replacement: it only counts, backs off and, once the budget is spent, asks for attention.
+ * Reads that fail while the backoff of the previous failure is still running are not counted again.
+ */
+export function planProbeFailure(
+  previous: { failures: number; failedAt?: number } | undefined,
+  lease: CoordinatorLease,
+  now: number,
+  limits: { maxFailures: number; initialDelayMs: number; maxDelayMs: number },
+): ProbeOutcome {
+  if (!time(now) || !time(lease.expiresAt) || now < lease.expiresAt) return { status: "skip" };
+  const failures = previous?.failures ?? 0;
+  if (previous?.failedAt !== undefined && failures > 0) {
+    const plan = planRecoveryRetry(failures, previous.failedAt, limits);
+    if (plan.status === "retry" && now < plan.nextCheckAt) return { status: "skip" };
+    if (plan.status === "exhausted") return { status: "exhausted", failures, failedAt: previous.failedAt };
+  }
+  const next = failures + 1;
+  return next >= limits.maxFailures
+    ? { status: "exhausted", failures: next, failedAt: now }
+    : { status: "count", failures: next, failedAt: now };
+}

@@ -29,6 +29,18 @@ class FakePaseo implements AgentPort {
   byKey = new Map<string, string>();
   replies = new Map<string, string>();
   failCreate = false;
+  unreadable = false;
+  queues = new Map<string, { depth: number; held: boolean } | null>();
+  reopened: string[] = [];
+  reopenWorks = true;
+  reopenable = true;
+
+  async queue(id: string) { return this.queues.get(id) ?? null; }
+  async reopen(id: string) {
+    if (!this.reopenable) throw new Error("not restorable");
+    this.reopened.push(id);
+    if (this.reopenWorks) this.agents.get(id)!.status = "running";
+  }
 
   async create(input: CreateAgentInput) {
     if (this.failCreate) throw Object.assign(new Error("create failed"), { name: "DaemonRpcError" });
@@ -40,7 +52,10 @@ class FakePaseo implements AgentPort {
     this.agents.set(id, { id, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null, provider: input.provider, model: input.model, prompt: input.prompt, sent: [] });
     return { id };
   }
-  async snapshot(id: string) { return this.agents.get(id) ?? null; }
+  async snapshot(id: string) {
+    if (this.unreadable) throw new Error("daemon unreachable");
+    return this.agents.get(id) ?? null;
+  }
   async send(id: string, text: string, messageId: string) {
     const agent = this.agents.get(id)!;
     if (agent.sent.includes(messageId)) return;
@@ -712,6 +727,145 @@ describe("run manager: real orchestration loop over native agents", () => {
       await manager.tick();
       expect((await manager.list())[0]).toMatchObject({ status: "failed", error: "The agent is no longer available." });
       expect(paseo.created).toHaveLength(1);
+    });
+
+    describe("bounded recovery of the coordinator", () => {
+      it("reopens a closed restorable session once and keeps the same agent when it comes back", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        const run = await submit(manager);
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true });
+        await manager.tick();
+        const [after] = await manager.list();
+        expect(paseo.reopened).toEqual(["agent-1"]);
+        expect(after).toMatchObject({ id: run.id, status: "running", attempts: 1, current: { agentId: "agent-1" }, recovery: { epoch: 1, reopens: 1 } });
+        expect(paseo.created).toHaveLength(1);
+        await manager.tick();
+        expect(paseo.reopened).toEqual(["agent-1"]);
+        expect((await manager.list())[0].attempts).toBe(1);
+      });
+
+      it("waits for a reopen to show, then replaces the agent once and never reopens twice", async () => {
+        use("alpha", "primary");
+        paseo.reopenWorks = false;
+        const manager = build();
+        await submit(manager);
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true });
+        await manager.tick();
+        now += 30_000;
+        await manager.tick();
+        expect(paseo.reopened).toEqual(["agent-1"]);
+        expect(paseo.created).toHaveLength(1);
+        now += 31_000;
+        await manager.tick();
+        const [after] = await manager.list();
+        expect(paseo.reopened).toEqual(["agent-1"]);
+        expect(after).toMatchObject({ status: "running", attempts: 2, current: { agentId: "agent-2" } });
+        expect(after.recovery).toBeUndefined();
+      });
+
+      it("replaces at once when the session cannot be restored, and when the port cannot reopen", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
+        await manager.tick();
+        expect(paseo.reopened).toEqual([]);
+        expect((await manager.list())[0]).toMatchObject({ attempts: 2, current: { agentId: "agent-2" } });
+      });
+
+      it("replaces after a refused reopen without looping", async () => {
+        use("alpha", "primary");
+        paseo.reopenable = false;
+        const manager = build();
+        await submit(manager);
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true });
+        await manager.tick();
+        expect(paseo.created).toHaveLength(1);
+        now += 61_000;
+        await manager.tick();
+        await manager.tick();
+        expect(paseo.created).toHaveLength(2);
+        expect((await manager.list())[0]).toMatchObject({ attempts: 2, current: { agentId: "agent-2" } });
+      });
+
+      it("never reopens or replaces a terminal run", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        paseo.finish("agent-1", "Done.");
+        await manager.tick();
+        expect((await manager.list())[0].status).toBe("delivered");
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: true });
+        await manager.tick();
+        expect(paseo.reopened).toEqual([]);
+        expect(paseo.created).toHaveLength(1);
+        expect((await manager.list())[0]).toMatchObject({ status: "delivered", attempts: 1 });
+      });
+
+      it("does not replace an agent it cannot read, even long after the lease expired; it counts and asks for attention", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        paseo.unreadable = true;
+        for (let index = 0; index < 12; index += 1) {
+          now += 20 * 60_000;
+          await manager.tick();
+        }
+        const [after] = await manager.list();
+        expect(paseo.created).toHaveLength(1);
+        expect(paseo.reopened).toEqual([]);
+        expect(after).toMatchObject({ status: "running", attempts: 1, current: { agentId: "agent-1" }, attention: true });
+        expect(after.recovery?.probeFailures).toBe(5);
+        paseo.unreadable = false;
+        await manager.tick();
+        expect((await manager.list())[0].recovery?.probeFailures).toBe(0);
+      });
+
+      it("does not count an unreadable Paseo while the lease is still valid", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        paseo.unreadable = true;
+        await manager.tick();
+        expect((await manager.list())[0].recovery).toBeUndefined();
+      });
+
+      it("creates exactly one replacement when two ticks race over a lost agent", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
+        await Promise.all([manager.tick(), manager.tick(), manager.onAgentUpdate("agent-1")]);
+        expect(paseo.created).toHaveLength(2);
+        expect((await manager.list())[0]).toMatchObject({ attempts: 2, current: { agentId: "agent-2" } });
+      });
+
+      it("keeps an idle agent running while messages wait in its queue, and flags a held queue", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        paseo.finish("agent-1", "Done.");
+        paseo.queues.set("agent-1", { depth: 1, held: false });
+        await manager.tick();
+        expect((await manager.list())[0]).toMatchObject({ status: "running", attention: false });
+        paseo.queues.set("agent-1", { depth: 1, held: true });
+        await manager.tick();
+        expect((await manager.list())[0]).toMatchObject({ status: "running", attention: true });
+        paseo.queues.set("agent-1", { depth: 0, held: false });
+        await manager.tick();
+        expect((await manager.list())[0].status).toBe("delivered");
+      });
+
+      it("treats an unreadable queue as unknown, not as pending", async () => {
+        use("alpha", "primary");
+        const manager = build();
+        await submit(manager);
+        paseo.finish("agent-1", "Done.");
+        paseo.queues.set("agent-1", null);
+        await manager.tick();
+        expect((await manager.list())[0].status).toBe("delivered");
+      });
     });
 
     it("reassigns a waiting run whose agent closed while it waited", async () => {

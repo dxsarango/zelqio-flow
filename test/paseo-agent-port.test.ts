@@ -73,3 +73,24 @@ it("never asks Paseo for an agent without a provider and a model", async () => {
   await expect(port.create({ ...base, provider: "", model: "m" })).rejects.toThrow(/provider and a model/);
   expect(create).not.toHaveBeenCalled();
 });
+
+it("reads the agent's native queue from the 0.19 handle", async () => {
+  const list = vi.fn(async () => ({ held: true, items: [{ id: "m1" }, { id: "m2" }] }));
+  const api = { agents: { ref: () => ({ queue: { list } }) } } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => api).queue!("agent-1")).toEqual({ depth: 2, held: true });
+  expect(list).toHaveBeenCalledWith({ timeout: 5_000 });
+});
+
+it("reports an unknown queue, never an empty one, when the runtime has no queue or the host refuses", async () => {
+  const older = { agents: { ref: () => ({}) } } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => older).queue!("agent-1")).toBeNull();
+  const refused = { agents: { ref: () => ({ queue: { list: async () => { throw new Error("Update the host to view or manage an agent's message queue."); } } }) } } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => refused).queue!("agent-1")).toBeNull();
+});
+
+it("reopens a closed session through the native reload", async () => {
+  const reload = vi.fn(async () => null);
+  const api = { agents: { ref: () => ({ reload }) } } as unknown as PaseoApi;
+  await paseoAgentPort(() => api).reopen!("agent-1");
+  expect(reload).toHaveBeenCalledTimes(1);
+});

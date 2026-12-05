@@ -21,7 +21,7 @@ import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
 import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from "./coordinator-authority";
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
-import { classifyCoordinator, type SessionObservation } from "./watchdog";
+import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
 
 /** What a coordinator (or the owner) can read about the authority of a root run. */
 export interface AuthorityReport {
@@ -115,6 +115,13 @@ export interface AgentPort {
   /** Create an empty native workspace so Git can verify placement before the provider starts. */
   createWorktree?(input: RunGitPlan & { key: string }): Promise<{ cwd: string; workspaceId: string }>;
   worktreeInactive?(workspaceId: string, cwd: string, owners: readonly string[]): Promise<boolean>;
+  /**
+   * Messages waiting in the agent's own queue. Null when the host or runtime cannot read queues or the read failed:
+   * unknown is never treated as an empty queue. Optional: absent means queues are not consulted.
+   */
+  queue?(agentId: string): Promise<{ depth: number; held: boolean } | null>;
+  /** Reopens the provider session of a closed agent. Optional: absent means a closed agent can only be replaced. */
+  reopen?(agentId: string): Promise<void>;
 }
 
 /** Stands in for the request of an adopted agent until its first message can be read. */
@@ -162,6 +169,10 @@ const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
 const DEFAULT_STALL_MS = 45 * 60_000;
 const DEFAULT_LEASE_MS = 15 * 60_000;
+/** A closed session is reopened once per attempt; a reopen has this long to show before the agent is replaced. */
+const LOSS_LIMITS = { maxReopens: 1, reopenSettleMs: 60_000 };
+/** Reads of Paseo that fail after the lease expired: counted with a backoff, never a reason to replace anyone. */
+const PROBE_LIMITS = { maxFailures: 5, initialDelayMs: 30_000, maxDelayMs: 5 * 60_000 };
 
 function clip(text: string | null | undefined, size: number): string | null {
   if (!text) return null;
@@ -1080,7 +1091,7 @@ export class RunManager {
         ...working,
         current: { agentId: created.id, provider: target.provider, model: target.model, startedAt: policyLocal ? startedAt : leasedAt },
         lease: { epoch: attempt, agentId: created.id, acquiredAt: Math.min(policyLocal ? startedAt : leasedAt, leasedAt), progressedAt: leasedAt, expiresAt: leasedAt + this.leaseMs },
-        pending: null, handledError: null, handoff: undefined, createFailures: undefined,
+        pending: null, handledError: null, handoff: undefined, createFailures: undefined, recovery: undefined,
         // Confirmed creation consumes the grant. A standing-policy launch with a missing acknowledgement is held.
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id });
@@ -1130,8 +1141,14 @@ export class RunManager {
 
   private async reconcile(seen: RunRecord, hint?: { error?: { message: string; code?: string | null } }): Promise<void> {
     if (!seen.current) return;
-    const snapshot = await this.deps.port.snapshot(seen.current.agentId);
-    const rebound = await this.rebindRoot(seen as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
+    let snapshot: AgentSnapshot | null;
+    try {
+      snapshot = await this.deps.port.snapshot(seen.current.agentId);
+    } catch (error) {
+      await this.recordProbeFailure(seen);
+      throw error;
+    }
+    const rebound = await this.rebindRoot(await this.clearProbeFailures(seen) as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
     // The heartbeat never clears `current`; keep the narrowed type for the rest of the reconciliation.
     const run = await this.heartbeat(rebound, snapshot, this.clock()) as RunRecord & { current: NonNullable<RunRecord["current"]> };
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
@@ -1142,6 +1159,8 @@ export class RunManager {
     const canRestoreForReport = snapshot?.status === "closed" && snapshot.restorable && needsReport;
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
+      // A closed session that can be restored is reopened first, a bounded number of times.
+      if (snapshot && !snapshot.archived && await this.reopenClosed(run, snapshot)) return;
       if (!snapshot?.archived && await this.reassignLost(run, children)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
@@ -1181,6 +1200,8 @@ export class RunManager {
       return;
     }
     if ((snapshot.status === "idle" || canRestoreForReport) && !snapshot.lastError && !hint?.error) {
+      // Messages still waiting in the agent's own queue mean its work has not finished: do not deliver or replace yet.
+      if (snapshot.status === "idle" && await this.queuePending(run)) return;
       const full = await this.deps.port.lastReply(run.current.agentId);
       const limit = limitFromReply(full, this.clock());
       if (limit && (full === null ? null : redactSecrets(full)) !== run.handledError) {
@@ -1213,6 +1234,57 @@ export class RunManager {
       return;
     }
     await this.exhausted({ ...run, userBaseline: snapshot.lastUserMessageAt }, message, signal.resetsAt, signal.kind === "rate_limit");
+  }
+
+  /** Whether the agent still has messages queued. An unreadable queue is unknown, never empty, and does not block. */
+  private async queuePending(run: RunRecord & { current: NonNullable<RunRecord["current"]> }): Promise<boolean> {
+    const queued = await this.deps.port.queue?.(run.current.agentId).catch(() => null);
+    if (!queued || queued.depth === 0) return false;
+    // A queue that is held does not drain by itself: ask the person to look, without acting on the agent.
+    if (queued.held && !run.attention) await this.save(this.note({ ...run, attention: true }, "stalled", { agentId: run.current.agentId, note: "its message queue is held" }));
+    return true;
+  }
+
+  /**
+   * A closed session that Paseo can restore is reopened, at most `maxReopens` times per attempt, before the agent is
+   * replaced. The reopen is recorded before it is requested, so a crash between the two never repeats it. Returns true
+   * while the reopen is requested or has not yet had time to show.
+   */
+  private async reopenClosed(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot: AgentSnapshot): Promise<boolean> {
+    const port = this.deps.port;
+    if (!port.reopen || snapshot.status !== "closed" || run.local) return false;
+    const recovery = run.recovery?.epoch === run.attempts ? run.recovery : undefined;
+    const now = this.clock();
+    const plan = planAgentLoss({ restorable: snapshot.restorable, reopens: recovery?.reopens ?? 0, reopenedAt: recovery?.reopenedAt }, now, LOSS_LIMITS);
+    if (plan.action === "replace") return false;
+    if (plan.action === "wait") return true;
+    await this.save(this.note({ ...run, recovery: { ...recovery, epoch: run.attempts, reopens: (recovery?.reopens ?? 0) + 1, reopenedAt: now, probeFailures: recovery?.probeFailures ?? 0 } },
+      "reconciled", { agentId: run.current.agentId, note: "reopening its closed session" }));
+    // The settle window decides whether it worked; a refused reopen leads to the replacement afterwards.
+    await port.reopen(run.current.agentId).catch(() => undefined);
+    return true;
+  }
+
+  /** Paseo could not be read. After the lease expired this is counted, never taken as proof that the agent is gone. */
+  private async recordProbeFailure(seen: RunRecord): Promise<void> {
+    const run = await this.find(seen.id);
+    const lease = run && run.status === "running" ? runLease(run) : null;
+    if (!run || !lease || run.current?.agentId !== seen.current?.agentId || run.attempts !== seen.attempts) return;
+    const now = this.clock();
+    const recovery = run.recovery?.epoch === run.attempts ? run.recovery : undefined;
+    const outcome = planProbeFailure(recovery ? { failures: recovery.probeFailures, failedAt: recovery.probeFailedAt } : undefined, lease, now, PROBE_LIMITS);
+    if (outcome.status === "skip") return;
+    const next: RunRecord = { ...run, recovery: { reopens: 0, ...recovery, epoch: run.attempts, probeFailures: outcome.failures, probeFailedAt: outcome.failedAt } };
+    await this.save(outcome.status === "exhausted" && !run.attention
+      ? this.note({ ...next, attention: true }, "stalled", { agentId: run.current!.agentId, note: "Paseo cannot be read; the agent is kept as it is" })
+      : next);
+  }
+
+  private async clearProbeFailures(run: RunRecord): Promise<RunRecord> {
+    if (!run.recovery?.probeFailures) return run;
+    const cleared: RunRecord = { ...run, recovery: { ...run.recovery, probeFailures: 0, probeFailedAt: undefined } };
+    await this.save(cleared);
+    return cleared;
   }
 
   /**
