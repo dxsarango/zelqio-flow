@@ -1,5 +1,7 @@
+import { spawn } from "node:child_process";
 import type { SuspendReason, SuspendRequestView } from "../shared/power";
 import { evaluatePowerPolicy } from "./power-policy";
+import { windowsPowerShellPath } from "./power-manager";
 
 /** How long the user can cancel after the work finished. */
 export const SUSPEND_CANCEL_WINDOW_MS = 120_000;
@@ -8,7 +10,7 @@ export const SUSPEND_GRACE_MS = 30_000;
 
 type Activity = "active" | "idle" | "unknown";
 
-/** The one thing that could put the computer to sleep. The production adapter is a stub: nothing suspends yet. */
+/** The one thing that could put the computer to sleep. Production uses the unsupported stub unless the daemon is started with an explicit opt-in. */
 export interface SuspendAdapter {
   readonly supported: boolean;
   suspend(): Promise<void>;
@@ -17,6 +19,45 @@ export interface SuspendAdapter {
 /** No real suspension exists: unsupported, so the policy never plans one, and calling it fails. */
 export function stubSuspendAdapter(): SuspendAdapter {
   return { supported: false, suspend: () => Promise.reject(new Error("not implemented")) };
+}
+
+/** Runs one fixed program with structured arguments (never a shell) and fails on a non-zero exit or a timeout. */
+export type SuspendExec = (file: string, args: readonly string[]) => Promise<void>;
+
+const SUSPEND_TIMEOUT_MS = 15_000;
+
+export const spawnSuspendExec: SuspendExec = (file, args) => new Promise((resolve, reject) => {
+  const child = spawn(file, [...args], { stdio: "ignore", windowsHide: true });
+  const timer = setTimeout(() => { child.kill(); reject(new Error("suspend command timed out")); }, SUSPEND_TIMEOUT_MS);
+  timer.unref?.();
+  child.once("error", error => { clearTimeout(timer); reject(error); });
+  child.once("exit", code => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error(`suspend command exited with ${code}`)); });
+});
+
+// SetSuspendState(hibernate = false, force = false, disableWakeEvent = false): sleep only, never hibernate, nothing forced.
+const WINDOWS_SUSPEND = `Add-Type -Namespace Zelqio -Name Sleep -MemberDefinition '[DllImport("powrprof.dll")] public static extern bool SetSuspendState(bool hibernate, bool force, bool disableWakeEvent);'
+if (-not [Zelqio.Sleep]::SetSuspendState($false, $false, $false)) { exit 1 }`;
+
+/**
+ * The platform's own sleep request: suspend to RAM only. It never hibernates, powers off, restarts or forces applications to close,
+ * and it uses absolute program paths so a working directory cannot shadow them. `exec` is injectable so tests never suspend anything.
+ */
+export function platformSuspendAdapter(platform: NodeJS.Platform = process.platform, exec: SuspendExec = spawnSuspendExec): SuspendAdapter {
+  switch (platform) {
+    case "win32":
+      return { supported: true, suspend: () => exec(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WINDOWS_SUSPEND]) };
+    case "darwin":
+      return { supported: true, suspend: () => exec("/usr/bin/pmset", ["sleepnow"]) };
+    case "linux":
+      return { supported: true, suspend: () => exec("/usr/bin/systemctl", ["suspend"]) };
+    default:
+      return { supported: false, suspend: () => Promise.reject(new Error("unsupported platform")) };
+  }
+}
+
+/** The production choice: the real adapter only when the daemon was started with an explicit opt-in, otherwise the unsupported stub. */
+export function suspendAdapterFor(env: Record<string, string | undefined> = process.env, platform: NodeJS.Platform = process.platform): SuspendAdapter {
+  return env.ZELQIO_ENABLE_SUSPEND === "1" ? platformSuspendAdapter(platform) : stubSuspendAdapter();
 }
 
 /** Whether any run, in any project, still needs the computer. */

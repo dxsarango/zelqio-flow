@@ -2508,6 +2508,14 @@
           "date": "2026-12-05",
           "notes": "Selección pura de revisor independiente (server/independent-review.ts): solo un proveedor distinto cuenta como independiente; otro modelo del mismo proveedor se informa como limitado y nunca como independiente; el propio autor nunca es revisor; un candidato de riesgo que exige verificación cruzada se bloquea si no hay revisor de otro proveedor, en lugar de aceptar una falsa independencia. Elige solo entre los candidatos autorizados.",
           "limitations": "Módulo y pruebas; aún no está conectado a la delegación del revisor ni a la decisión de entrega (hoy la revisión diferida sigue su camino existente). Sin validación en uso real."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/delegation.test.ts, test/independent-review.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Una revisión delegada que depende de otras tareas se enruta preferentemente a un proveedor distinto del autor entre los destinos que el router ya permite (solo reordena: no añade ni autoriza). Sin otro proveedor autorizado, la revisión continúa en el mismo y se evalúa como limitada. Una ejecución que continúa conserva su destino.",
+          "limitations": "La decisión de entrega no consume esta señal: la revisión independiente sigue acreditándose solo por la ruta diferida existente, porque aún no hay una revisión ligada al SHA candidato. Sin validación en uso real."
         }
       ],
       "owner": null,
@@ -2668,6 +2676,14 @@
           "date": "2026-12-05",
           "notes": "La señal de otros agentes sale del listado nativo de Paseo filtrado por estado en ejecución o iniciando (cualquier origen, incluidos internos y en segundo plano): activo si hay alguno, desconocido si el listado falla o es parcial y reposo solo con un listado completo vacío. Hay también una función pura para la señal de procesos del usuario por nombres protegidos, sin adaptador de plataforma.",
           "limitations": "El adaptador de suspensión sigue siendo un stub no soportado: ningún código suspende, hiberna ni apaga. La señal de procesos del usuario sigue desconocida en producción hasta que exista un adaptador y una autorización del propietario. Sin validación en uso real."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/power-suspend-adapter.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Adaptador de suspensión: suspender a RAM con programa absoluto fijo (Windows SetSuspendState sin hibernar ni forzar, pmset sleepnow, systemctl suspend), ejecutor inyectable, sin hibernación, apagado, reinicio ni cierre forzado (comprobado en las pruebas). En producción sigue el stub no soportado salvo que el daemon arranque con ZELQIO_ENABLE_SUSPEND=1, y la señal de procesos del usuario sigue desconocida, por lo que nunca se crea una petición.",
+          "limitations": "Solo con ejecutor simulado: no se ha suspendido ningún equipo ni se ha probado el comando real. Falta la autorización del propietario para activarlo y un adaptador de procesos del usuario."
         }
       ],
       "owner": "orchestrator",
@@ -2787,14 +2803,6 @@
           "date": "2026-12-05",
           "notes": "F1: el daemon se mata de golpe con el coordinador en ejecución y se reinicia: un solo agente, sin duplicados, run entregado. F2: el archivo de estado se trunca con el daemon detenido: se recupera desde la copia (recovered_from_backup) sin perder ejecuciones, y el registro obsoleto de una ejecución anterior se resuelve por la recuperación normal (una reapertura, ventana de 60 s, reemplazo). F3: una edición externa apunta la ejecución a un agente inexistente: un único reemplazo autorizado (2 intentos, 2 agentes) y entregada. El daemon habitual permaneció intacto.",
           "limitations": "Tres escenarios con proveedores sintéticos; no cubre cierre real de sesión con reload en uso cotidiano, caída del plugin entre procesos ni suspensión (no implementada). La recuperación desde la copia puede perder la última escritura, que la reconciliación posterior resuelve."
-        },
-        {
-          "kind": "local",
-          "command": "npm run check; test/power-signals.test.ts",
-          "result": "PASS",
-          "date": "2026-12-05",
-          "notes": "La señal de otros agentes sale del listado nativo de Paseo filtrado por estado en ejecución o iniciando (cualquier origen, incluidos internos y en segundo plano): activo si hay alguno, desconocido si el listado falla o es parcial y reposo solo con un listado completo vacío. Hay también una función pura para la señal de procesos del usuario por nombres protegidos, sin adaptador de plataforma.",
-          "limitations": "El adaptador de suspensión sigue siendo un stub no soportado: ningún código suspende, hiberna ni apaga. La señal de procesos del usuario sigue desconocida en producción hasta que exista un adaptador y una autorización del propietario. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",
@@ -2862,7 +2870,16 @@
       "risk": "high",
       "acceptance": "Migraciones rollback y recursos ajenos intactos; clean install sin terceros",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "local",
+          "command": "npm run check; test/install-lifecycle.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Con un directorio de estado temporal: una instalación limpia y una sesión de solo lectura no escriben nada y dejan intactos los recursos vecinos y un archivo ajeno dentro del directorio; una versión que no entiende los datos de una más nueva (los nueve almacenes con schemaVersion 99) los rechaza sin reescribirlos, sin copias corruptas ni temporales; una actualización que lee datos vigentes no reescribe nada y borrar el directorio de estado deja el resto como estaba.",
+          "limitations": "Solo cubre datos del plugin con un servidor simulado. No hay migraciones reales (todos los almacenes están en la versión 1), ni se probó instalar, actualizar y desinstalar con el CLI de Paseo en un daemon aislado, ni la reversión de una versión publicada. La tarea sigue en todo: depende de S09-T02 y S09-T03, que no están cerradas."
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,

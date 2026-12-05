@@ -33,3 +33,16 @@ export function selectReviewer(author: ReviewTarget, candidates: readonly Review
 
 /** Whether a review done by `reviewer` can count as independent verification of `author`'s work. */
 export const countsAsIndependent = (author: ReviewTarget, reviewer: ReviewTarget): boolean => assessIndependence(author, reviewer) === "cross_provider";
+
+const rank = { cross_provider: 0, same_provider: 1, same_model: 2 } as const;
+
+/**
+ * Orders authorized candidates for a reviewer so that a different provider than every author comes first, then the same
+ * provider, then the very same model. It only reorders: it never adds, removes or authorizes a candidate, so a review can still run
+ * on a limited reviewer when nothing else is permitted (the independence is then assessed as limited, never as independent).
+ */
+export function preferIndependent<T extends ReviewTarget>(authors: readonly ReviewTarget[], candidates: readonly T[]): T[] {
+  const level = (candidate: T) => Math.max(...authors.map(author => rank[assessIndependence(author, candidate)]));
+  return candidates.map((candidate, index) => ({ candidate, index, level: authors.length ? level(candidate) : 0 }))
+    .sort((a, b) => a.level - b.level || a.index - b.index).map(entry => entry.candidate);
+}
