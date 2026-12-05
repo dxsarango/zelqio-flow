@@ -129,6 +129,21 @@ describe("delegation to native agents", () => {
     await expect(manager.delegate(agentId, { title: "one more", prompt: "x", role: "reviewer", capability: "review" })).rejects.toThrow(/at most 8/);
   });
 
+  it("fails queued tasks whose stored dependencies form a cycle instead of leaving them waiting forever", async () => {
+    const { agentId } = await root();
+    const first = await manager.delegate(agentId, { title: "first", prompt: "first", role: "reviewer", capability: "review" });
+    const a = await manager.delegate(agentId, { title: "a", prompt: "a", role: "reviewer", capability: "review", dependsOn: [first.id] });
+    const b = await manager.delegate(agentId, { title: "b", prompt: "b", role: "reviewer", capability: "review", dependsOn: [a.id] });
+    expect([await status(a.id), await status(b.id)]).toEqual(["queued", "queued"]);
+    // Delegation cannot build a cycle; a damaged or edited store can.
+    const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+    await store.update(state => ({ result: undefined, next: { runs: state.runs.map(run => run.id === a.id ? { ...run, dependsOn: [b.id] } : run) } }));
+    await manager.tick();
+    expect([await status(a.id), await status(b.id)]).toEqual(["failed", "failed"]);
+    expect((await manager.list()).find(run => run.id === a.id)?.error).toMatch(/cycle/);
+    expect(await status(first.id)).toBe("running");
+  });
+
   it("reassigns a coordinator that lost its agent, keeps its children and gives the replacement their report", async () => {
     const { run, agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
