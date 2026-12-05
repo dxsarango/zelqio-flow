@@ -2631,6 +2631,14 @@
           "date": "2026-12-05",
           "notes": "Segunda iteración de Agents tras la revisión visual: filas compactas, jerarquía y estados semánticos, inspector lateral (ancho amplio), bajo demanda (intermedio) y como detalle (móvil), grafo que ocupa el ancho disponible con aristas ortogonales que no cruzan nodos (probado), títulos completos en el inspector, selección compartida y alternativa textual. Observado en escritorio, ancho intermedio y 430 px, en tema oscuro y claro.",
           "limitations": "Pendiente de la validación visual del propietario. Solo se observó con el tema del sistema de Paseo (claro/oscuro) y en un navegador de escritorio, no en un dispositivo móvil real ni con otros temas de Paseo. Un tema propio de Zelqio queda previsto en el sistema de diseño pero no implementado hasta aprobar su propuesta."
+        },
+        {
+          "kind": "approval",
+          "command": "Revisión visual del propietario del PR #166 (segunda iteración) en escritorio, tema Light",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "El propietario aprobó visualmente la segunda iteración de Agents en escritorio Light, y el icono propio del Composer (PR #178).",
+          "limitations": "No validado por el propietario en móvil, en tema oscuro ni con temas personalizados de Paseo; se registran como validaciones pendientes y no bloquean otro trabajo. Un tema propio de Zelqio se diseñará y aprobará por separado. Aprobación local no verificada como identidad."
         }
       ],
       "owner": "orchestrator",
