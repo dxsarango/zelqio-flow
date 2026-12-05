@@ -1625,6 +1625,14 @@
           "date": "2026-11-28",
           "notes": "Delegación idempotente con clave opcional: la misma clave devuelve la tarea hija existente sin crear otro agente",
           "limitations": "Compilación del DAG (task-graph) sigue sin cablearse en producción"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/delegation.test.ts (ciclo en el almacén)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "compileTaskGraph se usa en producción: startQueued falla las tareas delegadas cuyas dependencias almacenadas forman un ciclo en vez de dejarlas en cola indefinidamente. La delegación ya impedía ciclos por construcción (solo hermanos existentes), con idempotencia por clave, MAX_CHILDREN y maxConcurrent cubiertos por pruebas.",
+          "limitations": "Pruebas automatizadas con dobles; planTaskCandidates sigue sin uso en producción (el orden lo decide startQueued). Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",

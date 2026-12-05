@@ -22,6 +22,7 @@ import type { VersionedStore } from "./store";
 import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from "./coordinator-authority";
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
 import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
+import { compileTaskGraph } from "./task-graph";
 
 /** What a coordinator (or the owner) can read about the authority of a root run. */
 export interface AuthorityReport {
@@ -899,6 +900,7 @@ export class RunManager {
       // A coordinator waiting for its delegated tasks is idle, so it does not hold a slot.
       const active = runs.filter(run => (run.status === "running" || run.status === "waiting_quota") && !(run.parentRunId === null && open(run))).length;
       if (active >= this.maxConcurrent) return;
+      const cyclic = cyclicTasks(runs);
       let started = false;
       for (const next of runs.filter(run => run.status === "queued" && !heldForOwner(run))) {
         if (next.local?.state === "approved" && runs.some(other => other.id !== next.id && other.local &&
@@ -912,6 +914,13 @@ export class RunManager {
         const parent = next.parentRunId ? runs.find(run => run.id === next.parentRunId) : undefined;
         if (parent && TERMINAL.has(parent.status)) {
           await this.save(this.note({ ...next, status: "cancelled", error: "The coordinator run has stopped." }, "cancelled"));
+          started = true;
+          break;
+        }
+        // Delegation only lets a task depend on siblings that already exist, so a cycle can only come from a damaged or
+        // edited store. Such a task could never start; it fails instead of waiting forever.
+        if (cyclic.has(next.id)) {
+          await this.save(this.note({ ...next, status: "failed", error: "Its dependencies form a cycle." }, "failed"));
           started = true;
           break;
         }
@@ -1692,4 +1701,17 @@ ${childReport(children)}` : "");
       note: `The usage limit could not be verified as over after ${unverifiedChecks} checks; still waiting.`,
     }) : waiting);
   }
+}
+
+/** Ids of the delegated tasks whose dependencies form a cycle, judged per coordinator. Missing dependencies are handled where they are read. */
+function cyclicTasks(runs: readonly RunRecord[]): ReadonlySet<string> {
+  const found = new Set<string>();
+  const parents = new Set(runs.filter(run => run.parentRunId).map(run => run.parentRunId!));
+  for (const parent of parents) {
+    const children = runs.filter(run => run.parentRunId === parent);
+    const ids = new Set(children.map(child => child.id));
+    const graph = compileTaskGraph(children.map(child => ({ id: child.id, dependencies: child.dependsOn.filter(id => ids.has(id)) })));
+    if (!graph.ok && graph.reason === "cycle") for (const id of graph.tasks) found.add(id);
+  }
+  return found;
 }
