@@ -2628,6 +2628,14 @@
           "date": "2026-12-05",
           "notes": "La señal de otros agentes sale del listado nativo de Paseo filtrado por estado en ejecución o iniciando (cualquier origen, incluidos internos y en segundo plano): activo si hay alguno, desconocido si el listado falla o es parcial y reposo solo con un listado completo vacío. Hay también una función pura para la señal de procesos del usuario por nombres protegidos, sin adaptador de plataforma.",
           "limitations": "El adaptador de suspensión sigue siendo un stub no soportado: ningún código suspende, hiberna ni apaga. La señal de procesos del usuario sigue desconocida en producción hasta que exista un adaptador y una autorización del propietario. Sin validación en uso real."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/power-suspend-adapter.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Adaptador de suspensión: suspender a RAM con programa absoluto fijo (Windows SetSuspendState sin hibernar ni forzar, pmset sleepnow, systemctl suspend), ejecutor inyectable, sin hibernación, apagado, reinicio ni cierre forzado (comprobado en las pruebas). En producción sigue el stub no soportado salvo que el daemon arranque con ZELQIO_ENABLE_SUSPEND=1, y la señal de procesos del usuario sigue desconocida, por lo que nunca se crea una petición.",
+          "limitations": "Solo con ejecutor simulado: no se ha suspendido ningún equipo ni se ha probado el comando real. Falta la autorización del propietario para activarlo y un adaptador de procesos del usuario."
         }
       ],
       "owner": "orchestrator",
@@ -2747,14 +2755,6 @@
           "date": "2026-12-05",
           "notes": "F1: el daemon se mata de golpe con el coordinador en ejecución y se reinicia: un solo agente, sin duplicados, run entregado. F2: el archivo de estado se trunca con el daemon detenido: se recupera desde la copia (recovered_from_backup) sin perder ejecuciones, y el registro obsoleto de una ejecución anterior se resuelve por la recuperación normal (una reapertura, ventana de 60 s, reemplazo). F3: una edición externa apunta la ejecución a un agente inexistente: un único reemplazo autorizado (2 intentos, 2 agentes) y entregada. El daemon habitual permaneció intacto.",
           "limitations": "Tres escenarios con proveedores sintéticos; no cubre cierre real de sesión con reload en uso cotidiano, caída del plugin entre procesos ni suspensión (no implementada). La recuperación desde la copia puede perder la última escritura, que la reconciliación posterior resuelve."
-        },
-        {
-          "kind": "local",
-          "command": "npm run check; test/power-signals.test.ts",
-          "result": "PASS",
-          "date": "2026-12-05",
-          "notes": "La señal de otros agentes sale del listado nativo de Paseo filtrado por estado en ejecución o iniciando (cualquier origen, incluidos internos y en segundo plano): activo si hay alguno, desconocido si el listado falla o es parcial y reposo solo con un listado completo vacío. Hay también una función pura para la señal de procesos del usuario por nombres protegidos, sin adaptador de plataforma.",
-          "limitations": "El adaptador de suspensión sigue siendo un stub no soportado: ningún código suspende, hiberna ni apaga. La señal de procesos del usuario sigue desconocida en producción hasta que exista un adaptador y una autorización del propietario. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",

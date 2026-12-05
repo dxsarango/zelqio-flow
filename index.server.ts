@@ -12,7 +12,7 @@ import { GitDelivery } from "./server/git-delivery";
 import { GitOperationJournal } from "./server/git-operation-journal";
 import { paseoAgentPort } from "./server/paseo-agent-port";
 import { platformPowerAdapter, PowerManager } from "./server/power-manager";
-import { runsActivity, stubSuspendAdapter, SuspendPlanner } from "./server/power-suspend";
+import { runsActivity, suspendAdapterFor, SuspendPlanner } from "./server/power-suspend";
 import { agentsSignal } from "./server/power-signals";
 import { paseoSnapshotSource, readCatalog } from "./server/providers";
 import { handleZelqio } from "./server/rpc";
@@ -135,8 +135,8 @@ export default function contribute(server: PluginServerContext) {
     adapter: platformPowerAdapter(),
     enabled: async () => (await readSettings())?.power.preventSleep ?? false,
   });
-  // Suspend when finished: the production adapter is a stub (unsupported), so no request is ever created and nothing is suspended.
-  const suspendAdapter = stubSuspendAdapter();
+  // Suspend when finished: the real adapter needs an explicit daemon opt-in and the user-process signal is still unknown in production, so nothing suspends by default.
+  const suspendAdapter = suspendAdapterFor();
   const suspendPlanner = new SuspendPlanner({
     adapter: suspendAdapter,
     observe: async () => ({
