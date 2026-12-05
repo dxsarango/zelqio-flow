@@ -23,6 +23,7 @@ import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from ".
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
 import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
 import { compileTaskGraph } from "./task-graph";
+import { preferIndependent } from "./independent-review";
 
 /** What a coordinator (or the owner) can read about the authority of a root run. */
 export interface AuthorityReport {
@@ -848,7 +849,24 @@ export class RunManager {
     }
   }
 
+  /**
+   * A review of other runs' work prefers a reviewer of a different provider than its authors, among the targets the router already
+   * allows. A run that is continuing on a target keeps it.
+   */
   private async choose(
+    run: RunRecord,
+    ctx: Awaited<ReturnType<RunManager["context"]>>,
+    options: { continuity?: RoutingTarget; suspended?: RunRecord["suspended"] } = {},
+  ) {
+    const decision = await this.routeRun(run, ctx, options);
+    if (run.capability !== "review" || !run.dependsOn.length || options.continuity || !decision.ranked.length) return decision;
+    const authors = (await this.list()).filter(other => run.dependsOn.includes(other.id) && other.current).map(other => ({ provider: other.current!.provider, model: other.current!.model }));
+    if (!authors.length) return decision;
+    const ranked = preferIndependent(authors, decision.ranked);
+    return { ...decision, ranked, selected: ranked[0] ?? null };
+  }
+
+  private async routeRun(
     run: RunRecord,
     ctx: Awaited<ReturnType<RunManager["context"]>>,
     options: { continuity?: RoutingTarget; suspended?: RunRecord["suspended"] } = {},
