@@ -67,7 +67,7 @@ describe("activity.get RPC", () => {
       run("coord", { status: "running", current: { agentId: "a1", provider: "codex", model: "m", startedAt: now - 500 }, updatedAt: now - 10 }),
       run("child-1", { parentRunId: "coord", delivery: { state: "review" }, attention: true, updatedAt: now - 20,
         history: [{ at: now - 90, kind: "queued" }, { at: now - 80, kind: "started" }, { at: now - 30, kind: "delivered" }] }),
-      run("child-2", { parentRunId: "coord", status: "waiting_quota", suspended: { claude: now - 200 }, updatedAt: now - 30,
+      run("child-2", { parentRunId: "coord", dependsOn: ["child-1"], status: "waiting_quota", suspended: { claude: now - 200 }, updatedAt: now - 30,
         history: [{ at: now - 90, kind: "queued" }, { at: now - 60, kind: "exhausted" }, { at: now - 50, kind: "waiting" }] }),
     ]);
     const result = await start().call(activityGetRpc, {});
@@ -76,7 +76,8 @@ describe("activity.get RPC", () => {
     expect(result.data.totalRuns).toBe(3);
     expect(coord).toMatchObject({ id: "coord", parentRunId: null, childRunIds: ["child-1", "child-2"], status: "running", provider: "codex" });
     expect(one).toMatchObject({ id: "child-1", parentRunId: "coord", attention: true, deliveryState: "review", lastEvent: { kind: "delivered" }, history: { queued: 1, started: 1, delivered: 1 } });
-    expect(two).toMatchObject({ status: "waiting_quota", history: { queued: 1, exhausted: 1, waiting: 1 } });
+    expect(coord.dependsOn).toEqual([]);
+    expect(two).toMatchObject({ dependsOn: ["child-1"], status: "waiting_quota", history: { queued: 1, exhausted: 1, waiting: 1 } });
     expect(result.data.providers.map(p => [p.providerId, p.activity.state, p.reentry, p.quota.state])).toEqual([
       ["claude", "inactive", "waiting_for_quota", "unknown"],
       ["codex", "active", "not_suspended", "unknown"],
