@@ -2822,7 +2822,16 @@
       "risk": "high",
       "acceptance": "Migraciones rollback y recursos ajenos intactos; clean install sin terceros",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "local",
+          "command": "npm run check; test/install-lifecycle.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Con un directorio de estado temporal: una instalación limpia y una sesión de solo lectura no escriben nada y dejan intactos los recursos vecinos y un archivo ajeno dentro del directorio; una versión que no entiende los datos de una más nueva (los nueve almacenes con schemaVersion 99) los rechaza sin reescribirlos, sin copias corruptas ni temporales; una actualización que lee datos vigentes no reescribe nada y borrar el directorio de estado deja el resto como estaba.",
+          "limitations": "Solo cubre datos del plugin con un servidor simulado. No hay migraciones reales (todos los almacenes están en la versión 1), ni se probó instalar, actualizar y desinstalar con el CLI de Paseo en un daemon aislado, ni la reversión de una versión publicada. La tarea sigue en todo: depende de S09-T02 y S09-T03, que no están cerradas."
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
