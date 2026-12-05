@@ -2457,6 +2457,14 @@
           "date": "2026-11-29",
           "notes": "RPC de solo lectura evidence.preview: el candidato sale del registro de la ejecución, no llama a GitHub ni ejecuta comandos y no proyecta el fin del agente como un check local aprobado",
           "limitations": "Sin checks locales recogidos ni plan proporcional; sin UI que lo muestre"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/check-plan.test.ts; test/evidence-preview.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Plan proporcional puro (server/check-plan.ts): cada comprobación declara su alcance (código, documentación, interfaz o cualquiera) y el candidato se clasifica por sus archivos; una ruta desconocida cuenta como código y un cambio vacío no reduce nada. La proyección de evidencia añade el estado not_applicable: no bloquea ni satisface la preparación, y su evidencia se ignora.",
+          "limitations": "Solo el plan y la proyección. Falta recoger resultados de comprobaciones locales (ejecutar comandos del proyecto exige una autorización de efecto que no se ha concedido) y mostrar el plan en la interfaz. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",
@@ -2484,6 +2492,14 @@
           "date": "2026-11-28",
           "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
           "limitations": "Lectura de código; sin ejecución"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/independent-review.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Selección pura de revisor independiente (server/independent-review.ts): solo un proveedor distinto cuenta como independiente; otro modelo del mismo proveedor se informa como limitado y nunca como independiente; el propio autor nunca es revisor; un candidato de riesgo que exige verificación cruzada se bloquea si no hay revisor de otro proveedor, en lugar de aceptar una falsa independencia. Elige solo entre los candidatos autorizados.",
+          "limitations": "Módulo y pruebas; aún no está conectado a la delegación del revisor ni a la decisión de entrega (hoy la revisión diferida sigue su camino existente). Sin validación en uso real."
         }
       ],
       "owner": null,
@@ -2612,6 +2628,14 @@
           "date": "2026-12-01",
           "notes": "Suspensión al concluir como opt-in (ajuste por defecto false): planificador en memoria con ventana de cancelación de 120 s y reverificación al final (cualquier señal desconocida o activa cancela, un reinicio descarta la solicitud), RPC power.state y power.cancelSuspend; el adaptador de producción es un stub no soportado: ningún código suspende, hiberna ni apaga el equipo",
           "limitations": "El efecto real necesita autorización expresa del propietario y un adaptador por plataforma; sin señales de otros agentes ni procesos del usuario todavía; macOS y Linux sin validar"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/power-signals.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "La señal de otros agentes sale del listado nativo de Paseo filtrado por estado en ejecución o iniciando (cualquier origen, incluidos internos y en segundo plano): activo si hay alguno, desconocido si el listado falla o es parcial y reposo solo con un listado completo vacío. Hay también una función pura para la señal de procesos del usuario por nombres protegidos, sin adaptador de plataforma.",
+          "limitations": "El adaptador de suspensión sigue siendo un stub no soportado: ningún código suspende, hiberna ni apaga. La señal de procesos del usuario sigue desconocida en producción hasta que exista un adaptador y una autorización del propietario. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",
@@ -2723,6 +2747,22 @@
           "date": "2026-11-30",
           "notes": "29 pruebas de casos límite de Power Management (liberación al terminar, apagado, retención no verificable, doble adquisición y liberación, fallos del adaptador, plataformas sin soporte y ninguna suspensión sin opt-in); sin defectos nuevos",
           "limitations": "Pruebas con adaptadores simulados; la suspensión al concluir no está implementada"
+        },
+        {
+          "kind": "real",
+          "command": "node poc/e2e/fault.mjs <sandbox> <run-id> <git.exe> 0.19.1 (daemon Paseo 0.19.1 aislado, proveedores sintéticos)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "F1: el daemon se mata de golpe con el coordinador en ejecución y se reinicia: un solo agente, sin duplicados, run entregado. F2: el archivo de estado se trunca con el daemon detenido: se recupera desde la copia (recovered_from_backup) sin perder ejecuciones, y el registro obsoleto de una ejecución anterior se resuelve por la recuperación normal (una reapertura, ventana de 60 s, reemplazo). F3: una edición externa apunta la ejecución a un agente inexistente: un único reemplazo autorizado (2 intentos, 2 agentes) y entregada. El daemon habitual permaneció intacto.",
+          "limitations": "Tres escenarios con proveedores sintéticos; no cubre cierre real de sesión con reload en uso cotidiano, caída del plugin entre procesos ni suspensión (no implementada). La recuperación desde la copia puede perder la última escritura, que la reconciliación posterior resuelve."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/power-signals.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "La señal de otros agentes sale del listado nativo de Paseo filtrado por estado en ejecución o iniciando (cualquier origen, incluidos internos y en segundo plano): activo si hay alguno, desconocido si el listado falla o es parcial y reposo solo con un listado completo vacío. Hay también una función pura para la señal de procesos del usuario por nombres protegidos, sin adaptador de plataforma.",
+          "limitations": "El adaptador de suspensión sigue siendo un stub no soportado: ningún código suspende, hiberna ni apaga. La señal de procesos del usuario sigue desconocida en producción hasta que exista un adaptador y una autorización del propietario. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",
@@ -2846,7 +2886,16 @@
       "risk": "medium",
       "acceptance": "Manifest, SemVer, LICENSE titular confirmado, avisos terceros, paquete sin datos privados",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "local",
+          "command": "npm run check; test/package-contents.test.ts (npm pack --dry-run)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Una prueba del paquete que se publicaría: solo código del plugin, manifiesto y licencia; sin pruebas, planificación, documentos internos, pruebas de concepto ni estado local; sin texto con aspecto de credencial ni rutas personales absolutas; manifiesto legible por el anfitrión.",
+          "limitations": "Preparación técnica anterior al gate G9. Siguen pendientes el titular de la licencia confirmado, los avisos de terceros, el SemVer de la versión candidata y el empaquetado real; package.json mantiene private: true y versión 0.0.0. Sin validación en uso real."
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
