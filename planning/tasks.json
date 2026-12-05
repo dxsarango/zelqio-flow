@@ -2492,6 +2492,14 @@
           "date": "2026-12-05",
           "notes": "Selección pura de revisor independiente (server/independent-review.ts): solo un proveedor distinto cuenta como independiente; otro modelo del mismo proveedor se informa como limitado y nunca como independiente; el propio autor nunca es revisor; un candidato de riesgo que exige verificación cruzada se bloquea si no hay revisor de otro proveedor, en lugar de aceptar una falsa independencia. Elige solo entre los candidatos autorizados.",
           "limitations": "Módulo y pruebas; aún no está conectado a la delegación del revisor ni a la decisión de entrega (hoy la revisión diferida sigue su camino existente). Sin validación en uso real."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/delegation.test.ts, test/independent-review.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Una revisión delegada que depende de otras tareas se enruta preferentemente a un proveedor distinto del autor entre los destinos que el router ya permite (solo reordena: no añade ni autoriza). Sin otro proveedor autorizado, la revisión continúa en el mismo y se evalúa como limitada. Una ejecución que continúa conserva su destino.",
+          "limitations": "La decisión de entrega no consume esta señal: la revisión independiente sigue acreditándose solo por la ruta diferida existente, porque aún no hay una revisión ligada al SHA candidato. Sin validación en uso real."
         }
       ],
       "owner": null,

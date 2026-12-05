@@ -201,6 +201,45 @@ describe("delegation to native agents", () => {
     expect(await status(third.id)).toBe("failed");
   });
 
+  describe("independent reviewer preference", () => {
+    const [alphaProvider] = catalog.providers;
+    const both: ProviderCatalogData = { ...catalog, providers: [alphaProvider, { ...alphaProvider, id: "beta", label: "beta", models: [{ ...alphaProvider.models[0], id: "beta-model", label: "beta" }] }] };
+    const review = (dependsOn: string[]) => ({ title: "Review", prompt: "Review the work", role: "reviewer", capability: "review" as const, dependsOn });
+
+    const withCatalog = (shared: ProviderCatalogData) => {
+      manager = new RunManager({
+        port: paseo,
+        store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+        attempts: new AttemptJournal(directory, () => START),
+        readCatalog: async () => shared, readUsage: async () => null, readSettings: async () => settings,
+        clock: () => START, maxConcurrent: 6,
+      });
+    };
+
+    it("sends a review to another provider than the author of the work it depends on, when one is authorized", async () => {
+      settings = { ...settings, providers: { alpha: { use: "primary", funding: "subscription" }, beta: { use: "primary", funding: "subscription" } } };
+      withCatalog(both);
+      const { agentId } = await root();
+      const author = await manager.delegate(agentId, { title: "Work", prompt: "Do it", role: "reviewer", capability: "review" });
+      expect(author.current!.provider).toBe("alpha");
+      paseo.finish(author.current!.agentId, "done");
+      await manager.tick();
+      const reviewer = await manager.delegate(agentId, review([author.id]));
+      expect(reviewer.status).toBe("running");
+      expect(reviewer.current).toMatchObject({ provider: "beta", model: "beta-model" });
+    });
+
+    it("keeps working on the only authorized provider, which is a limited review and not an independent one", async () => {
+      withCatalog(both); // beta is in the catalog but not authorized
+      const { agentId } = await root();
+      const author = await manager.delegate(agentId, { title: "Work", prompt: "Do it", role: "reviewer", capability: "review" });
+      paseo.finish(author.current!.agentId, "done");
+      await manager.tick();
+      const reviewer = await manager.delegate(agentId, review([author.id]));
+      expect(reviewer.current).toMatchObject({ provider: "alpha" });
+    });
+  });
+
   it("runs readers in parallel but never two writers in the same directory at once", async () => {
     const { agentId } = await root();
     const a = await manager.delegate(agentId, { title: "Edit A", prompt: "Edit A", capability: "implement" });
