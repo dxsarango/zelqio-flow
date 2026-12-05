@@ -4,15 +4,15 @@ import type { CoordinatorLease } from "./watchdog";
 export interface AuthorityClaim {
   agent: string;
   epoch: number;
-  /** Provider and provider-internal session id currently serving the agent. */
-  session: { provider: string; sessionId: string };
+  /** Provider, model and provider-internal session id currently serving the agent. */
+  session: { provider: string; model: string; sessionId: string };
 }
 
 export type AuthorityVerdict =
   | { status: "authoritative"; epoch: number }
   | { status: "unverified"; reason: "no_lease" | "invalid_lease" | "lease_expired" | "no_session_binding" }
   | { status: "revoked"; reason: "other_agent" | "newer_epoch" }
-  | { status: "reconcile"; reason: "provider_switched" | "session_replaced" };
+  | { status: "reconcile"; reason: "provider_switched" | "model_switched" | "session_replaced" };
 
 const time = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
@@ -36,8 +36,8 @@ export function runLease(run: {
  * and changes nothing: it never creates, extends or transfers a lease. Only `authoritative` allows coordinating
  * effects (delegating, writing planning state, integrating). Every other verdict means to stop and reconcile.
  *
- * `bound` is the provider session the lease was last confirmed against. After a provider switch the agent id and
- * epoch still match, so the binding is what tells a continued session from a replaced one; the boundary must
+ * `bound` is the provider session the lease was last confirmed against. After a provider or model switch the agent id
+ * and epoch still match, so the binding is what tells a continued session from a replaced one; the boundary must
  * re-confirm it (a fresh `advance` on the same epoch) before the claimant may act again.
  */
 export function evaluateCoordinatorAuthority(request: {
@@ -50,14 +50,15 @@ export function evaluateCoordinatorAuthority(request: {
   if (!lease) return { status: "unverified", reason: "no_lease" };
   if (!time(now) || !time(lease.epoch) || lease.epoch === 0 || !time(lease.acquiredAt) || !time(lease.expiresAt)
     || lease.expiresAt <= lease.acquiredAt || !time(claim.epoch) || !claim.agent.trim()
-    || !claim.session.provider.trim() || !claim.session.sessionId.trim() || now < lease.acquiredAt) {
+    || !claim.session.provider.trim() || !claim.session.model.trim() || !claim.session.sessionId.trim() || now < lease.acquiredAt) {
     return { status: "unverified", reason: "invalid_lease" };
   }
   if (lease.agent !== claim.agent) return { status: "revoked", reason: "other_agent" };
   if (lease.epoch > claim.epoch) return { status: "revoked", reason: "newer_epoch" };
   if (lease.epoch < claim.epoch || now >= lease.expiresAt) return { status: "unverified", reason: lease.epoch < claim.epoch ? "invalid_lease" : "lease_expired" };
-  if (!bound?.provider.trim() || !bound.sessionId.trim()) return { status: "unverified", reason: "no_session_binding" };
+  if (!bound?.provider.trim() || !bound.model.trim() || !bound.sessionId.trim()) return { status: "unverified", reason: "no_session_binding" };
   if (bound.provider !== claim.session.provider) return { status: "reconcile", reason: "provider_switched" };
+  if (bound.model !== claim.session.model) return { status: "reconcile", reason: "model_switched" };
   if (bound.sessionId !== claim.session.sessionId) return { status: "reconcile", reason: "session_replaced" };
   return { status: "authoritative", epoch: lease.epoch };
 }

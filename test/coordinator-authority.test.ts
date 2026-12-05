@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateCoordinatorAuthority } from "../server/coordinator-authority";
 
 const lease = { agent: "root", epoch: 3, checkpoint: "cp", acquiredAt: 100, expiresAt: 200 };
-const session = { provider: "claude", sessionId: "s2" };
+const session = { provider: "claude", model: "claude-model", sessionId: "s2" };
 const claim = { agent: "root", epoch: 3, session };
 const evaluate = (over: Partial<Parameters<typeof evaluateCoordinatorAuthority>[0]> = {}) =>
   evaluateCoordinatorAuthority({ lease, bound: session, claim, now: 150, ...over });
@@ -12,9 +12,10 @@ describe("coordinator authority", () => {
     expect(evaluate()).toEqual({ status: "authoritative", epoch: 3 });
   });
 
-  it("does not infer authority from a matching agent id after a provider switch", () => {
-    expect(evaluate({ bound: { provider: "codex", sessionId: "s1" } })).toEqual({ status: "reconcile", reason: "provider_switched" });
-    expect(evaluate({ bound: { provider: "claude", sessionId: "s1" } })).toEqual({ status: "reconcile", reason: "session_replaced" });
+  it("does not infer authority from a matching agent id after a provider, model or session switch", () => {
+    expect(evaluate({ bound: { provider: "codex", model: "claude-model", sessionId: "s1" } })).toEqual({ status: "reconcile", reason: "provider_switched" });
+    expect(evaluate({ bound: { provider: "claude", model: "other-model", sessionId: "s2" } })).toEqual({ status: "reconcile", reason: "model_switched" });
+    expect(evaluate({ bound: { provider: "claude", model: "claude-model", sessionId: "s1" } })).toEqual({ status: "reconcile", reason: "session_replaced" });
   });
 
   it("revokes an older epoch or another agent", () => {
@@ -32,7 +33,8 @@ describe("coordinator authority", () => {
   it("rejects malformed leases, clocks and claims", () => {
     for (const over of [
       { lease: { ...lease, epoch: 0 } }, { lease: { ...lease, expiresAt: 100 } }, { now: Number.NaN }, { now: 99 },
-      { claim: { ...claim, agent: " " } }, { claim: { ...claim, session: { provider: "claude", sessionId: "" } } },
+      { claim: { ...claim, agent: " " } }, { claim: { ...claim, session: { ...session, sessionId: "" } } },
+      { claim: { ...claim, session: { ...session, model: "" } } },
     ]) expect(evaluate(over)).toEqual({ status: "unverified", reason: "invalid_lease" });
   });
 });

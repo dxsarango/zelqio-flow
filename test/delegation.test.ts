@@ -311,6 +311,7 @@ describe("delegation to native agents", () => {
 
     it("reconciles a provider switch under the same agent in one save, without creating a second coordinator", async () => {
       const { run, agentId } = await root();
+      settings = { ...settings, providers: { ...settings.providers, beta: { use: "primary", funding: "subscription" } } };
       await manager.reconcileRoot(agentId);
       const live = paseo.agents.get(agentId)!;
       Object.assign(live, { provider: "beta", model: "beta-model", sessionId: "session-new" });
@@ -329,6 +330,7 @@ describe("delegation to native agents", () => {
 
     it("lets a coordinator whose provider changed keep delegating without owner action", async () => {
       const { agentId } = await root();
+      settings = { ...settings, providers: { ...settings.providers, beta: { use: "primary", funding: "subscription" } } };
       Object.assign(paseo.agents.get(agentId)!, { provider: "beta", model: "beta-model", sessionId: "session-new" });
       await expect(manager.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
     });
@@ -355,6 +357,26 @@ describe("delegation to native agents", () => {
       await manager.reconcileRoot(agentId);
       settings = { ...settings, providers: { ...settings.providers, beta: { use: "primary", funding: "subscription", modelFunding: { "beta-model": funding } } } };
       Object.assign(paseo.agents.get(agentId)!, { provider: "beta", model: "beta-model", sessionId: "session-new" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "reconcile", reason: "provider_switched" });
+      expect((await manager.list())[0].current).toMatchObject({ provider: "alpha" });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");
+    });
+
+    it("does not reconcile a model-only switch into a local-funded model", async () => {
+      const { agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      settings = { ...settings, providers: { ...settings.providers, alpha: { use: "primary", funding: "subscription", modelFunding: { "alpha-local": "local" } } } };
+      Object.assign(paseo.agents.get(agentId)!, { model: "alpha-local" });
+      expect((await manager.authority(agentId)).verdict).toEqual({ status: "reconcile", reason: "model_switched" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "reconcile", reason: "model_switched" });
+      expect((await manager.list())[0].current).toMatchObject({ provider: "alpha", model: "alpha-model" });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");
+    });
+
+    it("does not reconcile into a provider the owner did not declare", async () => {
+      const { agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      Object.assign(paseo.agents.get(agentId)!, { provider: "gamma", model: "gamma-model", sessionId: "session-new" });
       expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "reconcile", reason: "provider_switched" });
       expect((await manager.list())[0].current).toMatchObject({ provider: "alpha" });
       await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");

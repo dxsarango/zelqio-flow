@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
@@ -225,6 +226,11 @@ export class RunManager {
 
   list(): Promise<RunRecord[]> {
     return this.deps.store.update(state => ({ result: state.runs }));
+  }
+
+  /** Reads the runs without the write-checking path, for a query that must change nothing. */
+  private async storedRuns(): Promise<RunRecord[]> {
+    return (await this.deps.store.snapshot()).runs;
   }
 
   /** Runs a maintenance step (retention, deleting local state) between the mutations of this manager, never during one. */
@@ -458,8 +464,8 @@ export class RunManager {
       const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null
         && (run.status === "running" || run.status === "waiting_quota"));
       if (!parent || parent.local) throw new ZelqioError("invalid_input", "Only a coordinator run can delegate tasks.");
-      await this.requireAuthority(parent);
-      const children = runs.filter(run => run.parentRunId === parent.id);
+      const parentRun = await this.requireAuthority(parent);
+      const children = runs.filter(run => run.parentRunId === parentRun.id);
       const existing = input.key ? children.find(child => child.delegationKey === input.key) : undefined;
       if (existing) return existing;
       if (children.length >= MAX_CHILDREN) throw new ZelqioError("invalid_input", `A run can delegate at most ${MAX_CHILDREN} tasks.`);
@@ -477,13 +483,15 @@ export class RunManager {
       const now = this.clock();
       const child: RunRecord = {
         id: `run-${randomUUID()}`, prompt: input.prompt, role, capability: input.capability ?? "implement",
-        complexity: input.complexity ?? null, cwd: parent.gitPlan?.cwd ?? parent.cwd, status: "queued", current: null, attempts: 0, suspended: {},
+        complexity: input.complexity ?? null, cwd: parentRun.gitPlan?.cwd ?? parentRun.cwd, status: "queued", current: null, attempts: 0, suspended: {},
         resumeAt: null, pending: null, handledError: null, userBaseline: null, title: clip(input.title, 120),
-        parentRunId: parent.id, dependsOn, ...(input.key ? { delegationKey: input.key } : {}), reported: false, outcome: null, attention: false, result: null, error: null,
-        projectKey: parent.projectKey ?? normalizeProjectKey(parent.cwd), ...(parent.overrides ? { overrides: parent.overrides } : {}),
+        parentRunId: parentRun.id, dependsOn, ...(input.key ? { delegationKey: input.key } : {}), reported: false, outcome: null, attention: false, result: null, error: null,
+        projectKey: parentRun.projectKey ?? normalizeProjectKey(parentRun.cwd), ...(parentRun.overrides ? { overrides: parentRun.overrides } : {}),
         history: [{ at: now, kind: "queued", note: "delegated" }], createdAt: now, updatedAt: now,
       };
-      await this.save(child, true);
+      if (!(await this.saveChildIfAuthoritative(child, parentRun))) {
+        throw new ZelqioError("invalid_input", "The coordinator's authority changed before the task was created.");
+      }
       await this.startQueued();
       return (await this.find(child.id)) ?? child;
     });
@@ -495,10 +503,10 @@ export class RunManager {
    * run by every tick and agent update) has not yet re-confirmed it.
    */
   async authority(agentId: string): Promise<AuthorityReport> {
-    const root = (await this.list()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+    const root = (await this.storedRuns()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
     if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
     const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
-    return this.report(root, snapshot);
+    return this.report(root, snapshot, true);
   }
 
   /**
@@ -519,21 +527,22 @@ export class RunManager {
 
   private verdictOf(run: RunRecord, snapshot: AgentSnapshot | null): AuthorityVerdict {
     const claimed = snapshot?.provider && snapshot.model && snapshot.sessionId
-      ? { provider: snapshot.provider, sessionId: snapshot.sessionId } : null;
-    // Without a reliable provider and session from the runtime nothing can be confirmed.
+      ? { provider: snapshot.provider, model: snapshot.model, sessionId: snapshot.sessionId } : null;
+    // Without a reliable provider, model and session from the runtime nothing can be confirmed.
     if (run.status !== "running" && run.status !== "waiting_quota") return { status: "unverified", reason: "lease_expired" };
     if (!claimed || !run.current) return { status: "unverified", reason: "no_session_binding" };
-    const bound = run.current.sessionId ? { provider: run.current.provider, sessionId: run.current.sessionId } : null;
+    const bound = run.current.sessionId
+      ? { provider: run.current.provider, model: run.current.model, sessionId: run.current.sessionId } : null;
     return evaluateCoordinatorAuthority({
       lease: runLease(run), bound, claim: { agent: run.current.agentId, epoch: run.attempts, session: claimed }, now: this.clock(),
     });
   }
 
-  private async report(run: RunRecord, snapshot: AgentSnapshot | null): Promise<AuthorityReport> {
+  private async report(run: RunRecord, snapshot: AgentSnapshot | null, readOnly = false): Promise<AuthorityReport> {
     return {
       verdict: this.verdictOf(run, snapshot),
       run: { id: run.id, status: run.status, epoch: run.attempts, provider: run.current?.provider ?? null, model: run.current?.model ?? null },
-      environment: await this.environmentOf(run),
+      environment: await this.environmentOf(run, readOnly),
     };
   }
 
@@ -542,24 +551,45 @@ export class RunManager {
     if (!snapshot || !current || run.parentRunId !== null || run.status !== "running" || run.local
       || snapshot.archived || snapshot.status === "closed" || !snapshot.provider || !snapshot.model || !snapshot.sessionId) return run;
     const verdict = this.verdictOf(run, snapshot);
-    if (verdict.status === "authoritative" || (verdict.status !== "reconcile" && !(verdict.status === "unverified" && verdict.reason === "no_session_binding"))) {
-      return run;
-    }
+    if (verdict.status === "authoritative") return run;
+    // Only a first bind (no recorded session) or a changed provider, model or session is re-confirmed.
+    if (verdict.status !== "reconcile" && !(verdict.status === "unverified" && verdict.reason === "no_session_binding")) return run;
     const global = await this.deps.readSettings().catch(() => null);
     const declared = global && Object.hasOwn(global.providers, snapshot.provider) ? global.providers[snapshot.provider] : undefined;
+    // Fail closed: without settings, or for a provider or model the owner did not declare, the funding is unknown.
     // A switch to a local or consumption-funded model needs the owner's own authorization: it is never re-confirmed here.
-    if (declared && ["local", "consumption"].includes(modelFundingOf(declared, snapshot.model))) return run;
-    const next = this.note({ ...run, current: { ...current, provider: snapshot.provider, model: snapshot.model, sessionId: snapshot.sessionId } }, "reconciled", {
-      agentId: current.agentId, provider: snapshot.provider, model: snapshot.model,
-      note: current.provider !== snapshot.provider || current.model !== snapshot.model
-        ? `provider changed from ${current.provider}/${current.model}` : "session bound",
+    if (!declared || ["local", "consumption"].includes(modelFundingOf(declared, snapshot.model))) return run;
+    const binding = { provider: snapshot.provider, model: snapshot.model, sessionId: snapshot.sessionId };
+    const agent = current.agentId;
+    const attempts = run.attempts;
+    const now = this.clock();
+    let rebound: RunRecord | undefined;
+    // Conditional single-transaction update: read the record again and patch only the binding, so a concurrent status
+    // change, reassignment or attempt is never overwritten with the stale object this method was called with.
+    await this.deps.store.update(state => {
+      const latest = state.runs.find(entry => entry.id === run.id);
+      if (!latest || latest.parentRunId !== null || latest.status !== "running" || latest.local || !latest.current
+        || latest.current.agentId !== agent || latest.attempts !== attempts) return { result: undefined };
+      if (latest.current.provider === binding.provider && latest.current.model === binding.model
+        && latest.current.sessionId === binding.sessionId) {
+        rebound = latest;
+        return { result: undefined };
+      }
+      const next = this.note({ ...latest, current: { ...latest.current, ...binding } }, "reconciled", {
+        agentId: agent, provider: binding.provider, model: binding.model,
+        note: latest.current.provider !== binding.provider || latest.current.model !== binding.model
+          ? `provider changed from ${latest.current.provider}/${latest.current.model}` : "session bound",
+      });
+      const updated = { ...next, updatedAt: now, history: next.history.slice(-MAX_HISTORY) };
+      rebound = updated;
+      const runs = state.runs.map(entry => (entry.id === run.id ? updated : entry));
+      return { result: undefined, next: runsState.parse({ runs }) };
     });
-    await this.save(next);
-    return ((await this.find(run.id)) ?? next) as T;
+    return (rebound ?? run) as T;
   }
 
-  /** Delegation and cancellation need a confirmed coordinator and a checkout that can host work. */
-  private async requireAuthority(parent: RunRecord): Promise<void> {
+  /** Delegation and cancellation need a confirmed coordinator and a checkout that can host work. Returns the rebound root. */
+  private async requireAuthority(parent: RunRecord): Promise<RunRecord> {
     const snapshot = await this.deps.port.snapshot(parent.current!.agentId).catch(() => null);
     const root = await this.rebindRoot(parent, snapshot);
     const verdict = this.verdictOf(root, snapshot);
@@ -570,16 +600,27 @@ export class RunManager {
     if (environment?.status === "blocked") {
       throw new ZelqioError("unavailable", `The coordinator's checkout cannot host work (${environment.problems.join(", ")}).`);
     }
+    return root;
   }
 
   /** The checkout of a root run, judged as the task's own: its uncommitted changes are recoverable work, never a reason to block. */
-  private async environmentOf(run: RunRecord): Promise<EnvironmentVerdict | null> {
+  private async environmentOf(run: RunRecord, readOnly = false): Promise<EnvironmentVerdict | null> {
     if (!this.deps.git) return null;
     const cwd = run.gitPlan?.cwd ?? run.cwd;
     const observed = await this.deps.git.inspectCheckout(cwd, run.gitPlan?.baseSha ?? run.adopted?.head ?? null);
-    const others = (await this.list()).some(other => other.id !== run.id && other.parentRunId !== run.id && other.status === "running"
-      && (other.gitPlan?.cwd ?? other.cwd) === cwd);
-    return validateWorkEnvironment({ ...observed, claimedByOther: others }, run.gitPlan?.baseSha ?? run.adopted?.head ?? null, true);
+    const claimedByOther = (readOnly ? await this.storedRuns() : await this.list()).some(other => other.id !== run.id
+      && other.parentRunId !== run.id && (other.status === "running" || other.status === "waiting_quota")
+      && this.sameCheckout(other.gitPlan?.cwd ?? other.cwd, cwd));
+    return validateWorkEnvironment({ ...observed, claimedByOther }, run.gitPlan?.baseSha ?? run.adopted?.head ?? null, true);
+  }
+
+  /** Compares checkouts after resolving them, so a Windows case or separator difference does not hide a claim. */
+  private sameCheckout(a: string, b: string): boolean {
+    const canonical = (value: string) => {
+      const resolved = resolve(value);
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+    return canonical(a) === canonical(b);
   }
 
   /** The delegated tasks of the coordinator that owns this agent. */
@@ -732,6 +773,26 @@ export class RunManager {
       if (isNew && exists) return { result: undefined };
       const runs = exists ? state.runs.map(entry => (entry.id === updated.id ? updated : entry)) : [...state.runs, updated];
       return { result: undefined, next: runsState.parse({ runs }) };
+    });
+  }
+
+  /**
+   * Inserts a delegated child only while the coordinator record is still the same live attempt and binding that was
+   * validated. The check and the insert share one store transaction, so a change from another manager or process
+   * cannot slip between them; the caller refuses instead of creating a task under a stale coordinator.
+   */
+  private saveChildIfAuthoritative(child: RunRecord, parent: RunRecord): Promise<boolean> {
+    const current = parent.current;
+    if (!current?.sessionId) return Promise.resolve(false);
+    const updated = { ...child, updatedAt: this.clock(), history: child.history.slice(-MAX_HISTORY) };
+    return this.deps.store.update(state => {
+      const live = state.runs.find(entry => entry.id === parent.id);
+      if (!live || live.status !== "running" || live.parentRunId !== null || live.local || !live.current
+        || live.current.agentId !== current.agentId || live.attempts !== parent.attempts
+        || live.current.provider !== current.provider || live.current.model !== current.model
+        || live.current.sessionId !== current.sessionId) return { result: false };
+      if (state.runs.some(entry => entry.id === updated.id)) return { result: false };
+      return { result: true, next: runsState.parse({ runs: [...state.runs, updated] }) };
     });
   }
 
