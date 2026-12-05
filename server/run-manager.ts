@@ -205,6 +205,16 @@ function childReport(children: RunRecord[]): string {
   return ["The delegated tasks finished. Review their results and finish the work.", ...lines].join("\n");
 }
 
+/** A bounded record of what the router actually decided: strategy, candidates kept and exclusion reasons by count. Nothing is inferred when the target was not routed. */
+export function routeNote(decision: { selected?: unknown; ranked?: unknown[]; excluded?: Array<{ reason: string }>; strategy?: string }, grant?: unknown): string | undefined {
+  if (grant) return "route: owner-approved target";
+  if (!decision.ranked || !decision.excluded) return "route: not recorded";
+  const counts = new Map<string, number>();
+  for (const entry of decision.excluded) counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + 1);
+  const excluded = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([reason, count]) => `${reason}:${count}`).join(",");
+  return `route: strategy=${decision.strategy ?? "unknown"}; ranked=${decision.ranked.length}; excluded=${excluded || "none"}`.slice(0, 300);
+}
+
 /**
  * Coordinates one request across native Paseo agents: it picks an authorized model, lets Paseo run the agent, and
  * reacts to the outcome. When a provider reaches its limit it keeps the work, then either hands it to another
@@ -1189,7 +1199,7 @@ export class RunManager {
         pending: null, handledError: null, handoff: undefined, createFailures: undefined, recovery: undefined,
         // Confirmed creation consumes the grant. A standing-policy launch with a missing acknowledgement is held.
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
-      }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id });
+      }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id, note: routeNote(decision, grant) });
       await this.save(working);
     } catch (error) {
       const failures = working.createFailures?.key === key ? working.createFailures.count + 1 : 1;
