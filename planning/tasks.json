@@ -1871,6 +1871,14 @@
           "date": "2026-11-29",
           "notes": "RPC de solo lectura activity.get: ids y estados de las ejecuciones y relaciones padre-hijo, sin texto de prompts, títulos, resultados ni errores; el escaneo de entrega de Zelqio Flow detuvo la primera entrega por una constante de prueba que parecía una credencial",
           "limitations": "Sin interfaz que lo muestre todavía (S08-T04)"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (1089 pruebas aprobadas, 7 omitidas); client/activity-view.ts y test/activity-view.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "La superficie Agents aprobada consume activity.get: estancada, requiere atención y reintentada por ejecución, último evento y actividad/cuota por proveedor, solo ids y estados; si falla, conserva los datos registrados y lo indica. EN/ES.",
+          "limitations": "Implementación y pruebas de la lógica de proyección; sin validación visual ni funcional del propietario ni revisión del render en un host real. Sin árbol de relaciones, grafo ni DAG (pendientes en S08-T04)."
         }
       ],
       "owner": "orchestrator",
@@ -2535,6 +2543,14 @@
           "date": "2026-12-04",
           "notes": "Typecheck y lint correctos. Vitest: 1.040 pruebas aprobadas y siete omitidas, en 69 archivos aprobados y uno omitido. Evidencia del árbol funcional anterior al commit de planificación.",
           "limitations": "Verificación local en Windows. Revisión independiente, CI protegida y validación del incremento sobre el candidato de entrega siguen pendientes."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (1089 pruebas aprobadas, 7 omitidas); client/activity-view.ts y test/activity-view.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "La superficie Agents aprobada consume activity.get: estancada, requiere atención y reintentada por ejecución, último evento y actividad/cuota por proveedor, solo ids y estados; si falla, conserva los datos registrados y lo indica. EN/ES.",
+          "limitations": "Implementación y pruebas de la lógica de proyección; sin validación visual ni funcional del propietario ni revisión del render en un host real. Sin árbol de relaciones, grafo ni DAG (pendientes en S08-T04)."
         }
       ],
       "owner": "orchestrator",
