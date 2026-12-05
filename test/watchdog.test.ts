@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyCoordinator, evaluateCoordinatorRecovery, planRecoveryRetry, type SessionObservation } from "../server/watchdog";
+import { classifyCoordinator, evaluateCoordinatorRecovery, planAgentLoss, planProbeFailure, planRecoveryRetry, type SessionObservation } from "../server/watchdog";
 
 const lease = { agent: "old", epoch: 2, checkpoint: "last", acquiredAt: 100, expiresAt: 200 };
 const replayed = { agent: "old", epoch: 2, state: "running" as const, observedAt: 205 };
@@ -64,5 +64,38 @@ describe("coordinator recovery decisions", () => {
     expect(planRecoveryRetry(3, 208, retryLimits)).toMatchObject({ nextCheckAt: 218 });
     expect(evaluateCoordinatorRecovery({ ...recovery, retry: planRecoveryRetry(4, 208, retryLimits) }))
       .toEqual({ status: "retry_exhausted" });
+  });
+});
+
+describe("planAgentLoss", () => {
+  const bounds = { maxReopens: 1, reopenSettleMs: 60 };
+  it("reopens a restorable closed session once, waits for it to show, then replaces", () => {
+    expect(planAgentLoss({ restorable: true, reopens: 0 }, 1000, bounds)).toEqual({ action: "reopen" });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000 }, 1030, bounds)).toEqual({ action: "wait", until: 1060 });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000, outcome: "completed" }, 1060, bounds)).toEqual({ action: "replace" });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000, outcome: "ambiguous" }, 1060, bounds)).toEqual({ action: "hold" });
+    expect(planAgentLoss({ restorable: true, reopens: 1, reopenedAt: 1000, outcome: "requested" }, 1060, bounds)).toEqual({ action: "hold" });
+  });
+  it("replaces a session that cannot be restored and never reopens past the limit", () => {
+    expect(planAgentLoss({ restorable: false, reopens: 0 }, 1000, bounds)).toEqual({ action: "replace" });
+    expect(planAgentLoss({ restorable: true, reopens: 2, reopenedAt: 100, outcome: "completed" }, 1000, bounds)).toEqual({ action: "replace" });
+  });
+  it("fails toward replacing only on malformed numbers, never toward another reopen", () => {
+    expect(planAgentLoss({ restorable: true, reopens: -1 }, 1000, bounds)).toEqual({ action: "replace" });
+    expect(planAgentLoss({ restorable: true, reopens: 0 }, Number.NaN, bounds)).toEqual({ action: "replace" });
+  });
+});
+
+describe("planProbeFailure", () => {
+  const bounds = { maxFailures: 3, initialDelayMs: 10, maxDelayMs: 40 };
+  it("ignores a failed read while the lease is valid", () => {
+    expect(planProbeFailure(undefined, lease, 150, bounds)).toEqual({ status: "skip" });
+  });
+  it("counts with a backoff and exhausts the budget without ever replacing", () => {
+    expect(planProbeFailure(undefined, lease, 200, bounds)).toEqual({ status: "count", failures: 1, failedAt: 200 });
+    expect(planProbeFailure({ failures: 1, failedAt: 200 }, lease, 205, bounds)).toEqual({ status: "skip" });
+    expect(planProbeFailure({ failures: 1, failedAt: 200 }, lease, 210, bounds)).toEqual({ status: "count", failures: 2, failedAt: 210 });
+    expect(planProbeFailure({ failures: 2, failedAt: 210 }, lease, 230, bounds)).toEqual({ status: "exhausted", failures: 3, failedAt: 230 });
+    expect(planProbeFailure({ failures: 3, failedAt: 230 }, lease, 900, bounds)).toEqual({ status: "exhausted", failures: 3, failedAt: 230 });
   });
 });

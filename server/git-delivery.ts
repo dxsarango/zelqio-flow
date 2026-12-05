@@ -17,6 +17,7 @@ import { githubCollaboratorPermission, githubReview, githubUser, inspectGitHubRe
 import { evaluate, validateLayers } from "./policy";
 import { redactSecrets } from "./quota-signal";
 import { VersionedStore } from "./store";
+import type { CheckoutObservation } from "./work-environment";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
 import { checkLocalPolicyPaths, localPolicyFile } from "./local-policy";
 
@@ -320,6 +321,31 @@ export class GitDelivery {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Observes a checkout for work-environment validation. Read-only and never throws: anything Git cannot confirm is
+   * reported as missing, so the validator blocks instead of assuming.
+   */
+  async inspectCheckout(cwd: string, expectedBase: string | null): Promise<CheckoutObservation> {
+    const observed: CheckoutObservation = { path: cwd, isGitCheckout: false, entryCount: 0, head: null, baseReachable: false,
+      registered: false, dirtyEntries: 0, claimedByOther: false };
+    try {
+      observed.entryCount = (await readdir(cwd)).filter(name => name !== ".git").length;
+      const root = await realpath((await this.git(cwd, "rev-parse", "--show-toplevel")).trim());
+      const same = (a: string, b: string) => a.replaceAll("\\", "/").toLowerCase() === b.replaceAll("\\", "/").toLowerCase();
+      if (!same(root, await realpath(cwd))) return observed;
+      observed.isGitCheckout = true;
+      observed.head = (await this.git(root, "rev-parse", "--verify", "HEAD")).trim();
+      observed.baseReachable = expectedBase === null || await this.git(root, "merge-base", "--is-ancestor", expectedBase, observed.head)
+        .then(() => true, () => false);
+      observed.registered = nul(await this.git(root, "worktree", "list", "--porcelain", "-z"))
+        .some(entry => entry.startsWith("worktree ") && same(entry.slice(9), root));
+      observed.dirtyEntries = nul(await this.git(root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all")).length;
+    } catch {
+      // Whatever Git could not confirm stays at its blocking default.
+    }
+    return observed;
   }
 
   /**

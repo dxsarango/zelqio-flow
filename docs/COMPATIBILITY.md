@@ -47,3 +47,7 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 - No se quita el límite superior para «no volver a bloquearse»: un cambio de SDK sin probar puede romper el compositor, el enrutado o la delegación sin aviso.
 - No se declara una versión por haberse probado solo parte de lo que usa el plugin.
 - No se depende de comportamientos no documentados del cliente móvil; lo que no se pueda probar se registra como limitación.
+
+## Capacidades condicionales
+
+- **Cola de mensajes del agente.** `PaseoAgentHandle.queue.list()` existe en los tipos del SDK desde 0.19 y el host la acepta desde 0.18.2 (`features.agentMessageQueue`); en 0.17.4 el tipo no la expone. Los tipos de desarrollo se fijan en `@getpaseo/plugin` 0.19.1 y el adaptador (`server/paseo-agent-port.ts`) lee la cola solo si el runtime la ofrece. Si falta o el host la rechaza, el resultado es «desconocido» (`null`), nunca «vacía», y el flujo no cambia. Sin esta lectura, un agente inactivo con mensajes pendientes se trata como antes.

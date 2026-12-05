@@ -10,9 +10,12 @@ const epoch = z.number().int().nonnegative();
 export const runStatus = z.enum(["queued", "running", "waiting_quota", "delivered", "failed", "cancelled"]);
 export type RunStatus = z.infer<typeof runStatus>;
 
-const historyKind = z.enum(["queued", "started", "exhausted", "reassigned", "waiting", "resumed", "delivered", "failed", "cancelled", "stalled", "progress"]);
+const historyKind = z.enum(["queued", "started", "exhausted", "reassigned", "waiting", "resumed", "delivered", "failed", "cancelled", "stalled", "progress", "reconciled"]);
 
-const target = z.strictObject({ agentId: reference, provider: z.string().min(1), model: z.string().min(1), startedAt: epoch });
+/** `sessionId` is the provider session the run's authority was last confirmed against. Absent on runs recorded before it existed. */
+const target = z.strictObject({
+  agentId: reference, provider: z.string().min(1), model: z.string().min(1), startedAt: epoch, sessionId: z.string().min(1).max(256).optional(),
+});
 
 export const runGitPlan = z.strictObject({
   repository: z.string().min(1),
@@ -104,6 +107,31 @@ export const runRecord = z.strictObject({
   /** The agent that currently owns the work. Earlier agents stay in Paseo untouched. */
   current: target.nullable(),
   attempts: z.number().int().nonnegative(),
+  /**
+   * The coordinator lease of the current attempt: the agent that owns it and when it must be renewed. `epoch` is the
+   * attempt that acquired it. Absent on delegated runs and on records written before it existed.
+   */
+  lease: z.strictObject({
+    epoch: z.number().int().positive(),
+    agentId: reference,
+    acquiredAt: epoch,
+    progressedAt: epoch,
+    expiresAt: epoch,
+  }).refine(record => record.acquiredAt <= record.progressedAt && record.progressedAt < record.expiresAt,
+    "the lease must progress before it expires").optional(),
+  /**
+   * Bounded recovery of the current attempt: how often its closed session was reopened and how often Paseo could not
+   * be read since the lease expired. It is tied to the attempt (`epoch`), so a replacement starts clean.
+   */
+  recovery: z.strictObject({
+    epoch: z.number().int().positive(),
+    reopens: z.number().int().nonnegative(),
+    reopenedAt: epoch.optional(),
+    /** Whether the reload finished: "requested" is recorded before it is sent, so a crash leaves it unknown. */
+    reopened: z.enum(["requested", "completed", "ambiguous"]).optional(),
+    probeFailures: z.number().int().nonnegative(),
+    probeFailedAt: epoch.optional(),
+  }).optional(),
   /** Providers that returned a limit, with the time it happened. They stay out until Paseo reports fresh quota. */
   suspended: z.record(z.string(), epoch),
   /** When a waiting run should be checked again. */

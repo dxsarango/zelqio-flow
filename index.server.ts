@@ -207,6 +207,7 @@ export default function contribute(server: PluginServerContext) {
     delegate: async (agentId, input) => summarize(await runs.delegate(agentId, input)),
     children: async agentId => (await runs.children(agentId)).map(summarize),
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
+    authority: agentId => runs.authority(agentId),
   });
 
   handleZelqio(server, statusRpc, getStatus);

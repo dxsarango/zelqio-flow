@@ -24,7 +24,7 @@ class FakePaseo implements AgentPort {
   async create(input: CreateAgentInput) {
     const id = `agent-${this.agents.size + 1}`;
     this.created.push(input);
-    this.agents.set(id, { id, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: true, lastUserMessageAt: null, sent: [], parent: input.parentAgentId });
+    this.agents.set(id, { id, provider: input.provider, model: input.model, sessionId: `session-${id}`, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: true, lastUserMessageAt: null, sent: [], parent: input.parentAgentId });
     return { id };
   }
   async snapshot(id: string) { return this.agents.get(id) ?? null; }
@@ -276,8 +276,9 @@ describe("delegation to native agents", () => {
         delegate: async (id, input) => summary(await manager.delegate(id, input)),
         children: async id => (await manager.children(id)).map(summary),
         cancel: async (id, child) => summary(await manager.cancelChild(id, child)),
+        authority: id => manager.authority(id),
       });
-      expect(tools.map(entry => entry.name)).toEqual(["zelqio_delegate", "zelqio_status", "zelqio_wait", "zelqio_cancel"]);
+      expect(tools.map(entry => entry.name)).toEqual(["zelqio_delegate", "zelqio_authority", "zelqio_status", "zelqio_wait", "zelqio_cancel"]);
 
       const delegate = tool(tools, "zelqio_delegate");
       expect(delegate.input.safeParse({ title: "x", prompt: "y", provider: "other" }).success).toBe(false);
@@ -295,6 +296,128 @@ describe("delegation to native agents", () => {
 
       const refused = await delegate.execute(parsed, context("agent-someone-else"));
       expect(refused.isError).toBe(true);
+    });
+  });
+  describe("coordinator authority", () => {
+    const task = { title: "Write tests", prompt: "Write the tests", role: "qa", capability: "test" as const };
+
+    it("reports the live root as authoritative and never grants an unknown agent", async () => {
+      const { agentId } = await root();
+      expect((await manager.authority(agentId)).verdict).toEqual({ status: "unverified", reason: "no_session_binding" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "authoritative", epoch: 1 });
+      expect((await manager.authority(agentId)).verdict).toEqual({ status: "authoritative", epoch: 1 });
+      expect((await manager.authority("agent-someone-else")).verdict).toEqual({ status: "unverified", reason: "no_lease" });
+    });
+
+    it("reconciles a provider switch under the same agent in one save, without creating a second coordinator", async () => {
+      const { run, agentId } = await root();
+      settings = { ...settings, providers: { ...settings.providers, beta: { use: "primary", funding: "subscription" } } };
+      await manager.reconcileRoot(agentId);
+      const live = paseo.agents.get(agentId)!;
+      Object.assign(live, { provider: "beta", model: "beta-model", sessionId: "session-new" });
+
+      const before = await manager.list();
+      expect((await manager.authority(agentId)).verdict).toEqual({ status: "reconcile", reason: "provider_switched" });
+      expect(await manager.list()).toEqual(before);
+
+      const report = await manager.reconcileRoot(agentId);
+      expect(report.verdict).toEqual({ status: "authoritative", epoch: 1 });
+      const [stored] = await manager.list();
+      expect(stored).toMatchObject({ id: run.id, status: "running", attempts: 1, current: { agentId, provider: "beta", model: "beta-model", sessionId: "session-new" } });
+      expect(stored.history.at(-1)).toMatchObject({ kind: "reconciled", note: "provider changed from alpha/alpha-model" });
+      expect(await manager.list()).toHaveLength(1);
+    });
+
+    it("lets a coordinator whose provider changed keep delegating without owner action", async () => {
+      const { agentId } = await root();
+      settings = { ...settings, providers: { ...settings.providers, beta: { use: "primary", funding: "subscription" } } };
+      Object.assign(paseo.agents.get(agentId)!, { provider: "beta", model: "beta-model", sessionId: "session-new" });
+      await expect(manager.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
+    });
+
+    it("records the coordinator lease at launch and clears it when the run is cancelled", async () => {
+      const { run, agentId } = await root();
+      expect((await manager.list())[0].lease).toMatchObject({ epoch: 1, agentId });
+      await manager.cancel(run.id);
+      expect((await manager.list())[0].lease).toBeUndefined();
+    });
+
+    it("rejects the previous coordinator after its agent is replaced", async () => {
+      const { run, agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      Object.assign(paseo.agents.get(agentId)!, { status: "closed", restorable: false });
+      await manager.tick();
+      const latest = (await manager.list()).find(entry => entry.id === run.id)!;
+      expect(latest.attempts).toBe(2);
+      expect(latest.current!.agentId).not.toBe(agentId);
+      expect(latest.lease).toMatchObject({ epoch: 2, agentId: latest.current!.agentId });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("Only a coordinator run");
+      await expect(manager.delegate(latest.current!.agentId, task)).resolves.toMatchObject({ status: "running" });
+    });
+
+    it("never reopens a terminal run or delegates from it", async () => {
+      const { run, agentId } = await root();
+      await manager.cancel(run.id);
+      Object.assign(paseo.agents.get(agentId)!, { provider: "beta", model: "beta-model", sessionId: "session-new" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "unverified", reason: "lease_expired" });
+      expect((await manager.list())[0].status).toBe("cancelled");
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("Only a coordinator run");
+    });
+
+    it("refuses to delegate when the runtime cannot say which provider session is serving the agent", async () => {
+      const { agentId } = await root();
+      Object.assign(paseo.agents.get(agentId)!, { provider: undefined, sessionId: undefined });
+      expect((await manager.authority(agentId)).verdict).toEqual({ status: "unverified", reason: "no_session_binding" });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");
+      await expect(manager.cancelChild(agentId, "run-x")).rejects.toThrow("not found");
+    });
+
+    it.each(["local", "consumption"] as const)("does not reconcile into a model declared as %s", async funding => {
+      const { agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      settings = { ...settings, providers: { ...settings.providers, beta: { use: "primary", funding: "subscription", modelFunding: { "beta-model": funding } } } };
+      Object.assign(paseo.agents.get(agentId)!, { provider: "beta", model: "beta-model", sessionId: "session-new" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "reconcile", reason: "provider_switched" });
+      expect((await manager.list())[0].current).toMatchObject({ provider: "alpha" });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");
+    });
+
+    it("does not reconcile a model-only switch into a local-funded model", async () => {
+      const { agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      settings = { ...settings, providers: { ...settings.providers, alpha: { use: "primary", funding: "subscription", modelFunding: { "alpha-local": "local" } } } };
+      Object.assign(paseo.agents.get(agentId)!, { model: "alpha-local" });
+      expect((await manager.authority(agentId)).verdict).toEqual({ status: "reconcile", reason: "model_switched" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "reconcile", reason: "model_switched" });
+      expect((await manager.list())[0].current).toMatchObject({ provider: "alpha", model: "alpha-model" });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");
+    });
+
+    it("does not reconcile into a provider the owner did not declare", async () => {
+      const { agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      Object.assign(paseo.agents.get(agentId)!, { provider: "gamma", model: "gamma-model", sessionId: "session-new" });
+      expect((await manager.reconcileRoot(agentId)).verdict).toEqual({ status: "reconcile", reason: "provider_switched" });
+      expect((await manager.list())[0].current).toMatchObject({ provider: "alpha" });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("authority is not confirmed");
+    });
+
+    it("blocks delegation from an unusable checkout but keeps the task's own changes recoverable", async () => {
+      const observation = { path: "/work/repo", isGitCheckout: true, entryCount: 4, head: "a".repeat(40), baseReachable: true, registered: true, dirtyEntries: 3, claimedByOther: false };
+      let observed: typeof observation = { ...observation, isGitCheckout: false, entryCount: 0, head: null as never, baseReachable: false, registered: false, dirtyEntries: 0 };
+      const guarded = new RunManager({
+        port: paseo, store: new VersionedStore({ dir: directory, name: "runs-guarded", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+        attempts: new AttemptJournal(directory, () => START), git: { baseline: async () => null, inspectCheckout: async () => observed } as never,
+        readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings, clock: () => START, maxConcurrent: 6,
+      });
+      const run = await guarded.submit({ prompt: "Build the feature", cwd: "/work/repo" });
+      const agentId = run.current!.agentId;
+      expect((await guarded.authority(agentId)).environment).toEqual({ status: "blocked", problems: ["not_a_git_checkout"] });
+      await expect(guarded.delegate(agentId, task)).rejects.toThrow("cannot host work (not_a_git_checkout)");
+
+      observed = observation;
+      expect((await guarded.authority(agentId)).environment).toEqual({ status: "ready", recoverable: 3 });
+      await expect(guarded.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
     });
   });
 });
