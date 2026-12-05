@@ -2484,6 +2484,14 @@
           "date": "2026-11-28",
           "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
           "limitations": "Lectura de código; sin ejecución"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/independent-review.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Selección pura de revisor independiente (server/independent-review.ts): solo un proveedor distinto cuenta como independiente; otro modelo del mismo proveedor se informa como limitado y nunca como independiente; el propio autor nunca es revisor; un candidato de riesgo que exige verificación cruzada se bloquea si no hay revisor de otro proveedor, en lugar de aceptar una falsa independencia. Elige solo entre los candidatos autorizados.",
+          "limitations": "Módulo y pruebas; aún no está conectado a la delegación del revisor ni a la decisión de entrega (hoy la revisión diferida sigue su camino existente). Sin validación en uso real."
         }
       ],
       "owner": null,
