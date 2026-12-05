@@ -10,13 +10,22 @@ Estado: **implementado y probado de forma automatizada; pendiente de la validaci
 - `activity.get` expone `dependsOn` (solo ids).
 - Sin pan/zoom (desplazamiento horizontal) y sin editor de DAG, como acota el handoff.
 
+## Segunda iteración tras la revisión visual del propietario
+
+Correcciones sobre el mismo PR, sin tocar otras superficies:
+- Filas compactas (32 px en escritorio, 40 px en móvil), guías de sangría por nivel, raíces y ramas en negrita, contador de ramas contraídas y estado en texto con tono semántico (activo, en espera, entregado, fallido, neutro) además del color.
+- Inspector lateral en ancho amplio (contenedor de 960 px o más), bajo demanda en ancho intermedio (botón Mostrar/Ocultar) y como detalle que sustituye a la lista en móvil, con «Volver a la lista». El título completo se muestra siempre en el inspector; en filas y nodos se ajusta a dos líneas.
+- Grafo: columnas por la cadena más larga de delegación y dependencia, nodos que se ajustan al ancho disponible, aristas ortogonales que viajan por los huecos entre filas y por canales entre columnas (nunca sobre un nodo; comprobado por pruebas), flechas, énfasis de las aristas de la selección y atenuación del resto.
+- Selección compartida entre árbol, grafo e inspector, y alternativa textual (árbol y pestaña Relaciones).
+- Mensaje de capacidades pendientes actualizado: ya no dice que la topología esté pendiente.
+- Colores solo del tema de Paseo (superficies, bordes, acento y estados). Un tema propio de Zelqio queda para después de aprobar su propuesta.
+
 ## Entorno de revisión
 
-Daemon Paseo 0.19.1 aislado (loopback, relay desactivado, home propio) con el plugin instalado desde un worktree en `e154a43` y un árbol sintético de seis ejecuciones terminales: un coordinador, una tarea con reasignación, dependencias entre hermanas (incluida una a una tarea ausente), una tarea fallida y una ejecución cuyo padre está fuera de la vista. No crea agentes ni consume nada externo.
+Daemon Paseo 0.19.1 aislado (loopback, relay desactivado, home propio) con el plugin instalado desde el worktree de la rama y un árbol sintético de seis ejecuciones terminales: un coordinador, una tarea con reasignación, dependencias entre hermanas (incluida una a una tarea ausente), una tarea fallida y una ejecución cuyo padre está fuera de la vista. No crea agentes ni consume nada externo.
 
 - Daemon: `127.0.0.1:16791`. App web: `http://127.0.0.1:16792/` (`tools/serve-app.mjs`, build de la aplicación instalada).
 - Reproducir: `node poc/e2e/preview.mjs <sandbox> run-<id> <git.exe> 0.19.1` y `node tools/serve-app.mjs <app-dist> 16792 127.0.0.1:16791`.
-- El código de `e154a43` es el de la cabeza de la rama; los commits posteriores solo añaden documentación y planificación.
 
 ## Qué comprobar
 
@@ -27,9 +36,9 @@ Daemon Paseo 0.19.1 aislado (loopback, relay desactivado, home propio) con el pl
 
 ## Limitaciones
 
-- Ningún navegador estaba disponible en la sesión que preparó el entorno: **no se ha observado el render**. Solo se comprobó que el daemon carga el plugin, que `runs.list` devuelve las seis ejecuciones y que el servidor web responde 200. Que el enlace abra una interfaz funcional queda por confirmar.
-- El grafo usa vistas posicionadas con líneas rotadas, sin SVG; su precisión visual depende del host.
-- Pruebas automatizadas: lógica de proyección, árbol, relaciones y trazado (`test/agent-topology.test.ts`, `test/activity-view.test.ts`, `test/activity-rpc.test.ts`).
+- La primera versión no se observó en un navegador. La segunda iteración se observó en Chrome sin interfaz sobre el daemon aislado: escritorio amplio e intermedio, móvil (430 px), tema oscuro y claro, árbol, grafo e inspector. No se probó con otros temas de Paseo ni en un dispositivo móvil real. Solo se comprobó que el daemon carga el plugin, que `runs.list` devuelve las seis ejecuciones y que el servidor web responde 200. Que el enlace abra una interfaz funcional queda por confirmar.
+- El grafo usa vistas posicionadas con segmentos ortogonales, sin SVG; su precisión visual depende del host. Con muchas columnas se desplaza horizontalmente.
+- Pruebas automatizadas: lógica de proyección, árbol, relaciones y trazado (`test/agent-topology.test.ts` incluye que ninguna arista cruza un nodo, ciclos y ancho de nodo; `test/activity-view.test.ts`, `test/activity-rpc.test.ts`).
 
 ## Cierre
 

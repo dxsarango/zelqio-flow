@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTopology, edgeLine, layoutGraph, relationsOf, treeRows } from "../client/agent-topology";
+import { buildTopology, fitNodeWidth, graphMetrics, layoutFor, layoutGraph, pathSegments, relationsOf, statusTone, treeRows, type Graph } from "../client/agent-topology";
 import type { ActivityData } from "../shared/activity";
 import type { RunSummary } from "../shared/run-views";
 
@@ -13,6 +13,19 @@ const act = (runs: Array<Partial<ActivityData["runs"][number]> & { id: string }>
   runs: runs.map(item => ({ parentRunId: null, childRunIds: [], dependsOn: [], role: "developer", status: "running", attention: false, stalled: false,
     deliveryState: null, outcome: null, attempts: 1, provider: null, lastEvent: null, history: {}, createdAt: 1, updatedAt: 2, ...item })),
 });
+
+/** No segment of any route may cross the inside of a node that is not its endpoint. */
+function expectClear(graph: Graph) {
+  for (const edge of graph.edges) {
+    for (const segment of pathSegments(edge.path, 2)) {
+      for (const node of graph.nodes) {
+        const overlap = segment.left < node.x + node.width && segment.left + segment.width > node.x && segment.top < node.y + node.height && segment.top + segment.height > node.y;
+        const endpoint = (node.id === edge.from && segment.left >= node.x + node.width - 1) || node.id === edge.to && segment.left + segment.width <= node.x + 1;
+        if (overlap && !endpoint) throw new Error(`${edge.from}->${edge.to} crosses ${node.id}`);
+      }
+    }
+  }
+}
 
 describe("agent topology", () => {
   const runs = [run("root"), run("a", { parentRunId: "root" }), run("b", { parentRunId: "root", history: { reassigned: 2 }, attempts: 3 }), run("c", { parentRunId: "a" })];
@@ -54,7 +67,7 @@ describe("agent topology", () => {
   it("draws only recorded relations and separates delegation from dependency edges", () => {
     const graph = layoutGraph(buildTopology(runs, activity));
     expect(graph.edges).toEqual(expect.arrayContaining([
-      { from: "root", to: "a", kind: "delegation" }, { from: "a", to: "c", kind: "delegation" }, { from: "a", to: "b", kind: "dependency" },
+      expect.objectContaining({ from: "root", to: "a", kind: "delegation" }), expect.objectContaining({ from: "a", to: "c", kind: "delegation" }), expect.objectContaining({ from: "a", to: "b", kind: "dependency" }),
     ]));
     expect(graph.edges.some(edge => edge.from === "gone" || edge.to === "gone")).toBe(false);
     expect(graph.edges).toHaveLength(4);
@@ -62,8 +75,46 @@ describe("agent topology", () => {
     expect(byId.get("a")!.x).toBeGreaterThan(byId.get("root")!.x);
     expect(byId.get("c")!.x).toBeGreaterThan(byId.get("a")!.x);
     expect(graph.width).toBeGreaterThan(0);
-    const line = edgeLine(byId.get("root")!, byId.get("a")!);
-    expect(line.length).toBeGreaterThan(0);
+  });
+
+  it("places a run after everything it depends on and routes edges around nodes", () => {
+    const graph = layoutGraph(buildTopology(runs, activity));
+    const byId = new Map(graph.nodes.map(node => [node.id, node]));
+    // b is delegated by root and waits for a: it moves right of a.
+    expect(byId.get("b")!.rank).toBeGreaterThan(byId.get("a")!.rank);
+    expectClear(graph);
+  });
+
+  it("keeps long and crossing relations clear of every node", () => {
+    const many = [run("r"), run("a", { parentRunId: "r" }), run("b", { parentRunId: "r" }), run("c", { parentRunId: "r" }), run("d", { parentRunId: "a" }), run("e", { parentRunId: "d" }), run("f", { parentRunId: "e" })];
+    const links = act([{ id: "r" }, { id: "a" }, { id: "b" }, { id: "c", dependsOn: ["b"] }, { id: "d", dependsOn: ["b"] }, { id: "e", dependsOn: ["c"] }, { id: "f", dependsOn: ["a", "b", "c"] }]);
+    const graph = layoutGraph(buildTopology(many, links));
+    expect(graph.edges.every(edge => edge.path.length >= 2)).toBe(true);
+    expectClear(graph);
+  });
+
+  it("survives a dependency cycle without drawing the edge that cannot go left to right", () => {
+    const graph = layoutGraph(buildTopology([run("x"), run("y")], act([{ id: "x", dependsOn: ["y"] }, { id: "y", dependsOn: ["x"] }])));
+    expect(graph.nodes).toHaveLength(2);
+    expect(graph.edges.some(edge => edge.path.length === 0)).toBe(true);
+  });
+
+  it("fits node width to the available space within readable bounds", () => {
+    expect(fitNodeWidth(3, 1200)).toBe(260);
+    expect(fitNodeWidth(3, 500)).toBe(148);
+    expect(fitNodeWidth(0, 500)).toBe(graphMetrics.width);
+    expect(layoutGraph(buildTopology(runs, activity), { nodeWidth: 220 }).nodes.every(node => node.width === 220)).toBe(true);
+  });
+
+  it("maps states to tones and the container width to a layout", () => {
+    expect(["running", "waiting_quota", "delivered", "failed", "queued", "cancelled"].map(status => statusTone(status as never))).toEqual(["active", "waiting", "success", "danger", "neutral", "neutral"]);
+    expect([1200, 800, 400].map(layoutFor)).toEqual(["wide", "intermediate", "narrow"]);
+  });
+
+  it("turns a route into axis-aligned segments", () => {
+    expect(pathSegments([{ x: 0, y: 10 }, { x: 20, y: 10 }, { x: 20, y: 40 }], 2)).toEqual([
+      { left: 0, top: 9, width: 20, height: 2, horizontal: true }, { left: 19, top: 10, width: 2, height: 30, horizontal: false },
+    ]);
   });
 
   it("is empty without runs", () => {
