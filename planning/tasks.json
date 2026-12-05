@@ -1798,10 +1798,28 @@
           "date": "2026-12-02",
           "notes": "Reasignación natural Claude a Junie Lite y entrega Git local verificadas. Relevo manual de la raíz autorizado por el propietario.",
           "limitations": "La sesión coordinadora raíz no era un run gestionado; sin sucesión automática ni schedule vigente. Ver docs/evidence/S11-local-policy-handoff.md."
+        },
+        {
+          "kind": "local",
+          "command": "Implementación: relevo acotado del coordinador (reapertura única, fallos de lectura con presupuesto, escrituras condicionales, cola nativa) en feat/runtime-authority-epoch",
+          "result": "PASS",
+          "sha": "d60f9e6cb931740a03915a4b02618c8393ccaf1a",
+          "date": "2026-12-04",
+          "notes": "Pruebas automatizadas: typecheck, lint y suite completa con dobles de Paseo; revisión independiente de Codex (solo lectura, sobre 07ed19a) con tres bloqueos corregidos en d60f9e6. Ver docs/evidence/S05-T04-coordinator-recovery.md",
+          "limitations": "Sin validación en uso real: el reload de Paseo no se ejercitó contra un daemon. Límites conocidos: atomicidad solo dentro de un proceso; relevo registrado no revalida destino; recover con agente perdido en waiting_quota quita la suspensión (existentes)."
+        },
+        {
+          "kind": "local",
+          "command": "Lectura de colas de Paseo: tipos @getpaseo/plugin 0.19.1 y PaseoAgentHandle.queue.list() tras comprobar features.agentMessageQueue (host >=0.18.2)",
+          "result": "PASS",
+          "sha": "d60f9e6cb931740a03915a4b02618c8393ccaf1a",
+          "date": "2026-12-04",
+          "notes": "Capacidad oficial y tipada; sin casts; desconocido nunca se trata como cola vacía. Ver docs/evidence/S11-paseo-queue-read.md",
+          "limitations": "Probado con dobles; no contra un daemon 0.18.2+ real."
         }
       ],
       "owner": "orchestrator",
-      "branch": null,
+      "branch": "feat/runtime-authority-epoch",
       "pr": 99,
       "blockers": []
     },
