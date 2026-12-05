@@ -2607,6 +2607,14 @@
           "date": "2026-12-05",
           "notes": "Daemon 0.19.1 aislado con el plugin del SHA y seis ejecuciones sintéticas; el servidor web responde y runs.list devuelve el árbol. Candidato listo para la revisión del propietario; PR #166 abierto con CI y sin fusionar hasta esa validación.",
           "limitations": "El render no se observó (sin navegador disponible); la apertura del enlace y toda la validación visual quedan por confirmar por el propietario. Nada instalado en la instalación habitual."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; observación en Chrome sin interfaz sobre un daemon Paseo 0.19.1 aislado (poc/e2e/preview.mjs)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Segunda iteración de Agents tras la revisión visual: filas compactas, jerarquía y estados semánticos, inspector lateral (ancho amplio), bajo demanda (intermedio) y como detalle (móvil), grafo que ocupa el ancho disponible con aristas ortogonales que no cruzan nodos (probado), títulos completos en el inspector, selección compartida y alternativa textual. Observado en escritorio, ancho intermedio y 430 px, en tema oscuro y claro.",
+          "limitations": "Pendiente de la validación visual del propietario. Solo se observó con el tema del sistema de Paseo (claro/oscuro) y en un navegador de escritorio, no en un dispositivo móvil real ni con otros temas de Paseo. Un tema propio de Zelqio queda previsto en el sistema de diseño pero no implementado hasta aprobar su propuesta."
         }
       ],
       "owner": "orchestrator",
