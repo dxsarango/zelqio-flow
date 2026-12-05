@@ -2484,6 +2484,14 @@
           "date": "2026-11-28",
           "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
           "limitations": "Lectura de código; sin ejecución"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/independent-review.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Selección pura de revisor independiente (server/independent-review.ts): solo un proveedor distinto cuenta como independiente; otro modelo del mismo proveedor se informa como limitado y nunca como independiente; el propio autor nunca es revisor; un candidato de riesgo que exige verificación cruzada se bloquea si no hay revisor de otro proveedor, en lugar de aceptar una falsa independencia. Elige solo entre los candidatos autorizados.",
+          "limitations": "Módulo y pruebas; aún no está conectado a la delegación del revisor ni a la decisión de entrega (hoy la revisión diferida sigue su camino existente). Sin validación en uso real."
         }
       ],
       "owner": null,
@@ -2731,6 +2739,14 @@
           "date": "2026-11-30",
           "notes": "29 pruebas de casos límite de Power Management (liberación al terminar, apagado, retención no verificable, doble adquisición y liberación, fallos del adaptador, plataformas sin soporte y ninguna suspensión sin opt-in); sin defectos nuevos",
           "limitations": "Pruebas con adaptadores simulados; la suspensión al concluir no está implementada"
+        },
+        {
+          "kind": "real",
+          "command": "node poc/e2e/fault.mjs <sandbox> <run-id> <git.exe> 0.19.1 (daemon Paseo 0.19.1 aislado, proveedores sintéticos)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "F1: el daemon se mata de golpe con el coordinador en ejecución y se reinicia: un solo agente, sin duplicados, run entregado. F2: el archivo de estado se trunca con el daemon detenido: se recupera desde la copia (recovered_from_backup) sin perder ejecuciones, y el registro obsoleto de una ejecución anterior se resuelve por la recuperación normal (una reapertura, ventana de 60 s, reemplazo). F3: una edición externa apunta la ejecución a un agente inexistente: un único reemplazo autorizado (2 intentos, 2 agentes) y entregada. El daemon habitual permaneció intacto.",
+          "limitations": "Tres escenarios con proveedores sintéticos; no cubre cierre real de sesión con reload en uso cotidiano, caída del plugin entre procesos ni suspensión (no implementada). La recuperación desde la copia puede perder la última escritura, que la reconciliación posterior resuelve."
         },
         {
           "kind": "local",
