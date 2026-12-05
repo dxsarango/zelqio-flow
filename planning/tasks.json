@@ -2878,7 +2878,16 @@
       "risk": "medium",
       "acceptance": "Manifest, SemVer, LICENSE titular confirmado, avisos terceros, paquete sin datos privados",
       "status": "todo",
-      "evidence": [],
+      "evidence": [
+        {
+          "kind": "local",
+          "command": "npm run check; test/package-contents.test.ts (npm pack --dry-run)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Una prueba del paquete que se publicaría: solo código del plugin, manifiesto y licencia; sin pruebas, planificación, documentos internos, pruebas de concepto ni estado local; sin texto con aspecto de credencial ni rutas personales absolutas; manifiesto legible por el anfitrión.",
+          "limitations": "Preparación técnica anterior al gate G9. Siguen pendientes el titular de la licencia confirmado, los avisos de terceros, el SemVer de la versión candidata y el empaquetado real; package.json mantiene private: true y versión 0.0.0. Sin validación en uso real."
+        }
+      ],
       "owner": null,
       "branch": null,
       "pr": null,
