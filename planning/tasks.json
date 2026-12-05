@@ -2273,6 +2273,14 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: Clasificación por rutas con regex, sin análisis del diff",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; test/change-risk.test.ts; test/git-delivery.test.ts (Git real)",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "La clasificación sale de un módulo propio (server/change-risk.ts) que lee el diff: un archivo que pasa a ejecutable es sensible, y los manifiestos, bloqueos de dependencias, scripts, Dockerfile, CI y .env se tratan como sensibles a cualquier profundidad, no solo en la raíz. Solo se amplió lo sensible: los veredictos previos de bajo riesgo, experiencia reversible y desconocido no cambian y no se afloja ningún modo.",
+          "limitations": "Sigue siendo una clasificación por tipo de archivo y modo del diff, sin análisis semántico del contenido. Sin validación en uso real."
         }
       ],
       "owner": "orchestrator",
