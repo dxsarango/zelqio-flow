@@ -27,7 +27,7 @@ export const evidencePreviewInput = z.strictObject({
   preview: z.array(previewObservation),
   policy: z.strictObject({
     // Use caller-approved display labels. Evidence readers map raw commands to these labels.
-    checks: z.array(z.strictObject({ ...checkIdentity, required: z.boolean() })),
+    checks: z.array(z.strictObject({ ...checkIdentity, required: z.boolean(), applicable: z.boolean().default(true) })),
     requireHealthyPreview: z.boolean(),
     previewMaxAgeMs: z.int().positive(),
   }),
@@ -38,7 +38,7 @@ export type EvidencePreviewInput = z.infer<typeof evidencePreviewInput>;
 interface ProjectedCheck {
   command: string;
   required: boolean;
-  status: z.infer<typeof result> | "stale" | "unknown";
+  status: z.infer<typeof result> | "stale" | "unknown" | "not_applicable";
   hasStaleEvidence: boolean;
   limitations: z.infer<typeof limitation>[];
 }
@@ -56,7 +56,7 @@ export interface EvidencePreviewProjection {
 const projectedCheck = z.strictObject({
   command: z.string(),
   required: z.boolean(),
-  status: z.enum([...result.options, "stale", "unknown"]),
+  status: z.enum([...result.options, "stale", "unknown", "not_applicable"]),
   hasStaleEvidence: z.boolean(),
   limitations: z.array(limitation),
 });
