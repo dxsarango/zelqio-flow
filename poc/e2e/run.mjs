@@ -162,8 +162,13 @@ async function resumed(waitingRun, { concurrent = false, restored = false } = {}
     // Start overlapping RPC-driven ticks just as the timer can resume the run.
     await tickBurst();
   } else {
-    // Observe fixtures without invoking runs.list, which would trigger additional ticks.
-    await eventually(trace, logs => logs.some(row =>
+    // Observe fixtures without invoking runs.list, which would trigger additional ticks. A timer tick landing between the
+    // check time and the sample would move the check time past it, so Paseo is sampled again until the resume happens.
+    await eventually(async () => {
+      const logs = trace();
+      if (!logs.some(row => row.kind === "agent.turn" && row.id === agentId && row.outcome.kind === "completed")) await refreshQuota(95);
+      return logs;
+    }, logs => logs.some(row =>
       row.kind === "agent.turn" && row.id === agentId && row.outcome.kind === "completed"), 40_000);
   }
   const run = await finished(waitingRun.id, a);
@@ -280,6 +285,9 @@ try {
     const handoff = await reassigned(run.id, "S7 overlapping reassignment");
     await setQuota(95);
     await settings(false);
+    // The provider stays unavailable until its remembered reset has passed and Paseo has sampled it again.
+    await delay(95_000);
+    await refreshQuota(95);
     const recovery = await resumed(await waiting("S7 overlapping resume [[limit]]"), { concurrent: true });
     return { ...handoff, ...recovery, concurrentListRpcsPerWave: 4 };
   });
