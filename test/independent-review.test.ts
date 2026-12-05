@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessIndependence, countsAsIndependent, selectReviewer } from "../server/independent-review";
+import { assessIndependence, countsAsIndependent, preferIndependent, selectReviewer } from "../server/independent-review";
 
 const claude = { provider: "claude", model: "opus" };
 const claudeOther = { provider: "claude", model: "sonnet" };
@@ -35,5 +35,14 @@ describe("independent review", () => {
   it("chooses only from the authorized candidates", () => {
     const result = selectReviewer(claude, [free], { requireCrossProvider: true });
     expect(result).toEqual({ status: "selected", target: free, independence: "cross_provider" });
+  });
+
+  it("only reorders: another provider first, then the same provider, then the very same model, keeping the given order inside each", () => {
+    const candidates = [claude, claudeOther, free, codex];
+    expect(preferIndependent([claude], candidates)).toEqual([free, codex, claudeOther, claude]);
+    expect(preferIndependent([], candidates)).toEqual(candidates);
+    expect(preferIndependent([claude, codex], [claude, codex, free])).toEqual([free, claude, codex]);
+    expect(preferIndependent([claude], [claude])).toEqual([claude]);
+    expect(preferIndependent([claude], [])).toEqual([]);
   });
 });
