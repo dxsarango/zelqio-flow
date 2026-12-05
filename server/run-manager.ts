@@ -21,6 +21,7 @@ import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
 import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from "./coordinator-authority";
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
+import { classifyCoordinator, type SessionObservation } from "./watchdog";
 
 /** What a coordinator (or the owner) can read about the authority of a root run. */
 export interface AuthorityReport {
@@ -145,6 +146,8 @@ export interface RunManagerDeps {
   recheckMs?: number;
   /** How long a running agent may go without any update before the run is flagged as stalled. Zero turns it off. */
   stallMs?: number;
+  /** How long a coordinator lease stays valid without a heartbeat. Defaults to 15 minutes. */
+  leaseMs?: number;
 }
 
 const MAX_REPLY = 6000;
@@ -158,6 +161,7 @@ const TERMINAL = new Set<RunRecord["status"]>(["delivered", "failed", "cancelled
 const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
 const DEFAULT_STALL_MS = 45 * 60_000;
+const DEFAULT_LEASE_MS = 15 * 60_000;
 
 function clip(text: string | null | undefined, size: number): string | null {
   if (!text) return null;
@@ -201,6 +205,7 @@ export class RunManager {
   private readonly defaultWaitMs: number;
   private readonly recheckMs: number;
   private readonly stallMs: number;
+  private readonly leaseMs: number;
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: RunManagerDeps) {
@@ -210,6 +215,7 @@ export class RunManager {
     this.defaultWaitMs = deps.defaultWaitMs ?? 30 * 60_000;
     this.recheckMs = deps.recheckMs ?? 5 * 60_000;
     this.stallMs = deps.stallMs ?? DEFAULT_STALL_MS;
+    this.leaseMs = Math.max(1, deps.leaseMs ?? DEFAULT_LEASE_MS);
   }
 
   /** Runs every mutation one at a time so a run is never processed twice at once. */
@@ -425,6 +431,7 @@ export class RunManager {
         id, prompt: clip(prompt, 20_000) ?? ADOPTED_PROMPT, role: input.role ?? "developer", capability: "implement", complexity: null, cwd: input.cwd,
         status: "running",
         current: { agentId: input.agentId, provider: input.provider, model: input.model, startedAt: now },
+        lease: { epoch: 1, agentId: input.agentId, acquiredAt: now, progressedAt: now, expiresAt: now + this.leaseMs },
         attempts: 1, suspended: {}, resumeAt: null, pending: null, handledError: null, userBaseline: null, title: null, parentRunId: null, projectKey: normalizeProjectKey(input.cwd), dependsOn: [], reported: false, outcome: null, attention: false, result: null, error: null,
         ...(global ? { effective: recordedValues(resolveSettings(global, { project: input.cwd })) } : {}),
         ...(adopted ? { adopted, delivery: { state: "pending" as const } } : this.deps.git ? { delivery: { state: "unmanaged" as const } } : {}),
@@ -591,7 +598,8 @@ export class RunManager {
   /** Delegation and cancellation need a confirmed coordinator and a checkout that can host work. Returns the rebound root. */
   private async requireAuthority(parent: RunRecord): Promise<RunRecord> {
     const snapshot = await this.deps.port.snapshot(parent.current!.agentId).catch(() => null);
-    const root = await this.rebindRoot(parent, snapshot);
+    const rebound = await this.rebindRoot(parent, snapshot);
+    const root = await this.heartbeat(rebound, snapshot, this.clock());
     const verdict = this.verdictOf(root, snapshot);
     if (verdict.status !== "authoritative") {
       throw new ZelqioError("invalid_input", `The coordinator's authority is not confirmed (${verdict.status}: ${"reason" in verdict ? verdict.reason : "epoch"}).`);
@@ -767,7 +775,8 @@ export class RunManager {
   }
 
   private async save(run: RunRecord, isNew = false): Promise<void> {
-    const updated = { ...run, updatedAt: this.clock(), history: run.history.slice(-MAX_HISTORY) };
+    const settled = TERMINAL.has(run.status) ? { ...run, lease: undefined } : run;
+    const updated = { ...settled, updatedAt: this.clock(), history: settled.history.slice(-MAX_HISTORY) };
     await this.deps.store.update(state => {
       const exists = state.runs.some(entry => entry.id === updated.id);
       if (isNew && exists) return { result: undefined };
@@ -1066,9 +1075,11 @@ export class RunManager {
         return true;
       }
       await this.deps.attempts.confirmLaunch({ key, agentRef: created.id }).catch(() => undefined);
+      const leasedAt = this.clock();
       working = this.note({
         ...working,
-        current: { agentId: created.id, provider: target.provider, model: target.model, startedAt: policyLocal ? startedAt : this.clock() },
+        current: { agentId: created.id, provider: target.provider, model: target.model, startedAt: policyLocal ? startedAt : leasedAt },
+        lease: { epoch: attempt, agentId: created.id, acquiredAt: Math.min(policyLocal ? startedAt : leasedAt, leasedAt), progressedAt: leasedAt, expiresAt: leasedAt + this.leaseMs },
         pending: null, handledError: null, handoff: undefined, createFailures: undefined,
         // Confirmed creation consumes the grant. A standing-policy launch with a missing acknowledgement is held.
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
@@ -1120,7 +1131,9 @@ export class RunManager {
   private async reconcile(seen: RunRecord, hint?: { error?: { message: string; code?: string | null } }): Promise<void> {
     if (!seen.current) return;
     const snapshot = await this.deps.port.snapshot(seen.current.agentId);
-    const run = await this.rebindRoot(seen as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
+    const rebound = await this.rebindRoot(seen as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
+    // The heartbeat never clears `current`; keep the narrowed type for the rest of the reconciliation.
+    const run = await this.heartbeat(rebound, snapshot, this.clock()) as RunRecord & { current: NonNullable<RunRecord["current"]> };
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
     const reportKey = `${run.id}-c`;
     // Earlier versions used a quota-resume marker for a report.
@@ -1142,7 +1155,7 @@ export class RunManager {
       }
       const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
-      const lastProgressAt = this.stalledSince(snapshot);
+      const lastProgressAt = this.stalledSince(run, snapshot);
       const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined;
       const stallChanged = (lastProgressAt !== undefined) !== (run.stall !== undefined);
       if (attention !== run.attention || confirmed !== run || stallChanged) {
@@ -1203,13 +1216,70 @@ export class RunManager {
   }
 
   /**
-   * The last time a running agent made progress, when it has been quiet for longer than the threshold. An agent that
-   * waits for a permission, is not running, or has no known update time is never reported as stalled.
+   * The last time a running agent made progress, when it has been quiet for longer than the threshold. With a live
+   * coordinator lease the snapshot is classified as active, inactive, interrupted or obsolete; a run without a lease
+   * keeps the older threshold so records written before the lease existed still work.
    */
-  private stalledSince(snapshot: AgentSnapshot): number | undefined {
-    if (this.stallMs <= 0 || snapshot.status !== "running" || snapshot.pendingPermissions > 0) return undefined;
+  private stalledSince(run: RunRecord, snapshot: AgentSnapshot): number | undefined {
+    if (this.stallMs <= 0 || snapshot.status !== "running" || snapshot.pendingPermissions > 0 || !run.current) return undefined;
+    // Without any update time from the runtime there is no progress to measure: never report a stall.
+    if (snapshot.updatedAt == null && snapshot.turnStartedAt == null) return undefined;
+    const now = this.clock();
+    if (run.lease && run.lease.agentId === run.current.agentId && run.lease.epoch === run.attempts) {
+      const lease = {
+        agent: run.lease.agentId, epoch: run.lease.epoch, checkpoint: run.id,
+        acquiredAt: run.lease.acquiredAt, expiresAt: run.lease.expiresAt,
+      };
+      const observation = this.observe(run, snapshot, now);
+      const activity = observation
+        ? classifyCoordinator(lease, observation, now, { observationAge: this.leaseMs, progressAge: this.stallMs })
+        : "unknown";
+      return activity === "obsolete" ? observation?.turn?.progressedAt : undefined;
+    }
     const last = Math.max(snapshot.updatedAt ?? 0, snapshot.turnStartedAt ?? 0);
-    return last > 0 && this.clock() - last > this.stallMs ? last : undefined;
+    return last > 0 && now - last > this.stallMs ? last : undefined;
+  }
+
+  /** A normalized, timestamp-clamped observation of the agent for the pure watchdog classifier. */
+  private observe(run: RunRecord, snapshot: AgentSnapshot, now: number): SessionObservation | undefined {
+    if (!run.current) return undefined;
+    const base = { agent: run.current.agentId, epoch: run.attempts, observedAt: now };
+    if (snapshot.archived || snapshot.status === "closed") return { ...base, state: "missing" };
+    if (snapshot.status === "error") return { ...base, state: "interrupted" };
+    if (snapshot.status !== "running") return { ...base, state: "idle" };
+    const startedAt = Math.min(snapshot.turnStartedAt ?? run.current.startedAt, now);
+    const progressedAt = Math.min(Math.max(snapshot.updatedAt ?? startedAt, startedAt), now);
+    return { ...base, state: "running", turn: { id: `${run.id}-a${run.attempts}`, startedAt, progressedAt } };
+  }
+
+  /**
+   * Renews the coordinator lease from a live runtime snapshot in one conditional store update. A missing, closed,
+   * archived or errored agent renews nothing; a changed agent or attempt is never renewed by this run.
+   */
+  private async heartbeat(run: RunRecord, snapshot: AgentSnapshot | null, now: number): Promise<RunRecord> {
+    if (!run.current || !snapshot || snapshot.archived || snapshot.status === "closed" || snapshot.status === "error") return run;
+    const agent = run.current.agentId;
+    const attempts = run.attempts;
+    let updated: RunRecord | undefined;
+    await this.deps.store.update(state => {
+      const latest = state.runs.find(entry => entry.id === run.id);
+      if (!latest || !latest.current || latest.current.agentId !== agent || latest.attempts !== attempts || TERMINAL.has(latest.status)) {
+        return { result: undefined };
+      }
+      const current = latest.lease && latest.lease.agentId === agent && latest.lease.epoch === attempts ? latest.lease : undefined;
+      const acquiredAt = Math.min(current?.acquiredAt ?? latest.current.startedAt, now);
+      const progressedAt = current?.progressedAt ?? acquiredAt;
+      // Renew at the halfway point only: frequent agent updates do not each write the store.
+      if (current && now - progressedAt < Math.max(1, Math.floor(this.leaseMs / 2))) {
+        updated = latest;
+        return { result: undefined };
+      }
+      const lease = { epoch: attempts, agentId: agent, acquiredAt, progressedAt: now, expiresAt: now + this.leaseMs };
+      const next: RunRecord = { ...latest, lease, updatedAt: now };
+      updated = next;
+      return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => (entry.id === run.id ? next : entry)) }) };
+    });
+    return updated ?? run;
   }
 
   private async integrateChildren(run: RunRecord, children: RunRecord[]): Promise<RunRecord[] | null> {

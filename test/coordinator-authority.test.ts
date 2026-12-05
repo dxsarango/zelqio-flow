@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateCoordinatorAuthority } from "../server/coordinator-authority";
+import { evaluateCoordinatorAuthority, runLease } from "../server/coordinator-authority";
 
 const lease = { agent: "root", epoch: 3, checkpoint: "cp", acquiredAt: 100, expiresAt: 200 };
 const session = { provider: "claude", model: "claude-model", sessionId: "s2" };
@@ -36,5 +36,18 @@ describe("coordinator authority", () => {
       { claim: { ...claim, agent: " " } }, { claim: { ...claim, session: { ...session, sessionId: "" } } },
       { claim: { ...claim, session: { ...session, model: "" } } },
     ]) expect(evaluate(over)).toEqual({ status: "unverified", reason: "invalid_lease" });
+  });
+
+  it("uses the recorded lease and lets it expire without a heartbeat", () => {
+    const run = {
+      id: "run-1", status: "running", attempts: 3, updatedAt: 120,
+      current: { agentId: "root", startedAt: 100 },
+      lease: { epoch: 3, agentId: "root", acquiredAt: 100, progressedAt: 110, expiresAt: 130 },
+    };
+    expect(runLease(run)).toMatchObject({ agent: "root", epoch: 3, acquiredAt: 100, expiresAt: 130 });
+    expect(evaluate({ lease: runLease(run), now: 130 })).toEqual({ status: "unverified", reason: "lease_expired" });
+    // A lease recorded for another agent or attempt is not reused: the record's current owner still defines it.
+    expect(runLease({ ...run, lease: { ...run.lease, agentId: "other" } }))
+      .toMatchObject({ agent: "root", expiresAt: Number.MAX_SAFE_INTEGER });
   });
 });

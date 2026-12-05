@@ -335,6 +335,26 @@ describe("delegation to native agents", () => {
       await expect(manager.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
     });
 
+    it("records the coordinator lease at launch and clears it when the run is cancelled", async () => {
+      const { run, agentId } = await root();
+      expect((await manager.list())[0].lease).toMatchObject({ epoch: 1, agentId });
+      await manager.cancel(run.id);
+      expect((await manager.list())[0].lease).toBeUndefined();
+    });
+
+    it("rejects the previous coordinator after its agent is replaced", async () => {
+      const { run, agentId } = await root();
+      await manager.reconcileRoot(agentId);
+      Object.assign(paseo.agents.get(agentId)!, { status: "closed", restorable: false });
+      await manager.tick();
+      const latest = (await manager.list()).find(entry => entry.id === run.id)!;
+      expect(latest.attempts).toBe(2);
+      expect(latest.current!.agentId).not.toBe(agentId);
+      expect(latest.lease).toMatchObject({ epoch: 2, agentId: latest.current!.agentId });
+      await expect(manager.delegate(agentId, task)).rejects.toThrow("Only a coordinator run");
+      await expect(manager.delegate(latest.current!.agentId, task)).resolves.toMatchObject({ status: "running" });
+    });
+
     it("never reopens a terminal run or delegates from it", async () => {
       const { run, agentId } = await root();
       await manager.cancel(run.id);

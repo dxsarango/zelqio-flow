@@ -18,12 +18,21 @@ const time = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
 /**
  * The lease a run record already implies: its current agent, its attempt number as the epoch, valid while the run is
- * live. A terminal or queued run has an expired lease (or none), so it can never be reopened by a claim.
+ * live. A terminal or queued run has an expired lease (or none), so it can never be reopened by a claim. When the
+ * record carries a lease for the same attempt and agent, its recorded expiry is used instead.
  */
 export function runLease(run: {
-  id: string; status: string; attempts: number; updatedAt: number; current: { agentId: string; startedAt: number } | null;
+  id: string; status: string; attempts: number; updatedAt: number;
+  current: { agentId: string; startedAt: number } | null;
+  lease?: { epoch: number; agentId: string; acquiredAt: number; progressedAt: number; expiresAt: number };
 }): CoordinatorLease | null {
   if (!run.current) return null;
+  if (run.lease && run.lease.agentId === run.current.agentId && run.lease.epoch === run.attempts) {
+    return {
+      agent: run.lease.agentId, epoch: run.lease.epoch, checkpoint: run.id,
+      acquiredAt: run.lease.acquiredAt, expiresAt: run.lease.expiresAt,
+    };
+  }
   const live = run.status === "running" || run.status === "waiting_quota";
   return {
     agent: run.current.agentId, epoch: run.attempts, checkpoint: run.id, acquiredAt: run.current.startedAt,

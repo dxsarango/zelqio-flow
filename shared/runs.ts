@@ -107,6 +107,18 @@ export const runRecord = z.strictObject({
   /** The agent that currently owns the work. Earlier agents stay in Paseo untouched. */
   current: target.nullable(),
   attempts: z.number().int().nonnegative(),
+  /**
+   * The coordinator lease of the current attempt: the agent that owns it and when it must be renewed. `epoch` is the
+   * attempt that acquired it. Absent on delegated runs and on records written before it existed.
+   */
+  lease: z.strictObject({
+    epoch: z.number().int().positive(),
+    agentId: reference,
+    acquiredAt: epoch,
+    progressedAt: epoch,
+    expiresAt: epoch,
+  }).refine(record => record.acquiredAt <= record.progressedAt && record.progressedAt < record.expiresAt,
+    "the lease must progress before it expires").optional(),
   /** Providers that returned a limit, with the time it happened. They stay out until Paseo reports fresh quota. */
   suspended: z.record(z.string(), epoch),
   /** When a waiting run should be checked again. */
