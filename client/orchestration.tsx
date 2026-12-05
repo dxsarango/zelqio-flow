@@ -4,7 +4,9 @@ import { Action, Toggle } from "@getpaseo/plugin/client/ui";
 import { useRef, useState } from "react";
 import { Text } from "react-native";
 import { draftOrchestration, draftPreference, orchestrationMetadataPatch, type DraftOrchestration } from "../shared/orchestration";
+import { zelqioMark } from "./brand";
 import { messages } from "./translations";
+
 
 export function DraftOrchestrationControl({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
@@ -45,7 +47,7 @@ export function DraftOrchestrationControl({ theme }: PluginComposerItemProps) {
     <>
       <Toggle
         title={t("orchestration.control", { mode: t(`orchestration.${mode}`) })}
-        icon="Workflow"
+        icon={zelqioMark}
         value={automatic}
         disabled={saving}
         onValueChange={({ value }) => void apply(value ? "automatic" : "disabled")}
