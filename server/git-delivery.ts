@@ -20,7 +20,7 @@ import { VersionedStore } from "./store";
 import type { CheckoutObservation } from "./work-environment";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
 import { checkLocalPolicyPaths, localPolicyFile } from "./local-policy";
-import { classifyChange, executableFiles, touchesExperience, type ScannedFiles } from "./change-risk";
+import { classifyChange, parseRawDiff, touchesExperience, type ScannedFiles } from "./change-risk";
 
 const sha = z.string().refine(isFullGitObjectId);
 const githubReviewPageSize = 100;
@@ -506,14 +506,14 @@ export class GitDelivery {
   }
 
   private async scan(cwd: string, args: string[], publication: boolean): Promise<ScannedFiles> {
-    const files: ScannedFiles = nul(await this.git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", ...args, "--"));
+    const files = parseRawDiff(await this.git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--raw", "-z", ...args, "--"));
     if (files.some(path => privatePath.test(path) || [...path].some(character => character.charCodeAt(0) < 32))) block("sensitive_content");
     if (!files.length) return files;
     const patch = await this.git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "-U0", ...args, "--");
     if (/^(?:new file mode (?:120000|160000)|new mode (?:120000|160000)|\+Subproject commit )/m.test(patch) ||
         patch.split("\n").some(line => /^\+(?!\+\+)/.test(line) && secretText(line.slice(1)))) block("sensitive_content");
     if (publication && /^Binary files .* differ$/m.test(patch)) block("unverified_content");
-    return Object.assign(files, { executable: executableFiles(patch) });
+    return files;
   }
 
   private async checkPolicyDelivery(run: RunRecord, cwd: string, paths: string[]) {

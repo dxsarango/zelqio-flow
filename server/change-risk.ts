@@ -45,14 +45,21 @@ export function classifyChange(files: ScannedFiles, mode: string): ChangeRisk {
   return mode === "smart_review" || mode === "autopilot" ? "unknown" : "low";
 }
 
-/** Files that the diff gives an executable mode (`new file mode 100755` or `new mode 100755`). Reads `diff --git` headers only. */
-export function executableFiles(patch: string): string[] {
-  const found: string[] = [];
-  let current: string | null = null;
-  for (const line of patch.split("\n")) {
-    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-    if (header) { current = header[2]; continue; }
-    if (current && /^(?:new file mode|new mode) 100755$/.test(line)) found.push(current);
+/**
+ * Changed paths and the ones that gain an executable mode, read from `git diff --raw -z --no-renames`. The NUL-separated form
+ * never quotes or escapes a path, so spaces, quotes, newlines and non-ASCII names are exact and match the file list.
+ */
+export function parseRawDiff(output: string): ScannedFiles {
+  const tokens = output.split("\u0000");
+  const files: ScannedFiles = [];
+  const executable: string[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const meta = /^:(\d{6}) (\d{6}) \S+ \S+ [A-Z]\d*$/.exec(tokens[index] ?? "");
+    if (!meta) continue;
+    const path = tokens[++index];
+    if (path === undefined || path === "") continue;
+    files.push(path);
+    if (meta[2] === "100755" && meta[1] !== "100755") executable.push(path);
   }
-  return found;
+  return Object.assign(files, { executable });
 }

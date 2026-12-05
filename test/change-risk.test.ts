@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyChange, executableFiles, isSensitivePath, type ScannedFiles } from "../server/change-risk";
+import { classifyChange, isSensitivePath, parseRawDiff, type ScannedFiles } from "../server/change-risk";
 
 const files = (list: string[], executable: string[] = []): ScannedFiles => Object.assign([...list], { executable });
 
@@ -33,12 +37,42 @@ describe("change risk", () => {
     expect(classifyChange(files(["client/a.css", "lib/package.json"]), "smart_review")).toBe("sensitive");
   });
 
-  it("reads executable modes from diff headers only", () => {
-    const patch = [
-      "diff --git a/run.sh b/run.sh", "new file mode 100755", "index 0000000..1111111",
-      "diff --git a/notes.md b/notes.md", "index 2..3 100644", "+new file mode 100755 is only text here",
-      "diff --git a/bin/tool b/bin/tool", "old mode 100644", "new mode 100755",
-    ].join("\n");
-    expect(executableFiles(patch)).toEqual(["run.sh", "bin/tool"]);
+  it("reads changed paths and new executable modes exactly, however the path is spelled", () => {
+    const raw = (...entries: Array<[string, string, string]>) => entries.map(([from, to, path]) => `:${from} ${to} 1111111 2222222 M\u0000${path}\u0000`).join("");
+    const parsed = parseRawDiff(raw(
+      ["000000", "100755", "run.sh"], ["100644", "100644", "notes.md"], ["100644", "100755", "bin/tool"], ["100755", "100755", "kept.sh"],
+      ["000000", "100755", "dir with space/ünï cödé.sh"], ["000000", "100755", "quote\"d\back.sh"], ["000000", "100755", "tab	name.sh"], ["000000", "100755", "日本語/実行.sh"],
+    ));
+    expect([...parsed]).toEqual(["run.sh", "notes.md", "bin/tool", "kept.sh", "dir with space/ünï cödé.sh", "quote\"d\back.sh", "tab	name.sh", "日本語/実行.sh"]);
+    expect(parsed.executable).toEqual(["run.sh", "bin/tool", "dir with space/ünï cödé.sh", "quote\"d\back.sh", "tab	name.sh", "日本語/実行.sh"]);
+    // Every executable path is in the file list, so the mode check always lines up with the files it classifies.
+    expect(parsed.executable!.every(path => parsed.includes(path))).toBe(true);
+    expect(classifyChange(parsed, "auto_merge")).toBe("sensitive");
+  });
+
+  it("ignores text that only looks like a header and an empty diff", () => {
+    expect([...parseRawDiff("")]).toEqual([]);
+    expect(parseRawDiff("+new file mode 100755\u0000diff --git a/x b/x\u0000").executable).toEqual([]);
+  });
+
+  it("matches what Git reports for non-ASCII and spaced paths, which `diff --name-only` without -z would quote", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "risk-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.quotePath=true", ...args], { cwd, encoding: "utf8" });
+      git("init", "-q");
+      writeFileSync(join(cwd, "seed.txt"), "seed\n");
+      git("add", "."); git("commit", "-q", "-m", "seed");
+      const base = git("rev-parse", "HEAD").trim();
+      mkdirSync(join(cwd, "dir with space"));
+      for (const name of ["dir with space/ünï cödé.sh", "実行.sh", "plain.txt"]) writeFileSync(join(cwd, name), "x\n");
+      git("add", "."); git("update-index", "--chmod=+x", "--", "dir with space/ünï cödé.sh", "実行.sh");
+      git("commit", "-q", "-m", "change");
+      const parsed = parseRawDiff(git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--raw", "-z", base, "HEAD", "--"));
+      expect([...parsed].sort()).toEqual(["dir with space/ünï cödé.sh", "plain.txt", "実行.sh"]);
+      expect([...parsed.executable!].sort()).toEqual(["dir with space/ünï cödé.sh", "実行.sh"]);
+      expect(classifyChange(parsed, "auto_merge")).toBe("sensitive");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
