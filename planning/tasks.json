@@ -1816,6 +1816,15 @@
           "date": "2026-12-04",
           "notes": "Capacidad oficial y tipada; sin casts; desconocido nunca se trata como cola vacía. Ver docs/evidence/S11-paseo-queue-read.md",
           "limitations": "Probado con dobles; no contra un daemon 0.18.2+ real."
+        },
+        {
+          "kind": "real",
+          "command": "Daemon Paseo 0.19.1 aislado con proveedores sintéticos: poc/e2e/run.mjs (S3, S6, S7) y poc/e2e/recovery.mjs (R1-R3); PR #160 (a0cd063) y #161 (04b6fb9) con CI sobre el SHA exacto",
+          "result": "PASS",
+          "sha": "2187dd0a9648b29404b7066c05d3e77f8ecf94f4",
+          "date": "2026-12-05",
+          "notes": "Comprobado en daemon real aislado: lectura nativa de cola, reanudación por cuota del mismo agente con un único mensaje, continuidad al cambiar de proveedor y ausencia de coordinadores duplicados tras reinicio y ráfagas de ticks. Habitual intacto. Ver docs/evidence/S05-T04-coordinator-recovery.md",
+          "limitations": "Pendientes de validar en uso cotidiano, sin provocar consumo: reapertura (reload) de una sesión cerrada restaurable, recuperación de cuota con datos reales de Paseo incluida Antigravity y autoridad efectiva desde un agente gestionado (zelqio_authority no estaba expuesta en la sesión raíz). Instalación habitual aún en 11d5381."
         }
       ],
       "owner": "orchestrator",
