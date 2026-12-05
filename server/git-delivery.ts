@@ -20,6 +20,7 @@ import { VersionedStore } from "./store";
 import type { CheckoutObservation } from "./work-environment";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
 import { checkLocalPolicyPaths, localPolicyFile } from "./local-policy";
+import { classifyChange, executableFiles, touchesExperience, type ScannedFiles } from "./change-risk";
 
 const sha = z.string().refine(isFullGitObjectId);
 const githubReviewPageSize = 100;
@@ -504,15 +505,15 @@ export class GitDelivery {
     return intent;
   }
 
-  private async scan(cwd: string, args: string[], publication: boolean) {
-    const files = nul(await this.git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", ...args, "--"));
+  private async scan(cwd: string, args: string[], publication: boolean): Promise<ScannedFiles> {
+    const files: ScannedFiles = nul(await this.git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", ...args, "--"));
     if (files.some(path => privatePath.test(path) || [...path].some(character => character.charCodeAt(0) < 32))) block("sensitive_content");
     if (!files.length) return files;
     const patch = await this.git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "-U0", ...args, "--");
     if (/^(?:new file mode (?:120000|160000)|new mode (?:120000|160000)|\+Subproject commit )/m.test(patch) ||
         patch.split("\n").some(line => /^\+(?!\+\+)/.test(line) && secretText(line.slice(1)))) block("sensitive_content");
     if (publication && /^Binary files .* differ$/m.test(patch)) block("unverified_content");
-    return files;
+    return Object.assign(files, { executable: executableFiles(patch) });
   }
 
   private async checkPolicyDelivery(run: RunRecord, cwd: string, paths: string[]) {
@@ -754,13 +755,8 @@ export class GitDelivery {
     const destination = this.resource(target, action, target.base);
     const scope = { projectId: run.gitPlan!.repository, taskId: run.id, destination, candidateSha: candidate,
       policyRevision: evidence.revision };
-    const low = files.every(path => /^(?:[^/]+\.md|docs\/.*\.(?:md|txt)|(?:test|tests)\/[^.].*\.(?:ts|js|tsx|py))$/i.test(path) &&
-      !/(?:^|\/)(?:setup|config|hooks|fixtures\/credentials)(?:[./]|$)/i.test(path));
-    const sensitive = files.some(path => /^(?:\.github\/|\.git|\.paseo|package(?:-lock)?\.json|.*(?:^|\/)(?:auth|security|payments?|migrations?)(?:[./_-]|$))/i.test(path));
-    const experience = settings.mode === "smart_review" && files.some(path => /^(?:client|ui|frontend)\/|\.css$/i.test(path));
-    // Autopilot keeps an unclassifiable non-documentation file "unknown", so it is stricter than Auto Merge, where it counts as low.
-    const risk: DeliveryDecisionInput["risk"] = sensitive ? "sensitive" : low ? "low" : experience ? "reversible_experience"
-      : settings.mode === "smart_review" || settings.mode === "autopilot" ? "unknown" : "low";
+    const risk: DeliveryDecisionInput["risk"] = classifyChange(files, settings.mode);
+    const experience = touchesExperience(files, settings.mode);
     const deferred = target.grant.deferred;
     const bound = deferred?.taskId === run.id && deferred.sha === candidate && deferred.destination === destination && deferred.expiresAt > now
       ? { scope, state: "active" as const, expiresAt: deferred.expiresAt } : null;
