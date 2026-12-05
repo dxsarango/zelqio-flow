@@ -464,9 +464,9 @@ describe("privacy of the local state", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("starts processes only to run Git and to keep the computer awake", async () => {
+  it("starts processes only to run Git, to keep the computer awake and, behind an explicit opt-in, to put it to sleep", async () => {
     const users = (await sources()).filter(item => /node:child_process/.test(item.text)).map(item => name(item.file)).sort();
-    expect(users).toEqual(["server/git-runner.ts", "server/power-manager.ts"]);
+    expect(users).toEqual(["server/git-runner.ts", "server/power-manager.ts", "server/power-suspend.ts"]);
   });
 
   it("writes files only in the store and in the retention module, which deletes inside the state directory", async () => {
