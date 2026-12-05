@@ -2583,6 +2583,14 @@
           "date": "2026-12-05",
           "notes": "Agents implementa el diseño aprobado del handoff v1.0 (sección 5.3): árbol expandible por proyecto, inspector con Resumen, Relaciones y Actividad, y grafo complementario de solo lectura con aristas de delegación continuas y de dependencia discontinuas, leyenda y alternativa textual (pestaña Relaciones). Solo se dibujan relaciones registradas; padres o dependencias fuera de la vista se listan como no disponibles. activity.get expone dependsOn (solo ids) para las aristas de dependencia. Reasignaciones separadas de los agentes activos. EN/ES.",
           "limitations": "Implementación y pruebas de la lógica de proyección y del modelo; sin validación visual ni funcional del propietario. Pan/zoom del grafo no implementado (desplazamiento horizontal). El render no se ha observado en un host real hasta que el propietario revise el candidato."
+        },
+        {
+          "kind": "local",
+          "command": "Entorno de revisión aislado en e154a43 (poc/e2e/preview.mjs, tools/serve-app.mjs); docs/evidence/S08-T04-agents-review.md",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Daemon 0.19.1 aislado con el plugin del SHA y seis ejecuciones sintéticas; el servidor web responde y runs.list devuelve el árbol. Candidato listo para la revisión del propietario; PR #166 abierto con CI y sin fusionar hasta esa validación.",
+          "limitations": "El render no se observó (sin navegador disponible); la apertura del enlace y toda la validación visual quedan por confirmar por el propietario. Nada instalado en la instalación habitual."
         }
       ],
       "owner": "orchestrator",
