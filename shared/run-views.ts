@@ -98,6 +98,8 @@ export const runsPageRpc = defineZelqioRpc({
 
 const runDetailData = z.strictObject({
   requested: sessionOverride.optional(),
+  /** The Git destination the run resolved to, without local paths or repository internals. */
+  git: z.strictObject({ branch: text(300), baseRef: text(300), baseSha: sha }).nullable(),
   ...runSummary.shape,
   local: localSummary.extend({ objective: text(300), acceptance: text(500), files: z.array(text(200)).max(20) }).nullable(),
   prompt: excerpt(runViewLimits.prompt),

@@ -1,21 +1,84 @@
-import type { PluginComposerItemProps } from "@getpaseo/plugin/client";
-import { useComposer, useSettings, useTranslation } from "@getpaseo/plugin/client";
-import { Action, Toggle } from "@getpaseo/plugin/client/ui";
+import type { PluginComposer, PluginComposerItemProps } from "@getpaseo/plugin/client";
+import { useComposer, useRpc, useSettings, useTranslation } from "@getpaseo/plugin/client";
+import { Action, Icon, Toggle } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { draftOrchestration, draftPreference, orchestrationMetadataPatch, type DraftOrchestration } from "../shared/orchestration";
+import { unwrapResult } from "../shared/rpc";
+import { managedRunId, sessionStateRpc, type SessionAuthority, type SessionState } from "../shared/session-state";
 import { zelqioMark } from "./brand";
 import { messages } from "./translations";
 
+type Tone = "muted" | "success" | "warning" | "danger";
 
+const toneOf: Record<SessionAuthority, Tone> = {
+  authoritative: "success",
+  unverified: "warning",
+  reconcile: "warning",
+  revoked: "danger",
+  none: "muted",
+};
+
+/**
+ * The composer item is a write control only where it configures a new agent. Inside a running agent it is a compact,
+ * read-only indicator: it shows what Zelqio observes (run + authority) and offers no toggle, because enabling or
+ * disabling coordination on an existing session has not been verified against the host's contracts and permissions.
+ */
 export function DraftOrchestrationControl({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
+  if (composer.context === "agent") return <AgentSessionStatus theme={theme} metadata={composer.agent.metadata} />;
+  return <DraftControl theme={theme} composer={composer} />;
+}
+
+function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProps["theme"]; metadata: Readonly<Record<string, unknown>> }) {
+  const { t } = useTranslation(messages);
+  const runId = managedRunId(metadata);
+  const intent = draftOrchestration(metadata);
+  const read = useRpc(sessionStateRpc);
+  const query = useQuery({
+    queryKey: ["zelqio.session.state", runId],
+    queryFn: async () => unwrapResult(await read({ runId: runId! })),
+    enabled: runId !== null,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
+    retry: false,
+  });
+
+  const state: SessionState | null = runId === null ? null : query.data ?? null;
+  let label = t("session.unmanaged");
+  let tone: Tone = "muted";
+  if (runId !== null && query.isError) {
+    label = t("session.unknown"); tone = "warning";
+  } else if (runId !== null && state === null) {
+    label = t("session.checking");
+  } else if (runId === null && intent === "automatic") {
+    label = t("session.linkedUnstamped"); tone = "warning";
+  } else if (state !== null) {
+    switch (state.status) {
+      case "active": label = t("session.active"); tone = toneOf[state.authority]; break;
+      case "waiting_quota": label = t("session.waitingQuota"); tone = "warning"; break;
+      case "finished": label = t("session.finished"); break;
+      case "linked": label = t("session.linked"); tone = toneOf[state.authority]; break;
+    }
+  }
+  const color = tone === "muted" ? theme.colors.foregroundMuted
+    : tone === "success" ? theme.colors.statusSuccess
+      : tone === "warning" ? theme.colors.statusWarning : theme.colors.statusDanger;
+  return (
+    <View accessibilityRole="text" accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3 }}>
+      <Icon icon={zelqioMark} size={14} color={color} />
+      <Text style={{ color, fontSize: 12 }}>{label}</Text>
+    </View>
+  );
+}
+
+function DraftControl({ theme, composer }: { theme: PluginComposerItemProps["theme"]; composer: PluginComposer }) {
   const { t } = useTranslation(messages);
   const preference = useSettings(draftPreference);
   const pending = useRef(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (composer.context === "agent") return null;
 
   const mode = draftOrchestration(composer.agent.metadata);
   const colors = theme.colors;

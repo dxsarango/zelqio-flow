@@ -4,6 +4,7 @@ import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
 import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState } from "../shared/runs";
+import { deriveSessionState, type SessionState } from "../shared/session-state";
 import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } from "../shared/scoped-settings";
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
@@ -527,6 +528,29 @@ export class RunManager {
     if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
     const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
     return this.report(root, snapshot, true);
+  }
+
+  /**
+   * The effective state of one managed session, for the composer indicator. Read-only: it reads the stored run and,
+   * only for a live run, the current agent snapshot. It never reconciles, extends a lease, ticks or writes. A run id
+   * that is not stored is refused instead of being guessed from an agent.
+   */
+  async sessionState(runId: string): Promise<SessionState> {
+    const run = (await this.storedRuns()).find(entry => entry.id === runId);
+    if (!run) throw new ZelqioError("not_found", "Run not found.");
+    const live = run.status === "running" || run.status === "waiting_quota";
+    const agentId = run.current?.agentId;
+    const snapshot = live && agentId ? await this.deps.port.snapshot(agentId).catch(() => null) : null;
+    const verdict = live ? this.verdictOf(run, snapshot) : null;
+    return deriveSessionState({
+      runStatus: run.status,
+      authority: verdict && "reason" in verdict
+        ? { status: verdict.status, reason: verdict.reason }
+        : verdict ? { status: verdict.status } : null,
+      epoch: run.current ? run.attempts : null,
+      provider: run.current?.provider ?? null,
+      model: run.current?.model ?? null,
+    });
   }
 
   /**

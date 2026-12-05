@@ -71,7 +71,8 @@ export function RunIndex({ project, changeProject, filters, changeFilters, open 
 }
 
 function DeliveryEvidence({ run }: { run: RunDetailData }) {
-  const { t } = useTranslation(messages);
+  const { t, locale } = useTranslation(messages);
+  const dates = dateFormatter(locale, "short");
   const read = useRpc(evidencePreviewRpc);
   const query = useQuery({
     queryKey: ["zelqio.flow.evidence", run.id, run.delivery?.sha],
@@ -81,7 +82,37 @@ function DeliveryEvidence({ run }: { run: RunDetailData }) {
   const delivery = query.data;
   const projection = delivery?.available && delivery.projection.candidateSha === run.delivery?.sha ? delivery.projection : null;
   const url = run.delivery?.prUrl;
+  const checks = run.delivery?.fix?.checks;
+  const deliveryLabel = (state: string) => {
+    switch (state) {
+      case "pending": return t("runs.git.pending");
+      case "no_changes": return t("runs.git.no_changes");
+      case "local": return t("runs.git.local");
+      case "remote_denied": return t("runs.git.remote_denied");
+      case "review": return t("runs.git.review");
+      case "checks": return t("runs.git.checks");
+      case "merged": return t("runs.git.merged");
+      case "direct": return t("runs.git.direct");
+      case "integrated": return t("runs.git.integrated");
+      case "blocked": return t("runs.git.blocked");
+      case "unmanaged": return t("runs.git.unmanaged");
+      case "manual": return t("runs.git.manual");
+      default: return state;
+    }
+  };
   return <>
+    {run.effective ? <>
+      <SettingsRow label={t("runInspector.workflow")} hint={t(`options.workflow.${run.effective.workflow}`)} />
+      <SettingsRow label={t("runInspector.remote")} hint={t(`options.remote.${run.effective.remoteAuthorization}`)} />
+    </> : null}
+    {run.git ? <>
+      <SettingsRow label={t("runs.git.branch", { branch: run.git.branch })} hint={t("runInspector.base", { ref: run.git.baseRef })} />
+      <SettingsRow label={t("runInspector.base", { ref: run.git.baseSha.slice(0, 12) })} />
+    </> : null}
+    {run.delivery ? <SettingsRow label={t("runInspector.deliveryState")} hint={deliveryLabel(run.delivery.state)} /> : null}
+    {run.delivery?.iteration ? <SettingsRow label={t("runInspector.iteration", { count: run.delivery.iteration })} /> : null}
+    {checks?.length ? <SettingsRow label={t("runInspector.checks", { checks: checks.map(check => `${check.name}: ${check.status}`).join(" · ") })} /> : null}
+    {run.delivery?.approval ? <SettingsRow label={t("runInspector.approvalExpires", { at: dates.format(new Date(run.delivery.approval.expiresAt)) })} /> : null}
     {run.delivery?.sha ? <SettingsRow label={run.delivery.sha} hint={run.delivery.reason ?? undefined} /> : null}
     {query.isPending ? <SettingsRow label={t("state.loading")} /> : null}
     {query.isError ? <SettingsAction label={t("runInspector.evidenceMissing")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /> : null}
