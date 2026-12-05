@@ -94,6 +94,16 @@ export const runLocalAuthorization = z.strictObject({
 });
 export type RunLocalAuthorization = z.infer<typeof runLocalAuthorization>;
 
+/** A review of one exact candidate commit. `independent` is derived by the server from the real providers, never declared. */
+export const runReview = z.strictObject({
+  sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  reviewerRunId: reference,
+  verdict: z.enum(["approved", "changes_requested"]),
+  independent: z.boolean(),
+  at: epoch,
+});
+export type RunReview = z.infer<typeof runReview>;
+
 /** One user request coordinated across native Paseo agents. The prompt stays local, in the plugin's own state. */
 export const runRecord = z.strictObject({
   id: reference,
@@ -174,6 +184,8 @@ export const runRecord = z.strictObject({
   local: runLocalAuthorization.optional(),
   gitPlan: runGitPlan.optional(),
   delivery: runDelivery.optional(),
+  /** Reviews the coordinator attested for exact candidate commits. Written only by the server, only for a verified review task. */
+  reviews: z.array(runReview).max(8).optional(),
   /** Baseline of the checkout of an agent created natively and adopted, so its changes can be attributed to the run. */
   adopted: runAdoption.optional(),
   /** Set while the agent reports running but has made no progress for a long time. Cleared when progress resumes. */

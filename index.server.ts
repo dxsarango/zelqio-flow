@@ -49,7 +49,7 @@ import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
 /** How often waiting and running runs are looked at. Overridable only through the environment, for tests. */
-const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. Do not delegate trivial work.";
+const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. To have work reviewed independently, delegate a review task whose instructions name the full commit hash, read its result and record the verdict with zelqio_review. Do not delegate trivial work.";
 
 const TICK_MS = Math.max(250, Number(process.env.ZELQIO_TICK_MS) || 30_000);
 /** How often finished runs are checked against the retention policy. */
@@ -209,6 +209,7 @@ export default function contribute(server: PluginServerContext) {
     children: async agentId => (await runs.children(agentId)).map(summarize),
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
     authority: agentId => runs.authority(agentId),
+    recordReview: async (agentId, input) => runs.recordReview(agentId, input),
   });
 
   handleZelqio(server, statusRpc, getStatus);

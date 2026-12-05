@@ -12,6 +12,7 @@ import type { ProviderCatalogData } from "../shared/providers";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 import { BUILTIN_ROLE_IDS } from "../shared/roles";
 import { resolveRoles } from "../server/roles";
+import { reviewEvidence } from "../server/independent-review";
 
 const START = Date.parse("2026-11-27T12:00:00Z");
 
@@ -229,6 +230,65 @@ describe("delegation to native agents", () => {
       expect(reviewer.current).toMatchObject({ provider: "beta", model: "beta-model" });
     });
 
+    describe("recording a review for an exact commit", () => {
+      const commit = "a".repeat(40);
+      const other = "b".repeat(40);
+      const bothAuthorized = () => {
+        settings = { ...settings, providers: { alpha: { use: "primary", funding: "subscription" }, beta: { use: "primary", funding: "subscription" } } };
+        withCatalog(both);
+      };
+      const finishedReview = async (agentId: string, prompt = `Review commit ${commit}`) => {
+        const author = await manager.delegate(agentId, { title: "Work", prompt: "Do it", role: "developer", capability: "implement" });
+        paseo.finish(author.current!.agentId, "done");
+        await manager.tick();
+        const reviewer = await manager.delegate(agentId, { ...review([author.id]), prompt });
+        paseo.finish(reviewer.current!.agentId, "looks good");
+        await manager.tick();
+        return { author, reviewer };
+      };
+
+      it("counts a review by another provider than every author as independent, for that commit only", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        expect(reviewer.current!.provider).toBe("beta");
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: true, sha: commit });
+        const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
+        expect(reviewEvidence(stored.reviews, commit)).toBe("passed");
+        expect(reviewEvidence(stored.reviews, other)).toBe("unknown"); // A new candidate has no evidence.
+      });
+
+      it("records a review by the same provider as limited, never as independent", async () => {
+        const { agentId } = await root(); // only alpha is authorized: the reviewer shares the author's provider
+        const { reviewer } = await finishedReview(agentId);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+        const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
+        expect(reviewEvidence(stored.reviews, commit)).toBe("missing");
+      });
+
+      it("fails the evidence of a commit that has a change request", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        await manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "changes_requested" });
+        const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
+        expect(reviewEvidence(stored.reviews, commit)).toBe("failed");
+      });
+
+      it("refuses what it cannot verify: a stranger, a task not assigned that commit, an unfinished or non-review task", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId);
+        await expect(manager.recordReview("agent-unknown", { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).rejects.toThrow(/coordinator/);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: other, verdict: "approved" })).rejects.toThrow(/not assigned this commit/);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: "abc", verdict: "approved" })).rejects.toThrow(/full commit hash/);
+        await expect(manager.recordReview(agentId, { reviewTask: author.id, sha: commit, verdict: "approved" })).rejects.toThrow(/not a delegated review/);
+        const pending = await manager.delegate(agentId, { ...review([]), prompt: `Review ${commit}` });
+        await expect(manager.recordReview(agentId, { reviewTask: pending.id, sha: commit, verdict: "approved" })).rejects.toThrow(/not finished/);
+        expect((await manager.list()).find(run => run.parentRunId === null)!.reviews).toBeUndefined();
+      });
+    });
+
     it("keeps working on the only authorized provider, which is a limited review and not an independent one", async () => {
       withCatalog(both); // beta is in the catalog but not authorized
       const { agentId } = await root();
@@ -353,8 +413,9 @@ describe("delegation to native agents", () => {
         children: async id => (await manager.children(id)).map(summary),
         cancel: async (id, child) => summary(await manager.cancelChild(id, child)),
         authority: id => manager.authority(id),
+        recordReview: (id, input) => manager.recordReview(id, input),
       });
-      expect(tools.map(entry => entry.name)).toEqual(["zelqio_delegate", "zelqio_authority", "zelqio_status", "zelqio_wait", "zelqio_cancel"]);
+      expect(tools.map(entry => entry.name)).toEqual(["zelqio_delegate", "zelqio_review", "zelqio_authority", "zelqio_status", "zelqio_wait", "zelqio_cancel"]);
 
       const delegate = tool(tools, "zelqio_delegate");
       expect(delegate.input.safeParse({ title: "x", prompt: "y", provider: "other" }).success).toBe(false);

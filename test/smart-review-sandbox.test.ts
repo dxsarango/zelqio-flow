@@ -146,6 +146,9 @@ describe("Smart Review against the GitHub sandbox", () => {
       expect(await t.delivery.deliver({ ...t.run, delivery: first }, settings)).toMatchObject({ state: "review", reason: "validation_environment_required" });
       expect((await t.receipt(first)).merged).toBe(false);
       t.grant(binding(Date.now() + 600_000));
+      // The grant alone is not an independent review: without a review recorded for this exact commit the merge keeps waiting.
+      expect(await t.delivery.deliver({ ...t.run, delivery: first }, settings)).toMatchObject({ state: "review", reason: "independent_review_required" });
+      t.run.reviews = [{ sha: first.sha!, reviewerRunId: "review-1", verdict: "approved", independent: true, at: Date.now() }];
       const merged = await t.settle(first);
       expect(merged).toMatchObject({ state: "merged", reason: "review_deferred", sha: first.sha });
       expect(await t.receipt(merged)).toMatchObject({ merged: true, head: first.sha });

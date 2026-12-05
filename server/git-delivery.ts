@@ -20,6 +20,7 @@ import { VersionedStore } from "./store";
 import type { CheckoutObservation } from "./work-environment";
 import { inspectWorktreeRetirement } from "./worktree-retirement";
 import { checkLocalPolicyPaths, localPolicyFile } from "./local-policy";
+import { reviewEvidence } from "./independent-review";
 import { classifyChange, parseRawDiff, touchesExperience, type ScannedFiles } from "./change-risk";
 
 const sha = z.string().refine(isFullGitObjectId);
@@ -765,7 +766,7 @@ export class GitDelivery {
       restrictions: { integrationDenied: false, humanApprovalRequired: evidence.human, independentReviewRequired: !!bound },
       evidence: { scope, protections: evidence.checked ? "verified" : "unknown",
         checks: evidence.checked ? "passed" : "unknown", acceptance: evidence.checked ? "met" : "unknown",
-        integration: evidence.ready ? "ready" : "unknown", independentReview: bound ? "passed" : "unknown",
+        integration: evidence.ready ? "ready" : "unknown", independentReview: bound ? reviewEvidence(run.reviews, candidate) : "unknown",
         validationEnvironment: experience ? bound ? "ready" : "unknown" : "not_required" },
       authorization: this.allowed(target, action, target.base) ? {
         scope, kind: evidence.approvalExpiresAt === undefined && !evidence.githubApproved ? "automatic" : "human",
