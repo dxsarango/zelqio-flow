@@ -24,7 +24,7 @@ class Port implements AgentPort {
   failed: string[] = [];
   async create(input: CreateAgentInput) { this.created.push(input); return { id: `agent-${this.created.length}` }; }
   async snapshot(id: string): Promise<AgentSnapshot> {
-    return { id, status: this.status, lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
+    return { id, provider: "alpha", model: "alpha-model", sessionId: `session-${id}`, status: this.status, lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
   }
   async send() {}
   async stop() {}
@@ -44,6 +44,7 @@ describe("findings from the first real tests", () => {
   const plan: RunGitPlan = { repository: "r", source: WORK, baseRef: "refs/heads/main", baseSha: SHA, branch: "zelqio/run" };
   const git = {
     plan: async () => { planned++; return plan; },
+    inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     baseline: async () => { baselines++; return { repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }; },
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
     deliver: async () => ({ state: "local" as const, sha: SHA }),

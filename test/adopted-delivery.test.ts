@@ -10,6 +10,7 @@ import { GitDelivery } from "../server/git-delivery";
 import { runGitCommand } from "../server/git-runner";
 import { RunManager, type AgentPort, type AgentSnapshot } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
+import { validateWorkEnvironment } from "../server/work-environment";
 
 const runner = runGitCommand(60_000);
 const git = (cwd: string, ...args: string[]) => runner("git", args, cwd).then(out => out.trim());
@@ -57,6 +58,30 @@ const adopted = (id: string, cwd: string, baseline: NonNullable<RunRecord["adopt
 });
 
 describe("delivery of adopted sessions", { timeout: 120_000 }, () => {
+  it("observes a checkout for work-environment validation and keeps the task's own changes recoverable", async () => {
+    const { source, root, delivery, linked } = await fixture();
+    const base = await git(source, "rev-parse", "HEAD");
+    const empty = join(root, "empty");
+    await mkdir(empty);
+    expect(validateWorkEnvironment(await delivery.inspectCheckout(empty, base), base, true)).toEqual({ status: "blocked", problems: ["not_a_git_checkout"] });
+    await mkdir(join(source, "sub"));
+    expect((await delivery.inspectCheckout(join(source, "sub"), base)).isGitCheckout).toBe(false);
+
+    const cwd = await linked("own");
+    expect(validateWorkEnvironment(await delivery.inspectCheckout(cwd, base), base)).toEqual({ status: "ready", recoverable: 0 });
+    await writeFile(join(cwd, "notes.md"), "edited by the task\n");
+    await writeFile(join(cwd, "new.txt"), "new\n");
+    const dirty = await delivery.inspectCheckout(cwd, base);
+    expect(dirty).toMatchObject({ isGitCheckout: true, registered: true, dirtyEntries: 2, baseReachable: true });
+    expect(validateWorkEnvironment(dirty, base)).toEqual({ status: "blocked", problems: ["dirty"] });
+    expect(validateWorkEnvironment(dirty, base, true)).toEqual({ status: "ready", recoverable: 2 });
+
+    await git(cwd, "add", "--", "notes.md", "new.txt");
+    await git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "docs: task work");
+    expect(await delivery.inspectCheckout(cwd, base)).toMatchObject({ dirtyEntries: 0, baseReachable: true });
+    expect((await delivery.inspectCheckout(cwd, "f".repeat(40))).baseReachable).toBe(false);
+  });
+
   it("records the head and the files that were already modified, and ignores folders that are not repositories", async () => {
     const { source, state, delivery, root } = await fixture();
     await writeFile(join(source, "README.md"), "already changed\n");

@@ -204,7 +204,7 @@ describe("the effective values drive runs, delivery and routing", () => {
     status: AgentSnapshot["status"] = "running";
     async create(input: CreateAgentInput) { this.created.push(input); return { id: `agent-${this.created.length}` }; }
     async snapshot(id: string): Promise<AgentSnapshot> {
-      return { id, status: this.status, lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
+      return { id, provider: "alpha", model: "alpha-model", sessionId: `session-${id}`, status: this.status, lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
     }
     async send() {}
     async stop() {}
@@ -221,6 +221,7 @@ describe("the effective values drive runs, delivery and routing", () => {
   let manager: RunManager;
   const plan: RunGitPlan = { repository: "r", source: WORK, baseRef: "refs/heads/main", baseSha: SHA, branch: "zelqio/run" };
   const git = {
+    inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     plan: async () => plan,
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
     deliver: async (_run: unknown, value: ZelqioSettings) => { delivered.push(value); return { state: "local" as const, sha: SHA }; },

@@ -18,12 +18,25 @@ import { heldForOwner, localGrant, localScopeDigest, LOCAL_AUTHORIZATION_TTL_MS,
 import { checkLocalPolicyPaths, localPolicyRevision, resolveLocalPolicy, type LocalPolicyUsage } from "./local-policy";
 import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
+import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from "./coordinator-authority";
+import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
+
+/** What a coordinator (or the owner) can read about the authority of a root run. */
+export interface AuthorityReport {
+  verdict: AuthorityVerdict;
+  run: { id: string; status: RunRecord["status"]; epoch: number; provider: string | null; model: string | null } | null;
+  environment: EnvironmentVerdict | null;
+}
 
 /** Consecutive unverified checks after which a person is asked to look at a run that keeps waiting. */
 const MAX_UNVERIFIED_CHECKS = 6;
 
 export interface AgentSnapshot {
   id: string;
+  /** Provider, model and provider session as Paseo reports them now. Absent when the source cannot say. */
+  provider?: string;
+  model?: string;
+  sessionId?: string;
   status: "initializing" | "idle" | "running" | "error" | "closed";
   lastError: string | null;
   pendingPermissions: number;
@@ -445,6 +458,7 @@ export class RunManager {
       const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null
         && (run.status === "running" || run.status === "waiting_quota"));
       if (!parent || parent.local) throw new ZelqioError("invalid_input", "Only a coordinator run can delegate tasks.");
+      await this.requireAuthority(parent);
       const children = runs.filter(run => run.parentRunId === parent.id);
       const existing = input.key ? children.find(child => child.delegationKey === input.key) : undefined;
       if (existing) return existing;
@@ -475,6 +489,99 @@ export class RunManager {
     });
   }
 
+  /**
+   * Whether this agent is the one coordinator of a live root run. Read-only: it changes nothing and never reopens a
+   * terminal run. `reconcile` means the provider or its session changed under the same agent and `reconcileRoot` (also
+   * run by every tick and agent update) has not yet re-confirmed it.
+   */
+  async authority(agentId: string): Promise<AuthorityReport> {
+    const root = (await this.list()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+    if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
+    const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
+    return this.report(root, snapshot);
+  }
+
+  /**
+   * Re-confirms the authority of a live root run after its agent changed provider, model or provider session. The
+   * agent identity, the run and its epoch stay the same; the previous session binding is replaced by the new one in a
+   * single save, so a stale binding stops matching at once. It never reopens a terminal run, never changes status,
+   * limits or permissions, and refuses a local or consumption-funded model, which needs the owner's own authorization.
+   */
+  reconcileRoot(agentId: string): Promise<AuthorityReport> {
+    return this.exclusive(async () => {
+      const root = (await this.list()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+      if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
+      const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
+      const rebound = await this.rebindRoot(root, snapshot);
+      return this.report(rebound, snapshot);
+    });
+  }
+
+  private verdictOf(run: RunRecord, snapshot: AgentSnapshot | null): AuthorityVerdict {
+    const claimed = snapshot?.provider && snapshot.model && snapshot.sessionId
+      ? { provider: snapshot.provider, sessionId: snapshot.sessionId } : null;
+    // Without a reliable provider and session from the runtime nothing can be confirmed.
+    if (run.status !== "running" && run.status !== "waiting_quota") return { status: "unverified", reason: "lease_expired" };
+    if (!claimed || !run.current) return { status: "unverified", reason: "no_session_binding" };
+    const bound = run.current.sessionId ? { provider: run.current.provider, sessionId: run.current.sessionId } : null;
+    return evaluateCoordinatorAuthority({
+      lease: runLease(run), bound, claim: { agent: run.current.agentId, epoch: run.attempts, session: claimed }, now: this.clock(),
+    });
+  }
+
+  private async report(run: RunRecord, snapshot: AgentSnapshot | null): Promise<AuthorityReport> {
+    return {
+      verdict: this.verdictOf(run, snapshot),
+      run: { id: run.id, status: run.status, epoch: run.attempts, provider: run.current?.provider ?? null, model: run.current?.model ?? null },
+      environment: await this.environmentOf(run),
+    };
+  }
+
+  private async rebindRoot<T extends RunRecord>(run: T, snapshot: AgentSnapshot | null): Promise<T> {
+    const current = run.current;
+    if (!snapshot || !current || run.parentRunId !== null || run.status !== "running" || run.local
+      || snapshot.archived || snapshot.status === "closed" || !snapshot.provider || !snapshot.model || !snapshot.sessionId) return run;
+    const verdict = this.verdictOf(run, snapshot);
+    if (verdict.status === "authoritative" || (verdict.status !== "reconcile" && !(verdict.status === "unverified" && verdict.reason === "no_session_binding"))) {
+      return run;
+    }
+    const global = await this.deps.readSettings().catch(() => null);
+    const declared = global && Object.hasOwn(global.providers, snapshot.provider) ? global.providers[snapshot.provider] : undefined;
+    // A switch to a local or consumption-funded model needs the owner's own authorization: it is never re-confirmed here.
+    if (declared && ["local", "consumption"].includes(modelFundingOf(declared, snapshot.model))) return run;
+    const next = this.note({ ...run, current: { ...current, provider: snapshot.provider, model: snapshot.model, sessionId: snapshot.sessionId } }, "reconciled", {
+      agentId: current.agentId, provider: snapshot.provider, model: snapshot.model,
+      note: current.provider !== snapshot.provider || current.model !== snapshot.model
+        ? `provider changed from ${current.provider}/${current.model}` : "session bound",
+    });
+    await this.save(next);
+    return ((await this.find(run.id)) ?? next) as T;
+  }
+
+  /** Delegation and cancellation need a confirmed coordinator and a checkout that can host work. */
+  private async requireAuthority(parent: RunRecord): Promise<void> {
+    const snapshot = await this.deps.port.snapshot(parent.current!.agentId).catch(() => null);
+    const root = await this.rebindRoot(parent, snapshot);
+    const verdict = this.verdictOf(root, snapshot);
+    if (verdict.status !== "authoritative") {
+      throw new ZelqioError("invalid_input", `The coordinator's authority is not confirmed (${verdict.status}: ${"reason" in verdict ? verdict.reason : "epoch"}).`);
+    }
+    const environment = await this.environmentOf(root);
+    if (environment?.status === "blocked") {
+      throw new ZelqioError("unavailable", `The coordinator's checkout cannot host work (${environment.problems.join(", ")}).`);
+    }
+  }
+
+  /** The checkout of a root run, judged as the task's own: its uncommitted changes are recoverable work, never a reason to block. */
+  private async environmentOf(run: RunRecord): Promise<EnvironmentVerdict | null> {
+    if (!this.deps.git) return null;
+    const cwd = run.gitPlan?.cwd ?? run.cwd;
+    const observed = await this.deps.git.inspectCheckout(cwd, run.gitPlan?.baseSha ?? run.adopted?.head ?? null);
+    const others = (await this.list()).some(other => other.id !== run.id && other.parentRunId !== run.id && other.status === "running"
+      && (other.gitPlan?.cwd ?? other.cwd) === cwd);
+    return validateWorkEnvironment({ ...observed, claimedByOther: others }, run.gitPlan?.baseSha ?? run.adopted?.head ?? null, true);
+  }
+
   /** The delegated tasks of the coordinator that owns this agent. */
   children(coordinatorAgentId: string): Promise<RunRecord[]> {
     return this.exclusive(async () => {
@@ -491,6 +598,7 @@ export class RunManager {
       const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
       const child = parent ? runs.find(run => run.id === childId && run.parentRunId === parent.id) : undefined;
       if (!child) throw new ZelqioError("not_found", "Delegated task not found.");
+      await this.requireAuthority(parent!);
       if (TERMINAL.has(child.status)) return child;
       return this.stopRun(child);
     });
@@ -948,9 +1056,10 @@ export class RunManager {
     return next;
   }
 
-  private async reconcile(run: RunRecord, hint?: { error?: { message: string; code?: string | null } }): Promise<void> {
-    if (!run.current) return;
-    const snapshot = await this.deps.port.snapshot(run.current.agentId);
+  private async reconcile(seen: RunRecord, hint?: { error?: { message: string; code?: string | null } }): Promise<void> {
+    if (!seen.current) return;
+    const snapshot = await this.deps.port.snapshot(seen.current.agentId);
+    const run = await this.rebindRoot(seen as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot);
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
     const reportKey = `${run.id}-c`;
     // Earlier versions used a quota-resume marker for a report.

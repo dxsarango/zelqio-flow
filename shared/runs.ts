@@ -10,9 +10,12 @@ const epoch = z.number().int().nonnegative();
 export const runStatus = z.enum(["queued", "running", "waiting_quota", "delivered", "failed", "cancelled"]);
 export type RunStatus = z.infer<typeof runStatus>;
 
-const historyKind = z.enum(["queued", "started", "exhausted", "reassigned", "waiting", "resumed", "delivered", "failed", "cancelled", "stalled", "progress"]);
+const historyKind = z.enum(["queued", "started", "exhausted", "reassigned", "waiting", "resumed", "delivered", "failed", "cancelled", "stalled", "progress", "reconciled"]);
 
-const target = z.strictObject({ agentId: reference, provider: z.string().min(1), model: z.string().min(1), startedAt: epoch });
+/** `sessionId` is the provider session the run's authority was last confirmed against. Absent on runs recorded before it existed. */
+const target = z.strictObject({
+  agentId: reference, provider: z.string().min(1), model: z.string().min(1), startedAt: epoch, sessionId: z.string().min(1).max(256).optional(),
+});
 
 export const runGitPlan = z.strictObject({
   repository: z.string().min(1),

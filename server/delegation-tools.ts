@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { capability } from "../shared/roles";
+import type { AuthorityReport } from "./run-manager";
 
 const reference = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/);
 
@@ -27,6 +28,8 @@ export interface DelegationPort {
   }): Promise<ChildSummary>;
   children(coordinatorAgentId: string): Promise<ChildSummary[]>;
   cancel(coordinatorAgentId: string, childId: string): Promise<ChildSummary>;
+  /** Read-only: whether this agent is the confirmed coordinator of a live run, and whether its checkout can host work. */
+  authority(coordinatorAgentId: string): Promise<AuthorityReport>;
 }
 
 const MAX_TEXT = 3000;
@@ -67,6 +70,24 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
           return { text: `Delegated ${child.id} (${child.status}).`, structuredContent: child };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not delegate the task." };
+        }
+      },
+    }),
+    defineAgentTool({
+      name: "zelqio_authority",
+      title: "Coordinator authority",
+      description: "Read whether this session is the confirmed coordinator of its run (authoritative, unverified, revoked or reconcile) and whether its checkout can host work. Changes nothing.",
+      input: z.strictObject({}),
+      async execute(_input, { agent }) {
+        try {
+          const report = await port.authority(agent.id);
+          const reason = "reason" in report.verdict ? ` (${report.verdict.reason})` : "";
+          const environment = report.environment
+            ? report.environment.status === "ready" ? `Checkout ready, ${report.environment.recoverable} recoverable change(s).` : `Checkout blocked: ${report.environment.problems.join(", ")}.`
+            : "Checkout not inspected.";
+          return { text: `Authority: ${report.verdict.status}${reason}. ${environment}`, structuredContent: report };
+        } catch (error) {
+          return { isError: true, text: error instanceof Error ? error.message : "Could not read the authority." };
         }
       },
     }),
