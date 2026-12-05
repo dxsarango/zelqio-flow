@@ -54,5 +54,6 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-- Instalada: `11d5381`. Objetivo: `04b6fb9` (main; el SHA anterior es ascendiente, `git fetch` ya realizado en `zelqio-flow-live`). Sin runs de Zelqio activos al preparar.
-- Aplicar con el procedimiento anterior, desde una conversación que no sea coordinadora de un turno activo: `git -C <live> checkout --detach 04b6fb9` y `paseo plugin reload zelqio-flow`. Rollback: mismo comando con `11d5381`. `~/.zelqio-flow` no se toca; los campos nuevos son opcionales.
+- Instalada: `585e938`. Objetivo preparado: `a0c7fff` (main tras los PR #166 a #178; el SHA instalado es ascendiente, comprobado con `git merge-base --is-ancestor`, y `git fetch` ya se hizo en `zelqio-flow-live`). Sin runs activos de Zelqio al preparar (`runs.json` sin estados `queued`, `running` ni `waiting_quota`). Cambios que llegan a la instalación: Agents (árbol, inspector y grafo), icono propio del Composer, clasificación de riesgo por diff, adaptador de suspensión (desactivado: sigue el stub salvo `ZELQIO_ENABLE_SUSPEND=1`), preferencia de revisor de otro proveedor y mejoras de recuperación del coordinador.
+- Aplicar con el procedimiento anterior, desde una conversación que no sea coordinadora de un turno activo y comprobando otra vez que no haya runs activos: `git -C <live> checkout --detach a0c7fff` y `paseo plugin reload zelqio-flow`. Rollback: mismo comando con `585e938`. `~/.zelqio-flow` no se toca; los campos nuevos son opcionales y una versión anterior rechaza sin reescribir los datos de una más nueva (S09-T05).
+- Si main avanza antes de aplicar, repetir la comprobación de ascendencia con el SHA nuevo y anotarlo aquí.
