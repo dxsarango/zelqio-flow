@@ -559,7 +559,7 @@ describe("delegation to native agents", () => {
   });
 });
 
-describe("coordinator tools prepare the turn's run first", () => {
+describe("coordinator tools wait for a pending native admission, never create one", () => {
   const port: DelegationPort = {
     delegate: async () => ({ id: "t", title: "t", status: "queued" as const }),
     children: async () => [],
@@ -570,7 +570,7 @@ describe("coordinator tools prepare the turn's run first", () => {
   const context = { agent: { id: "agent-1" }, paseo: {}, signal: new AbortController().signal } as unknown as AgentToolContext;
   const tool = (tools: AgentToolDefinition[], name: string) => tools.find(entry => entry.name === name)!;
 
-  it("runs the hook before every tool, with the calling agent", async () => {
+  it("waits on the hook before every tool, with the calling agent", async () => {
     const seen: string[] = [];
     const tools = delegationTools(port, async agent => { seen.push(agent.id); });
     for (const entry of tools) await Promise.resolve(entry.execute({}, context)).catch(() => undefined);
@@ -578,7 +578,7 @@ describe("coordinator tools prepare the turn's run first", () => {
     expect(new Set(seen)).toEqual(new Set(["agent-1"]));
   });
 
-  it("still serves the call when the hook fails", async () => {
+  it("still serves the call when the wait fails", async () => {
     const tools = delegationTools(port, async () => { throw new Error("store busy"); });
     const result = await tool(tools, "zelqio_authority").execute({}, context);
     expect(result.isError).not.toBe(true);

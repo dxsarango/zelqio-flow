@@ -75,8 +75,9 @@ export async function coordinate(scenario: string, request: Request, trace: Trac
     case "cancel": {
       const child = await assign("cancel-tool", "[[hold:cancel-tool]]", "reviewer");
       await call("zelqio_cancel", { id: child });
-      await assign("cancel-writer", "[[hold:cancel-writer]]", "developer");
-      await assign("cancel-queued", "Never start", "developer");
+      const writer = await assign("cancel-writer", "[[hold:cancel-writer]]", "developer");
+      // Independent writers run side by side in their own worktrees, so the task that stays queued is the one waiting on another.
+      await assign("cancel-queued", "Never start", "developer", [writer]);
       break;
     }
     case "restart":

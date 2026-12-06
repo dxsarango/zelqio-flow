@@ -5,7 +5,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ApprovalRequests } from "./server/approval-requests";
 import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
-import { daemonToolsView } from "./server/coordination-tools";
+import { coordinationToolsAvailable, daemonToolsView } from "./server/coordination-tools";
 import { redactSecrets } from "./server/quota-signal";
 import { delegationTools, type ChildSummary } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
@@ -111,6 +111,8 @@ export default function contribute(server: PluginServerContext) {
     availability,
     git,
     readRoles,
+    // Read-only: the owner's daemon tool policy decides which providers can confirmably coordinate.
+    readTools: async () => daemonToolsView((await api().config.get()).config),
     // Test-only overrides; production keeps the defaults.
     recheckMs: Number(process.env.ZELQIO_RECHECK_MS) || undefined,
     defaultWaitMs: Number(process.env.ZELQIO_DEFAULT_WAIT_MS) || undefined,
@@ -215,7 +217,7 @@ export default function contribute(server: PluginServerContext) {
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
     authority: agentId => runs.authority(agentId),
     recordReview: async (agentId, input) => runs.recordReview(agentId, input),
-  }, agent => adoptRoot(agent, api(), true));
+  }, agent => admissions.get(agent.id) ?? Promise.resolve());
 
   handleZelqio(server, statusRpc, getStatus);
   handleZelqio(server, providersListRpc, async (_input, { paseo }) => {
@@ -399,47 +401,57 @@ export default function contribute(server: PluginServerContext) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[zelqio-flow] adoption ${stage} failed for agent ${agentId.slice(0, 8)}: ${redactSecrets(message).replace(/\s+/g, " ").slice(0, 200)}`);
   };
-  /**
-   * Brings a native Automatic root under coordination: its own run, lease and epoch, bound to its session, and the run
-   * id stamped on the agent so the composer can show its state. Never a worker, never a local or delegated session.
-   */
-  const adoptRoot = async (agent: { id: string; provider: string; cwd: string; parentAgentId: string | null; metadata: Record<string, unknown> }, paseo: PaseoApi, continuation: boolean) => {
-    if (draftOrchestration(agent.metadata) !== "automatic" || agent.parentAgentId) return;
-    if (Object.hasOwn(agent.metadata, "zelqio.parent") || Object.hasOwn(agent.metadata, "zelqio.local")) return;
-    const routing = agent.metadata["zelqio-flow.routing"] as { provider?: string; model?: string } | undefined;
-    let run: Awaited<ReturnType<typeof runs.adopt>>;
-    try {
-      run = await runs.adopt({ agentId: agent.id, provider: routing?.provider ?? agent.provider, model: routing?.model ?? "", cwd: agent.cwd, continuation });
-    } catch (error) {
-      reportAdoption("run", agent.id, error);
-      return;
-    }
-    // Binds the provider session now instead of at the next tick, so the first call of the coordinator is already confirmed.
-    await runs.reconcileRoot(agent.id).catch(error => reportAdoption("binding", agent.id, error));
-    if (agent.metadata["zelqio.run"] !== run.id) {
-      await paseo.agents.ref(agent.id).setMetadata({ "zelqio.run": run.id }).catch(error => reportAdoption("stamp", agent.id, error));
-    }
+  /** Admissions in progress per agent, run one after another. A coordinator tool waits for its agent's, never starts one. */
+  const admissions = new Map<string, Promise<void>>();
+  const admission = (agentId: string, work: () => Promise<void>) => {
+    const done = (admissions.get(agentId) ?? Promise.resolve()).then(work).catch(error => reportAdoption("admission", agentId, error))
+      .finally(() => { if (admissions.get(agentId) === done) admissions.delete(agentId); });
+    admissions.set(agentId, done);
+    return done;
   };
-  // ... and keeps looking after that agent: limits are handled and the answer is delivered, like a submitted request.
+  const isNativeRoot = (agent: { parentAgentId: string | null; metadata: Record<string, unknown> }) =>
+    draftOrchestration(agent.metadata) === "automatic" && !agent.parentAgentId
+    && !Object.hasOwn(agent.metadata, "zelqio.parent") && !Object.hasOwn(agent.metadata, "zelqio.local");
+  /** Binds the provider session and stamps the run id on the agent, so the first tool call is confirmed and the composer can show the state. */
+  const bindAndStamp = async (agentId: string, runId: string, paseo: PaseoApi) => {
+    await runs.reconcileRoot(agentId).catch(error => reportAdoption("binding", agentId, error));
+    await paseo.agents.ref(agentId).setMetadata({ "zelqio.run": runId }).catch(error => reportAdoption("stamp", agentId, error));
+  };
+  // The first run of a native Automatic root comes from its creation event, with the provider and model Paseo reports it
+  // runs on (not the routing note, which may predate a switch). Keeps looking after that agent: limits are handled and
+  // the answer is delivered, like a submitted request.
   const removeCreateAfter = server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     await ready(paseo);
-    if (Object.hasOwn(agent.metadata, "zelqio.run")) return;
-    await adoptRoot(agent, paseo, false);
+    if (Object.hasOwn(agent.metadata, "zelqio.run") || !isNativeRoot(agent)) return;
+    await admission(agent.id, async () => {
+      const snapshot = await port.snapshot(agent.id).catch(() => null);
+      if (!snapshot?.provider || !snapshot.model) throw new Error("the agent's effective provider and model could not be read");
+      const run = await runs.adopt({ agentId: agent.id, provider: snapshot.provider, model: snapshot.model, cwd: agent.cwd });
+      await bindAndStamp(agent.id, run.id, paseo);
+    });
   });
-  // A later turn of the same conversation is a new run: a finished run is never reopened, and one that failed, was
-  // cancelled or taken over stays as it ended. Turns Zelqio Flow started itself belong to runs it already tracks.
-  const removeTurnBefore = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+  // Later turns of a native coordinator are admitted only from the native turn event, verified against the agent's own
+  // state (see RunManager.admitTurn). Turns Zelqio Flow started itself belong to runs it already tracks.
+  const removeTurnBefore = server.addHook("agent.turn.before", async ({ agent, turnId }, { paseo }) => {
     await ready(paseo);
-    await adoptRoot(agent, paseo, true);
+    if (!isNativeRoot(agent)) return;
+    await admission(agent.id, async () => {
+      const outcome = await runs.admitTurn({ agentId: agent.id, turnId });
+      if (outcome.result === "created" && outcome.run) await bindAndStamp(agent.id, outcome.run.id, paseo);
+      else if (outcome.result === "refused" && (outcome.reason === "superseded" || outcome.reason === "agent_unverified")) reportAdoption(`turn refused (${outcome.reason})`, agent.id, "no authority is granted");
+    });
   });
 
-  // Only a coordinator gets the delegation tools: a submitted run or an Automatic agent, never a delegated one.
+  // Only a coordinator gets the delegation tools: a submitted run or an Automatic agent, never a delegated one, and
+  // only on a provider the owner's policy confirms receives them. An unreadable policy confirms nothing.
   const removeOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     remember(paseo);
     // A run that asked for a local model is never a coordinator, on any provider.
     const delegated = Object.hasOwn(request.metadata, "zelqio.parent") || Object.hasOwn(request.metadata, "zelqio.local");
     const coordinator = !delegated && (Object.hasOwn(request.metadata, "zelqio.run") || draftOrchestration(request.metadata) === "automatic");
     if (!coordinator) return request;
+    const view = await paseo.config.get().then(result => daemonToolsView(result.config)).catch(() => null);
+    if (!view || !coordinationToolsAvailable(view, request.provider)) return request;
     return { ...request, tools: [...request.tools, ...delegation], appendSystemPrompt: [...(request.appendSystemPrompt ?? []), DELEGATION_GUIDANCE] };
   });
 

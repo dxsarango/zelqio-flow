@@ -43,7 +43,7 @@ type Exclusion =
   | "ambiguous_catalog" | "provider_unavailable" | "provider_off" | "no_models" | "model_unselectable" | "outside_role"
   | "not_permitted" | "funding_unknown" | "funding_mismatch" | "explicit_consumption_required" | "spend_not_authorized"
   | "resource_unavailable" | "quota_exhausted" | "quota_reset_unconfirmed" | "quota_unknown" | "quota_reserved"
-  | "local_authorization_required" | "local_role_excluded";
+  | "local_authorization_required" | "local_role_excluded" | "coordination_unavailable" | "coordination_unverified";
 
 interface RankedTarget {
   target: RoutingTarget;

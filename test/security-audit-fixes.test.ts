@@ -103,12 +103,22 @@ describe("native agents created with a parent are not adopted as root runs", () 
       const mock = createMockServer();
       const dispose = contribute(mock.server);
       const hook = mock.hooks.get("agent.create.after")!;
-      const paseo = { workspaces: { list: async () => ({ entries: [] }) } } as never;
+      // The adopted provider and model are the ones Paseo reports for the agent now.
+      let effective: Record<string, unknown> = { provider: "alpha", model: "alpha-model", status: "running" };
+      const paseo = {
+        workspaces: { list: async () => ({ entries: [] }) },
+        agents: { ref: () => ({ refresh: async () => ({ agent: effective }), setMetadata: async () => undefined }) },
+      } as never;
       const agent = { id: "a1", provider: "alpha", cwd: home, metadata: { "zelqio-flow.orchestration": { version: 1, mode: "automatic" } }, parentAgentId: null };
       await hook({ agent: { ...agent, parentAgentId: "agent-parent" } }, { paseo });
       expect(adopt).not.toHaveBeenCalled();
+      effective = { status: "running" };
+      await hook({ agent }, { paseo });
+      expect(adopt).not.toHaveBeenCalled();
+      effective = { provider: "alpha", model: "alpha-model", status: "running" };
       await hook({ agent }, { paseo });
       expect(adopt).toHaveBeenCalledTimes(1);
+      expect(adopt).toHaveBeenCalledWith(expect.objectContaining({ agentId: "a1", provider: "alpha", model: "alpha-model" }));
       dispose();
     } finally {
       adopt.mockRestore();

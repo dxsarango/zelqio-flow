@@ -1002,83 +1002,14 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo" })).id).toBe(adopted.id);
     expect(await manager.list()).toHaveLength(1);
 
+    // A native session keeps the permissions its owner chose in Paseo, which a replacement cannot be shown to hold:
+    // its limit makes it wait, with the reason recorded, instead of handing it to another provider.
     paseo.fail(native.id, "Usage limit reached. Try again in 3 hours.");
     await manager.tick();
     const [run] = await manager.list();
-    expect(run.current?.provider).toBe("beta");
-    expect(paseo.created.at(-1)?.prompt).toContain("Refactor the parser");
-  });
-
-  describe("a native Automatic root over several turns", () => {
-    const nativeRoot = async (manager: RunManager) => {
-      const native = await paseo.create({ key: "native-root", provider: "alpha", model: "alpha-model", cwd: "/work/repo", prompt: "Coordinate", title: "t", metadata: {} });
-      return { native, first: await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo" }) };
-    };
-
-    it("gives the next turn of a finished session its own run, lease and epoch without reopening the delivered one", async () => {
-      use("alpha", "primary");
-      const manager = build();
-      const { native, first } = await nativeRoot(manager);
-      paseo.finish(native.id, "Done.");
-      await manager.tick();
-      expect((await manager.list())[0]).toMatchObject({ id: first.id, status: "delivered" });
-      expect((await manager.list())[0].lease).toBeUndefined();
-      expect((await manager.authority(native.id)).verdict).toMatchObject({ status: "unverified", reason: "lease_expired" });
-
-      Object.assign(paseo.agents.get(native.id)!, { status: "running" });
-      const second = await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo", continuation: true });
-      expect(second.id).not.toBe(first.id);
-      expect(second).toMatchObject({ status: "running", attempts: 1, lease: { epoch: 1, agentId: native.id } });
-      const runs = await manager.list();
-      expect(runs.find(run => run.id === first.id)?.status).toBe("delivered");
-      // Repeating the turn event does not create a third coordinator, and the report names the live run.
-      expect((await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo", continuation: true })).id).toBe(second.id);
-      expect(await manager.list()).toHaveLength(2);
-      expect((await manager.authority(native.id)).run).toMatchObject({ id: second.id, status: "running" });
-    });
-
-    it("never starts another run for a session that failed, was cancelled or was taken over", async () => {
-      use("alpha", "primary");
-      const manager = build();
-      const { native, first } = await nativeRoot(manager);
-      await manager.cancel(first.id);
-      const again = await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo", continuation: true });
-      expect(again).toMatchObject({ id: first.id, status: "cancelled" });
-      expect(await manager.list()).toHaveLength(1);
-    });
-  });
-
-  describe("permission continuity across a handoff", () => {
-    const modes = (...ids: string[]) => ids.map(id => ({ id, label: id }));
-    const withModes = (id: string, ids: string[]) => ({ ...provider(id), modes: modes(...ids) });
-
-    it("starts the replacement in the equivalent mode and records where it came from", async () => {
-      use("claude", "primary");
-      use("codex", "auxiliary");
-      catalog = { ...catalog, providers: [withModes("claude", ["default", "auto"]), withModes("codex", ["auto", "auto-review", "full-access"])] };
-      const manager = build();
-      const run = await submit(manager);
-      expect(paseo.created[0].provider).toBe("claude");
-      Object.assign(paseo.agents.get("agent-1")!, { modeId: "auto" });
-      paseo.fail("agent-1", "Usage limit reached. Try again in 3 hours.");
-      await manager.tick();
-      const [after] = await manager.list();
-      expect(after).toMatchObject({ id: run.id, current: { provider: "codex" } });
-      expect(paseo.created.at(-1)?.modeId).toBe("auto-review");
-    });
-
-    it("keeps the restrictive default when there is no documented equivalent", async () => {
-      use("claude", "primary");
-      use("codex", "auxiliary");
-      catalog = { ...catalog, providers: [withModes("claude", ["default", "bypassPermissions"]), withModes("codex", ["auto", "auto-review", "full-access"])] };
-      const manager = build();
-      await submit(manager);
-      Object.assign(paseo.agents.get("agent-1")!, { modeId: "bypassPermissions" });
-      paseo.fail("agent-1", "Usage limit reached. Try again in 3 hours.");
-      await manager.tick();
-      expect(paseo.created.at(-1)?.provider).toBe("codex");
-      expect(paseo.created.at(-1)?.modeId).toBeUndefined();
-    });
+    expect(run).toMatchObject({ status: "waiting_quota", current: { agentId: native.id, provider: "alpha" } });
+    expect(run.history.at(-1)?.note).toMatch(/handoff withheld/);
+    expect(paseo.created).toHaveLength(1);
   });
 
   it("reads a limit that arrives as the last reply of a finished turn, not as an error", async () => {

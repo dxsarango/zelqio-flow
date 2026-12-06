@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isolate } from "./isolation.mjs";
 
-const [, , sandbox, runId, git, version = "0.17.6", ...selection] = process.argv;
+const [, , sandbox, runId, git, version = "0.19.2", ...selection] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/delegation.mjs <sandbox> <run-id> <git.exe> [version] [D1 D2 …]");
 assert(selection.every(id => /^D[1-9]$/.test(id)));
 const probe = isolate(sandbox, runId, git, version, { delegation: true });
@@ -114,6 +114,13 @@ async function scenario(id, exercise) {
 
 try {
   probe.initialize();
+  // The workspace must be able to host work, as a real project's is: a Git repository with one commit. Without it every
+  // delegated task fails its environment preflight with `not_a_git_checkout`.
+  const workspace = (...args) => execFileSync(git, ["-C", probe.cwd, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { windowsHide: true });
+  workspace("init", "-q");
+  writeFileSync(join(probe.cwd, "README.md"), "fixture\n");
+  workspace("add", "README.md");
+  workspace("commit", "-q", "-m", "chore: fixture");
   output({ daemon: probe.start() });
   probe.checked("plugin", "install", fileURLToPath(new URL("./fixture/", import.meta.url)));
   probe.checked("plugin", "install", fileURLToPath(new URL("../../", import.meta.url)));
@@ -144,15 +151,17 @@ try {
       await scenario("D2", async () => {
         const rows = labels(await until(initial, rows => rows.length === 4 && rows.some(row => row.title === "dependent")));
         assert.equal(rows["writer-one"].status, "running");
-        assert.deepEqual([rows["writer-two"].status, rows.dependent.status], ["queued", "queued"]);
-        assert(!rows["writer-two"].current && !rows.dependent.current);
+        // In a Git repository each writer has its own worktree, so independent writers run side by side; only the task that depends on another waits.
+        assert.deepEqual([rows["writer-two"].status, rows.dependent.status], ["running", "queued"]);
+        assert(rows["writer-two"].current && !rows.dependent.current);
+        assert.notEqual(rows["writer-two"].gitPlan?.cwd, rows["writer-one"].gitPlan?.cwd);
         assert.deepEqual(rows.dependent.dependsOn, [rows["writer-one"].id]);
         assert(rows.reviewer.current);
         release("writer-one");
         const next = labels(await until(initial, rows => rows.filter(row => row.current).length === 4));
         assert.equal(next["writer-one"].status, "delivered");
         const deliveredAt = next["writer-one"].history.find(event => event.kind === "delivered").at;
-        assert(next["writer-two"].current.startedAt >= deliveredAt);
+        assert(next["writer-two"].current.startedAt < deliveredAt);
         assert(next.dependent.current.startedAt >= deliveredAt);
         release("writer-two");
         for (const row of Object.values(next)) {
@@ -208,6 +217,9 @@ try {
 
   await scenario("D5", async () => {
     await quota(95);
+    // D4 left the provider suspended. The plugin reads usage at most every 30 s, so the restored quota is not visible to
+    // routing until its next read: wait for it instead of racing the cache.
+    await delay(31_000);
     await settings(false);
     const run = await submit("bound");
     const { logs, sessionId } = await integrated(run);
@@ -298,7 +310,8 @@ try {
       clientMessageId: "d8-native-root", metadata: automaticMetadata,
     });
     const root = await nativeAgent(created.id);
-    assert.equal(root.provider, a, JSON.stringify(root.metadata));
+    // Automatic never moves the session to another provider: its permissions cannot be shown to carry over.
+    assert.equal(root.provider, b, JSON.stringify(root.metadata));
     const adopted = await until(list, rows => rows.some(row => row.current?.agentId === created.id));
     const first = adopted.find(row => row.current?.agentId === created.id);
     assert.equal(first.parentRunId, null);
@@ -329,28 +342,30 @@ try {
     assert.equal(roots.find(row => row.id === first.id).status, "delivered");
     assert.equal(children(await list(), secondVerdict.run.id).length, 1);
     assert.equal((await nativeAgent(created.id)).metadata["zelqio.run"], secondVerdict.run.id);
-    return { routed: a, runs: 2, verdicts: ["authoritative", "authoritative"], delegatedPerRun: 1, stamped: true };
+    return { provider: b, runs: 2, verdicts: ["authoritative", "authoritative"], delegatedPerRun: 1, stamped: true };
   });
 
-  // The owner switched Paseo tools off for a provider. A coordinator must not be routed to an agent that cannot coordinate.
+  // The owner switched Paseo tools off for the provider the person selected. Automatic must not move the session to
+  // another provider (its permissions cannot be shown to carry over) and must not offer tools the daemon withholds.
   await scenario("D9", async () => {
     await quota(95);
     await settings(true);
-    await api.config.patch({ providers: { [a]: { paseoTools: { enabled: false } } } });
+    await api.config.patch({ providers: { [b]: { paseoTools: { enabled: false } } } });
     try {
       const created = await api.agents.create({
-        config: { provider: `${a}/${a}-model` }, cwd: repository, prompt: "[[delegation:inspect]]",
+        config: { provider: `${b}/${b}-model` }, cwd: repository, prompt: "[[delegation:inspect]]",
         clientMessageId: "d9-tools-off", metadata: automaticMetadata,
       });
       const root = await nativeAgent(created.id);
       assert.equal(root.provider, b, JSON.stringify(root.metadata));
-      assert.equal(root.metadata["zelqio-flow.routing"].tools, "available");
-      const logs = await until(trace, rows => session(rows, created.id) && toolNames(rows, session(rows, created.id)));
-      assert.deepEqual(toolNames(logs, session(logs, created.id)), names);
+      assert.equal(root.metadata["zelqio-flow.routing"].status, "unrouted", JSON.stringify(root.metadata));
+      assert.equal(root.metadata["zelqio-flow.routing"].reason, "no_coordination_tools");
+      const logs = await until(trace, rows => session(rows, created.id) !== undefined);
+      assert.deepEqual(toolNames(logs, session(logs, created.id)) ?? [], []);
     } finally {
-      await api.config.patch({ providers: { [a]: { paseoTools: { enabled: true } } } });
+      await api.config.patch({ providers: { [b]: { paseoTools: { enabled: true } } } });
     }
-    return { skipped: a, routed: b, tools: names.length };
+    return { provider: b, routed: false, tools: 0 };
   });
 } finally {
   try {

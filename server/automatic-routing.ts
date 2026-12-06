@@ -7,7 +7,6 @@ import type { UsageSnapshot } from "../shared/usage";
 import { coordinationToolsAvailable, type DaemonToolsView } from "./coordination-tools";
 import { chooseEffort } from "./effort";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
-import { carryPermissionMode } from "./permission-continuity";
 import { resolveRoles } from "./roles";
 import { route } from "./router";
 
@@ -38,11 +37,17 @@ export interface RoutingDeps {
 
 /**
  * With Automatic switched on for a draft, the user has asked Zelqio Flow to choose. A native creation is a root session,
- * so it is routed as a coordinator (`orchestrator`, whatever candidates the owner configured for that role) unless a
- * role is named. This picks the best authorized model for the role whose provider can expose the coordination tools
- * and rewrites the creation request. Without the marker nothing is touched, so an explicit
- * choice made with Automatic off is never overridden. Any failure leaves the request exactly as it came: routing
- * must never block the creation of an agent.
+ * so it is routed as a coordinator (`orchestrator` and its `coordinate` capability, with the candidates the owner
+ * configured for that role) unless a role is named. This picks the best authorized model for the role on a provider
+ * whose coordination tools are confirmed available, and rewrites the creation request.
+ *
+ * The model changes only inside the provider the person selected. The native contract exposes a session's permissions
+ * as an opaque mode id and provider options, never as effective sandbox or approval behaviour, so no other provider
+ * can be shown to hold the same or less authorization (nor can its defaults be assumed restrictive). Moving across
+ * providers stays the person's own choice in the Composer; the original selection is kept and the note says why.
+ *
+ * Without the marker nothing is touched, so an explicit choice made with Automatic off is never overridden. Any
+ * failure leaves the request exactly as it came: routing must never block the creation of an agent.
  */
 export function automaticRouting(deps: RoutingDeps) {
   const clock = deps.clock ?? Date.now;
@@ -65,18 +70,19 @@ export function automaticRouting(deps: RoutingDeps) {
       const role = resolveRoles(rolesConfig).find(entry => entry.id === roleId);
       if (!role) return note({ status: "unrouted", reason: "unknown_role" });
       const decision = route({
-        catalog, settings, role, capability: role.capabilities[0],
+        catalog, settings, role, capability: role.capabilities.includes("coordinate") ? "coordinate" : role.capabilities[0],
         models: deriveModelFacts({ catalog, settings, usage, now: clock() }),
         allowUnknownQuota: true,
         continuity: request.config.model ? { provider: request.config.provider, model: request.config.model } : undefined,
       });
       if (!decision.selected) return note({ status: "unrouted", reason: "no_authorized_model" });
-      // An agent whose provider the owner switched Paseo tools off for cannot coordinate: skip it. Without a readable
-      // policy nothing is skipped, and the note says the availability was not verified.
-      const selected = tools ? decision.ranked.find(target => coordinationToolsAvailable(tools, target.provider)) : decision.selected;
+      const inProvider = decision.ranked.filter(target => target.provider === request.config.provider);
+      if (inProvider.length === 0) return note({ status: "unrouted", reason: "permission_not_transferable" });
+      // A provider the owner switched Paseo tools off for cannot coordinate. A policy that cannot be read confirms
+      // nothing: the choice is made anyway (creation is never blocked) and the note says the tools are unverified.
+      const selected = tools ? inProvider.find(target => coordinationToolsAvailable(tools, target.provider)) : inProvider[0];
       if (!selected) return note({ status: "unrouted", reason: "no_coordination_tools" });
 
-      const sameProvider = selected.provider === request.config.provider;
       const model = catalog.providers.find(provider => provider.id === selected.provider)?.models.find(entry => entry.id === selected.model);
       const thinking = request.config.thinkingOptionId;
       const thinkingValid = Boolean(thinking && model?.thinkingOptions.some(option => option.id === thinking));
@@ -85,18 +91,13 @@ export function automaticRouting(deps: RoutingDeps) {
       const effort = thinkingValid ? thinking : chooseEffort(model?.thinkingOptions ?? [], {
         complexity: settings.automaticEffort ?? "medium", strategy: settings.strategy, quotaLow: remaining !== null && remaining !== undefined && remaining <= 30,
       });
-      // A provider has its own modes, thinking levels and options. Keep them only where they still mean the same thing.
-      const { modeId: _mode, thinkingOptionId: _thinking, providerOptions: _options, ...rest } = request.config;
-      void _mode; void _thinking; void _options;
-      // The permission the person had chosen follows only where the target documents an equivalent one; otherwise the
-      // target keeps its own restrictive default and the note says so. Nothing here widens a permission.
-      const carry = carryPermissionMode({ provider: request.config.provider, modeId: request.config.modeId }, selected, catalog);
+      // The provider is the one the person selected, so its mode and options keep their meaning and stay as chosen.
+      const { thinkingOptionId: _thinking, ...rest } = request.config;
+      void _thinking;
       const config = {
         ...rest,
         provider: selected.provider,
         model: selected.model,
-        ...(carry.carried ? { modeId: carry.modeId } : {}),
-        ...(sameProvider && request.config.providerOptions !== undefined ? { providerOptions: request.config.providerOptions } : {}),
         ...(effort ? { thinkingOptionId: effort } : {}),
       };
       return {
@@ -107,7 +108,6 @@ export function automaticRouting(deps: RoutingDeps) {
           [ROUTING_METADATA_KEY]: {
             status: "routed", provider: selected.provider, model: selected.model, role: role.id,
             tools: tools ? "available" : "unverified",
-            ...(request.config.modeId ? { permission: carry.carried ? "carried" : carry.reason } : {}),
             at: clock(),
           },
         },

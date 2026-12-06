@@ -7,7 +7,7 @@ import { isolate } from "./isolation.mjs";
 
 // Recovery probe against a real, isolated Paseo daemon: native queue read, restart of a running coordinator whose
 // session projects as closed, bounded reopen and no duplicate agents. Synthetic providers only: no external inference.
-const [, , sandbox, runId, git, version = "0.19.1"] = process.argv;
+const [, , sandbox, runId, git, version = "0.19.2"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/recovery.mjs <sandbox> <run-id> <git.exe> [version]");
 const probe = isolate(sandbox, runId, git, version, { delegation: false, fixtureTools: false });
 const repository = fileURLToPath(new URL("../../", import.meta.url));

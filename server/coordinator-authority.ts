@@ -10,7 +10,7 @@ export interface AuthorityClaim {
 
 export type AuthorityVerdict =
   | { status: "authoritative"; epoch: number }
-  | { status: "unverified"; reason: "no_lease" | "invalid_lease" | "lease_expired" | "no_session_binding" }
+  | { status: "unverified"; reason: "no_lease" | "invalid_lease" | "lease_expired" | "no_session_binding" | "coordination_tools_unavailable" | "coordination_tools_unverified" }
   | { status: "revoked"; reason: "other_agent" | "newer_epoch" }
   | { status: "reconcile"; reason: "provider_switched" | "model_switched" | "session_replaced" };
 

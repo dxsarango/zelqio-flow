@@ -51,16 +51,16 @@ function text(children: ChildSummary[]): string {
  * recurse. Zelqio Flow chooses the model of every delegated task from the models the user authorized; the coordinator
  * names the work and its role, never a provider.
  */
-export function delegationTools(port: DelegationPort, prepare?: (agent: AgentToolContext["agent"]) => Promise<void>): AgentToolDefinition[] {
-  // `prepare` runs before every call, so a coordinator whose turn has just started is bound to its run even when it
-  // calls a tool before the turn hook has finished. It must be idempotent and must never throw.
-  const withPrepare = (tools: AgentToolDefinition[]): AgentToolDefinition[] => prepare
+export function delegationTools(port: DelegationPort, settle?: (agent: AgentToolContext["agent"]) => Promise<void>): AgentToolDefinition[] {
+  // `settle` runs before every call. It may only wait for work a native event already started (the admission of the
+  // turn this call belongs to); it never admits, adopts or reconciles anything, so a read-only tool stays read-only.
+  const withSettle = (tools: AgentToolDefinition[]): AgentToolDefinition[] => settle
     ? tools.map(tool => ({ ...tool, async execute(input, context) {
-      await prepare(context.agent).catch(() => undefined);
+      await settle(context.agent).catch(() => undefined);
       return tool.execute(input, context);
     } }))
     : tools;
-  return withPrepare([
+  return withSettle([
     defineAgentTool({
       name: "zelqio_delegate",
       title: "Delegate a task",
