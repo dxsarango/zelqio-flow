@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import { AttemptJournal } from "../server/attempt-journal";
-import { delegationTools, type ChildSummary } from "../server/delegation-tools";
+import { delegationTools, type ChildSummary, type DelegationPort } from "../server/delegation-tools";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 import { runsState, type RunRecord } from "../shared/runs";
@@ -556,5 +556,32 @@ describe("delegation to native agents", () => {
       expect((await guarded.authority(agentId)).environment).toEqual({ status: "ready", recoverable: 3 });
       await expect(guarded.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
     });
+  });
+});
+
+describe("coordinator tools wait for a pending native admission, never create one", () => {
+  const port: DelegationPort = {
+    delegate: async () => ({ id: "t", title: "t", status: "queued" as const }),
+    children: async () => [],
+    cancel: async () => ({ id: "t", title: "t", status: "cancelled" as const }),
+    recordReview: async () => ({ independent: true }),
+    authority: async () => ({ verdict: { status: "authoritative", epoch: 1 }, run: null, environment: null }),
+  };
+  const context = { agent: { id: "agent-1" }, paseo: {}, signal: new AbortController().signal } as unknown as AgentToolContext;
+  const tool = (tools: AgentToolDefinition[], name: string) => tools.find(entry => entry.name === name)!;
+
+  it("waits on the hook before every tool, with the calling agent", async () => {
+    const seen: string[] = [];
+    const tools = delegationTools(port, async agent => { seen.push(agent.id); });
+    for (const entry of tools) await Promise.resolve(entry.execute({}, context)).catch(() => undefined);
+    expect(seen).toHaveLength(tools.length);
+    expect(new Set(seen)).toEqual(new Set(["agent-1"]));
+  });
+
+  it("still serves the call when the wait fails", async () => {
+    const tools = delegationTools(port, async () => { throw new Error("store busy"); });
+    const result = await tool(tools, "zelqio_authority").execute({}, context);
+    expect(result.isError).not.toBe(true);
+    expect(result.text).toContain("authoritative");
   });
 });

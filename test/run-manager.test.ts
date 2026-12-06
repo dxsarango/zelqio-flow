@@ -1002,11 +1002,14 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo" })).id).toBe(adopted.id);
     expect(await manager.list()).toHaveLength(1);
 
+    // A native session keeps the permissions its owner chose in Paseo, which a replacement cannot be shown to hold:
+    // its limit makes it wait, with the reason recorded, instead of handing it to another provider.
     paseo.fail(native.id, "Usage limit reached. Try again in 3 hours.");
     await manager.tick();
     const [run] = await manager.list();
-    expect(run.current?.provider).toBe("beta");
-    expect(paseo.created.at(-1)?.prompt).toContain("Refactor the parser");
+    expect(run).toMatchObject({ status: "waiting_quota", current: { agentId: native.id, provider: "alpha" } });
+    expect(run.history.at(-1)?.note).toMatch(/handoff withheld/);
+    expect(paseo.created).toHaveLength(1);
   });
 
   it("reads a limit that arrives as the last reply of a finished turn, not as an error", async () => {

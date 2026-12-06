@@ -2177,6 +2177,14 @@
           "date": "2026-12-06",
           "notes": "PR 181 fusionado en main como c55aa41 tras aprobación visual del propietario y textos compactos EN/ES. Actualización de la instalación habitual preparada en docs/COMPATIBILITY.md; sin aplicar.",
           "limitations": "Móvil, tema claro y ES no observados visualmente. Confirmación de cambios de configuración de Git en la UI pendiente."
+        },
+        {
+          "kind": "change",
+          "command": "node poc/e2e/delegation.mjs <aislado 0.19.2> (D1-D9); node poc/e2e/run.mjs <aislado 0.19.2> S1-S8 por escenario; tsc; eslint; vitest run",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "PR 183, segunda iteración tras revisión de Codex no apta sobre 4471da4. Identidad lógica de coordinación (coordinationId + cadena de runs por turno nativo), admisión solo por evento nativo con turnId y estado efectivo del agente, consultas sin escritura, política de herramientas revalidada, selección de coordinador solo con herramientas confirmadas, mismo proveedor sin traslado de permisos (relevo nativo retenido con motivo), resultado leído del turno correcto, reserva liberada si falla el guardado. Paralelismo de trabajadores conservado. Base Paseo 0.19.2 (SDK idéntico a 0.19.1) y política permanente pre-1.0 en docs/COMPATIBILITY.md. Arnés: workspace Git, D1-D9 completos. Ver docs/evidence/S06-T05-automatic-root-activation.md.",
+          "limitations": "Proveedores sintéticos; sin Composer en pantalla ni proveedores reales. S3-S8 en una sola tanda fallan tras S2 por la caché de uso de 30 s (cada escenario pasa aislado; no reproducido sobre main). npm run check completo falla localmente solo por .authority-work/.refs/lifecycle.d.ts, fichero local excluido de Git y ausente en CI. Pendiente revisión independiente focalizada de Codex; no fusionar antes de un veredicto favorable. Instalación habitual y daemon sin actualizar (requiere daemon >= 0.19.2)."
         }
       ],
       "owner": "orchestrator",

@@ -188,6 +188,14 @@ export const runRecord = z.strictObject({
   reviews: z.array(runReview).max(8).optional(),
   /** Baseline of the checkout of an agent created natively and adopted, so its changes can be attributed to the run. */
   adopted: runAdoption.optional(),
+  /**
+   * The logical identity of a coordination that spans several native turns of one agent: the id of its first run. Only
+   * a native Automatic root has one. Each run of the chain keeps its own lease and epoch; the chain only lets children,
+   * results and reviews of earlier runs stay readable and referable, and it ties new turns to the one coordinating agent.
+   */
+  coordinationId: reference.optional(),
+  /** Native turn ids this run has admitted (newest last, bounded). A turn event already listed is never admitted twice. */
+  turns: z.array(z.string().min(1).max(200)).max(16).optional(),
   /** Set while the agent reports running but has made no progress for a long time. Cleared when progress resumes. */
   stall: z.strictObject({ lastProgressAt: epoch }).optional(),
   /**

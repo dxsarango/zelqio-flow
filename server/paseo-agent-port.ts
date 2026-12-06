@@ -3,7 +3,7 @@ import { relative, isAbsolute, sep } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { AgentPort, AgentSnapshot } from "./run-manager";
 
-type TimelineEntry = { item?: { type?: string; text?: string; name?: string } };
+type TimelineEntry = { turnId?: string; item?: { type?: string; text?: string; name?: string } };
 
 function entriesOf(payload: unknown): TimelineEntry[] {
   const entries = (payload as { entries?: unknown } | null)?.entries;
@@ -84,6 +84,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         model: typeof agent.model === "string" && agent.model ? agent.model : undefined,
         // A provider without persistence has no session id: the agent id stands in, so only a provider change is detectable.
         sessionId: typeof agent.persistence?.sessionId === "string" && agent.persistence.sessionId ? agent.persistence.sessionId : `agent:${agentId}`,
+        activeTurnId: typeof agent.activeTurn?.turnId === "string" && agent.activeTurn.turnId ? agent.activeTurn.turnId : null,
         status: agent.status,
         lastError: typeof agent.lastError === "string" && agent.lastError ? agent.lastError : null,
         pendingPermissions: agent.pendingPermissions?.length ?? 0,
@@ -128,9 +129,12 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       }
     },
 
-    async lastReply(agentId) {
+    async lastReply(agentId, turnId) {
       const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 40 });
-      const replies = entriesOf(page).map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
+      const entries = entriesOf(page);
+      // With a turn id only that turn's entries count. A page that carries no turn ids at all keeps the older behaviour.
+      const scoped = turnId && entries.some(entry => entry.turnId !== undefined) ? entries.filter(entry => entry.turnId === turnId) : entries;
+      const replies = scoped.map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
       return replies.length ? (replies[replies.length - 1]?.text ?? null) : null;
     },
 

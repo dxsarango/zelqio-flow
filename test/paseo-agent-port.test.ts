@@ -94,3 +94,19 @@ it("reopens a closed session through the native reload", async () => {
   await paseoAgentPort(() => api).reopen!("agent-1");
   expect(reload).toHaveBeenCalledTimes(1);
 });
+
+it("reads the reply of the requested turn, never an earlier or later one", async () => {
+  const entry = (turnId: string, text: string) => ({ turnId, item: { type: "assistant_message", text } });
+  const refetch = vi.fn(async () => ({ entries: [entry("t1", "first"), entry("t2", "second"), entry("t1", "first, later")] }));
+  const api = { agents: { ref: () => ({ timeline: { refetch } }) } } as unknown as PaseoApi;
+  const port = paseoAgentPort(() => api);
+  expect(await port.lastReply("agent-1", "t1")).toBe("first, later");
+  expect(await port.lastReply("agent-1", "t2")).toBe("second");
+  expect(await port.lastReply("agent-1", "t3")).toBeNull();
+});
+
+it("exposes the turn in progress as Paseo reports it", async () => {
+  const refresh = vi.fn(async () => ({ agent: { status: "running", activeTurn: { turnId: "t7" }, persistence: { provider: "fixture-a" }, archivedAt: null } }));
+  const api = { agents: { ref: () => ({ refresh }) } } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => api).snapshot("agent-1")).toMatchObject({ activeTurnId: "t7" });
+});
