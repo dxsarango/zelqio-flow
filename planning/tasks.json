@@ -2159,6 +2159,15 @@
           "date": "2026-12-05",
           "notes": "Cada inicio de run registra en history la decisión real del router (estrategia, candidatos, exclusiones por motivo: financiación, disponibilidad, cuota, capacidad, rol). Sin motivo inventado si el destino no pasó por el router (aprobado por el propietario o forzado).",
           "limitations": "Solo cubre inicios nuevos; los runs previos no tienen traza."
+        },
+        {
+          "kind": "local",
+          "command": "node poc/e2e/composer-preview.mjs (daemon 0.19.1 aislado) + Chrome headless 1400x900",
+          "result": "PASS",
+          "sha": "e13545e",
+          "date": "2026-12-05",
+          "notes": "Siete estados sintéticos del indicador renderizados como control nativo compacto en la fila existente; detalle bajo demanda. Documentado en docs/evidence/S06-T05-composer-visual-review.md.",
+          "limitations": "Móvil, tema claro y ES no observados. Pendiente aprobación visual del propietario ligada al SHA."
         }
       ],
       "owner": "orchestrator",

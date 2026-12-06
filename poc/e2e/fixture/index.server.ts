@@ -100,7 +100,7 @@ function fixtureProvider(
                 }
                 const gate = /\[\[hold:([a-z-]+)\]\]/.exec(text)?.[1];
                 if (gate && !text.startsWith("You are continuing a task")) {
-                  const deadline = Date.now() + 45_000;
+                  const deadline = Date.now() + (Number(process.env.ZELQIO_FIXTURE_HOLD_MS) || 45_000);
                   while (!released(gate)) {
                     if (Date.now() >= deadline) throw new Error(`Fixture gate timed out: ${gate}`);
                     await delay(50, undefined, { signal });

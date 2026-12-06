@@ -68,7 +68,7 @@ function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProp
       : tone === "warning" ? theme.colors.statusWarning : theme.colors.statusDanger;
   const icon = useMemo(() => function ToneIcon({ size }: PluginIconProps) { return <Icon icon={zelqioMark} size={size} color={color} />; }, [color]);
   const detail = [
-    state?.provider && state.model ? `${state.provider} / ${state.model}` : null,
+    state?.model ?? null,
     state?.epoch !== null && state?.epoch !== undefined ? t("session.epoch", { epoch: String(state.epoch) }) : null,
     state?.reason ?? null,
   ].filter(Boolean).join(" · ");

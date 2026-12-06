@@ -42,7 +42,8 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
     DO_NOT_TRACK: "1",
     ZELQIO_E2E_FIXTURE: fixture,
     ZELQIO_FLOW_HOME: join(home, "zelqio-state"),
-    ZELQIO_TICK_MS: "1000",
+    ZELQIO_TICK_MS: process.env.ZELQIO_PREVIEW_TICK_MS ?? "1000",
+    ...(process.env.ZELQIO_FIXTURE_HOLD_MS ? { ZELQIO_FIXTURE_HOLD_MS: process.env.ZELQIO_FIXTURE_HOLD_MS } : {}),
     ZELQIO_RECHECK_MS: "500",
     ZELQIO_DEFAULT_WAIT_MS: "1000",
   };
