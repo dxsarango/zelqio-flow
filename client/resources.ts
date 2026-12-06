@@ -164,8 +164,8 @@ export const resources = {
     title: "Zelqio Flow",
     orchestration: {
       title: "Orchestration",
-      control: "Orchestration · {{mode}}",
-      disabled: "Disabled",
+      control: "Zelqio · {{mode}}",
+      disabled: "Off",
       automatic: "Automatic",
       hintDisabled: "Turn on Automatic and Zelqio Flow chooses the provider, model and reasoning level among the ones you authorized when you send.",
       hintAutomatic: "Zelqio Flow chooses the provider, model and reasoning level when you send. Turn it off to keep your own choice.",
@@ -183,6 +183,15 @@ export const resources = {
       active: "Zelqio: active with authority",
       waitingQuota: "Zelqio: waiting for quota",
       finished: "Zelqio: finished",
+      short: {
+        checking: "Checking",
+        unknown: "Unknown",
+        unmanaged: "Unmanaged",
+        unconfirmed: "Unconfirmed",
+        active: "Active",
+        waitingQuota: "Waiting quota",
+        finished: "Finished",
+      },
       epoch: "epoch {{epoch}}",
     },
     resources: {
@@ -676,8 +685,8 @@ export const resources = {
     title: "Zelqio Flow",
     orchestration: {
       title: "Orquestación",
-      control: "Orquestación · {{mode}}",
-      disabled: "Desactivada",
+      control: "Zelqio · {{mode}}",
+      disabled: "Desactivado",
       automatic: "Automática",
       hintDisabled: "Activa Automatic y Zelqio Flow elige el proveedor, el modelo y el nivel de razonamiento entre los que autorizaste al enviar.",
       hintAutomatic: "Zelqio Flow elige el proveedor, el modelo y el nivel de razonamiento al enviar. Desactívalo para conservar tu elección.",
@@ -695,6 +704,15 @@ export const resources = {
       active: "Zelqio: activa con autoridad",
       waitingQuota: "Zelqio: esperando cuota",
       finished: "Zelqio: finalizada",
+      short: {
+        checking: "Comprobando",
+        unknown: "Desconocido",
+        unmanaged: "No gestionado",
+        unconfirmed: "Sin confirmar",
+        active: "Activo",
+        waitingQuota: "Esperando cuota",
+        finished: "Finalizado",
+      },
       epoch: "época {{epoch}}",
     },
     resources: {

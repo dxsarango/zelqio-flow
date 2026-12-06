@@ -48,19 +48,20 @@ function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProp
 
   const state: SessionState | null = runId === null ? null : query.data ?? null;
   let label = t("session.unmanaged");
+  let short = t("session.short.unmanaged");
   let tone: Tone = "muted";
   if (runId !== null && query.isError) {
-    label = t("session.unknown"); tone = "warning";
+    label = t("session.unknown"); short = t("session.short.unknown"); tone = "warning";
   } else if (runId !== null && state === null) {
-    label = t("session.checking");
+    label = t("session.checking"); short = t("session.short.checking");
   } else if (runId === null && intent === "automatic") {
-    label = t("session.linkedUnstamped"); tone = "warning";
+    label = t("session.linkedUnstamped"); short = t("session.short.unconfirmed"); tone = "warning";
   } else if (state !== null) {
     switch (state.status) {
-      case "active": label = t("session.active"); tone = toneOf[state.authority]; break;
-      case "waiting_quota": label = t("session.waitingQuota"); tone = "warning"; break;
-      case "finished": label = t("session.finished"); break;
-      case "linked": label = t("session.linked"); tone = toneOf[state.authority]; break;
+      case "active": label = t("session.active"); short = t("session.short.active"); tone = toneOf[state.authority]; break;
+      case "waiting_quota": label = t("session.waitingQuota"); short = t("session.short.waitingQuota"); tone = "warning"; break;
+      case "finished": label = t("session.finished"); short = t("session.short.finished"); break;
+      case "linked": label = t("session.linked"); short = t("session.short.unconfirmed"); tone = toneOf[state.authority]; break;
     }
   }
   const color = tone === "muted" ? theme.colors.foregroundMuted
@@ -76,7 +77,7 @@ function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProp
   // It offers a single option equal to the current value, so it is read-only: nothing here writes.
   return (
     <Select
-      title={label}
+      title={`Zelqio · ${short}`}
       icon={icon}
       value="state"
       options={[{ value: "state", label, ...(detail ? { description: detail } : {}) }]}

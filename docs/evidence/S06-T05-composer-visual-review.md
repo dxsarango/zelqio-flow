@@ -29,3 +29,20 @@ Conversaciones sintéticas (workspace `composer-states`). Los títulos de «Acti
 - Móvil: la emulación a 390 px no completó la reconexión del cliente web headless, así que el diseño móvil no se observó. Paseo mueve los controles al panel de desbordamiento cuando falta espacio; falta confirmarlo.
 - Tema claro y otros temas de Paseo; ES (cubierto solo por pruebas de claves i18n).
 - La traza del router en la pestaña Eventos del inspector no se vio renderizada.
+
+## Aprobación y textos compactos
+
+El propietario aprobó visualmente el indicador (icono, ubicación, desplegable y solo lectura) y fijó textos compactos sin nueva revisión visual. El control muestra `Zelqio · <estado>`; la explicación completa y el detalle siguen en el desplegable.
+
+| Estado | EN | ES |
+| --- | --- | --- |
+| Activa con autoridad | Active | Activo |
+| Esperando cuota | Waiting quota | Esperando cuota |
+| Vinculada sin autoridad verificada / sin confirmar | Unconfirmed | Sin confirmar |
+| Estado no disponible | Unknown | Desconocido |
+| Finalizada | Finished | Finalizado |
+| No gestionada | Unmanaged | No gestionado |
+| Comprobando | Checking | Comprobando |
+| Borrador con orquestación desactivada | Zelqio · Off | Zelqio · Desactivado |
+
+«Vinculada» y «sin confirmar» comparten etiqueta compacta; el desplegable conserva su explicación distinta.
