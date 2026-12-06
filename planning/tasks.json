@@ -2177,6 +2177,14 @@
           "date": "2026-12-06",
           "notes": "PR 181 fusionado en main como c55aa41 tras aprobación visual del propietario y textos compactos EN/ES. Actualización de la instalación habitual preparada en docs/COMPATIBILITY.md; sin aplicar.",
           "limitations": "Móvil, tema claro y ES no observados visualmente. Confirmación de cambios de configuración de Git en la UI pendiente."
+        },
+        {
+          "kind": "change",
+          "command": "node poc/e2e/delegation.mjs <aislado 0.19.1> D8 D9; node poc/e2e/run.mjs <aislado 0.19.1> S5; npm run check",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Raíz Automatic nativa: enrutada como orchestrator solo sobre proveedores cuya política del daemon permite las herramientas, run y lease propios por turno, sello zelqio.run, authoritative en dos turnos, una delegación por run; permisos trasladados solo a modos equivalentes (creación y relevo); fallos de adopción registrados. Línea base D8 y D9 reproducen la incidencia. Ver docs/evidence/S06-T05-automatic-root-activation.md.",
+          "limitations": "Proveedores sintéticos; sin Composer en pantalla ni proveedores reales. D1-D7 de delegation.mjs fallan en main por not_a_git_checkout (anterior a este cambio). Pendiente revisión independiente de Codex y visibilidad del indicador (limitación del SDK documentada)."
         }
       ],
       "owner": "orchestrator",

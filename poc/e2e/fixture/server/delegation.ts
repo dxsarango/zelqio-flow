@@ -82,6 +82,12 @@ export async function coordinate(scenario: string, request: Request, trace: Trac
     case "restart":
       await assign("restart-child", "[[hold:restart-child]] [[short-limit]]", "developer");
       break;
+    case "authority":
+      // A native Automatic root reads its own authority, delegates once and reads the list back.
+      await call("zelqio_authority", {});
+      await assign("review-one", "Review the patch", "reviewer");
+      await call("zelqio_status", {});
+      break;
     case "inspect":
       break;
     default:

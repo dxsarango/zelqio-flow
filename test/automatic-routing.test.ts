@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { automaticRouting, ROUTING_METADATA_KEY, type CreationRequest } from "../server/automatic-routing";
+import { daemonToolsView } from "../server/coordination-tools";
 import { orchestrationMetadataPatch } from "../shared/orchestration";
 import type { ProviderCatalogData } from "../shared/providers";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
@@ -34,7 +35,7 @@ describe("automatic routing at creation", () => {
     expect(result.config).toMatchObject({ provider: "alpha", model: "alpha-model", thinkingOptionId: "high" });
     expect(result.config.modeId).toBeUndefined();
     expect(result.config.providerOptions).toBeUndefined();
-    expect(result.metadata?.[ROUTING_METADATA_KEY]).toEqual({ status: "routed", provider: "alpha", model: "alpha-model", at: 42 });
+    expect(result.metadata?.[ROUTING_METADATA_KEY]).toEqual({ status: "routed", provider: "alpha", model: "alpha-model", role: "orchestrator", tools: "unverified", permission: "no_equivalent", at: 42 });
   });
 
   it("keeps mode and options when the provider does not change", async () => {
@@ -62,5 +63,60 @@ describe("automatic routing at creation", () => {
     const result = await make(settings({ alpha: { use: "primary", funding: "consumption" } }, { consumptionOptIn: true }))(request());
     expect(result.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ status: "unrouted" });
     expect(result.config.provider).toBe("beta");
+  });
+
+  describe("a coordinator root", () => {
+    const roles = (candidates: Array<{ provider: string; model?: string }>) => ({ overrides: { orchestrator: { candidates, preferOrder: true }, developer: { candidates: [{ provider: "beta" }] } } });
+    const both = settings({ alpha: { use: "primary", funding: "subscription" }, beta: { use: "auxiliary", funding: "free" } });
+    const build = (extra: Partial<Parameters<typeof automaticRouting>[0]> = {}) => automaticRouting({
+      readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => both, clock: () => 42,
+      readRoles: async () => roles([{ provider: "alpha" }]), ...extra,
+    });
+
+    it("is routed with the owner's orchestrator preference, not the developer one", async () => {
+      const result = await build()(request());
+      expect(result.config).toMatchObject({ provider: "alpha" });
+      expect(result.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ role: "orchestrator" });
+      // The implementation role keeps its own preference.
+      expect((await build()(request(), "developer")).config).toMatchObject({ provider: "beta" });
+    });
+
+    it("skips a provider whose Paseo tools the owner switched off", async () => {
+      const tools = daemonToolsView({ mcp: { injectIntoAgents: true }, providers: { alpha: { paseoTools: { enabled: false } } } });
+      const result = await build({ readTools: async () => tools, readRoles: async () => roles([{ provider: "alpha" }, { provider: "beta" }]) })(request({ config: { provider: "alpha", model: "alpha-model" } }));
+      expect(result.config).toMatchObject({ provider: "beta" });
+      expect(result.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ status: "routed", tools: "available" });
+    });
+
+    it("leaves the request alone and says why when no authorized provider can coordinate", async () => {
+      const tools = daemonToolsView({ tools: { enabled: false } });
+      const original = request();
+      const result = await build({ readTools: async () => tools })(original);
+      expect(result.config).toMatchObject({ provider: "beta", model: "beta-model" });
+      expect(result.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ status: "unrouted", reason: "no_coordination_tools" });
+    });
+
+    it("does not block routing when the tool policy cannot be read, and says it is unverified", async () => {
+      const result = await build({ readTools: async () => { throw new Error("config unavailable"); } })(request());
+      expect(result.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ status: "routed", tools: "unverified" });
+    });
+
+    it("carries the permission the person had only where the target has an equivalent", async () => {
+      const claudeCatalog: ProviderCatalogData = {
+        ...catalog,
+        providers: ["claude", "codex"].map(id => ({ ...catalog.providers[0], id, label: id, models: [{ ...catalog.providers[0].models[0], id: `${id}-model` }], modes: id === "codex" ? [{ id: "auto-review", label: "Auto-review" }] : [{ id: "auto", label: "Auto mode" }] })),
+      };
+      const route = automaticRouting({
+        readCatalog: async () => claudeCatalog, readUsage: async () => null, clock: () => 42,
+        readSettings: async () => settings({ claude: { use: "primary", funding: "subscription" }, codex: { use: "primary", funding: "subscription" } }),
+        readRoles: async () => roles([{ provider: "codex" }, { provider: "claude" }]),
+      });
+      const moved = await route(request({ config: { provider: "claude", model: "claude-model", modeId: "auto" } }));
+      expect(moved.config).toMatchObject({ provider: "codex", modeId: "auto-review" });
+      expect(moved.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ permission: "carried" });
+      const bypass = await route(request({ config: { provider: "claude", model: "claude-model", modeId: "bypassPermissions" } }));
+      expect(bypass.config.modeId).toBeUndefined();
+      expect(bypass.metadata?.[ROUTING_METADATA_KEY]).toMatchObject({ permission: "no_equivalent" });
+    });
   });
 });

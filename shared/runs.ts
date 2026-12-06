@@ -157,6 +157,8 @@ export const runRecord = z.strictObject({
     reason: z.enum(["quota", "agent_lost", "interrupted"]),
     fromAgentId: reference,
     fromEpoch: z.number().int().nonnegative(),
+    /** The permission mode the previous agent ran in, when Paseo reported it. Only an equivalent mode ever follows it. */
+    fromMode: z.string().min(1).max(64).optional(),
     target: z.strictObject({ provider: z.string().min(1), model: z.string().min(1) }),
     prompt: z.string().min(1).max(100_000),
   }).optional(),

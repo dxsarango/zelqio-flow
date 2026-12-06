@@ -15,6 +15,7 @@ import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
 import type { ModelAvailability } from "./local-availability";
 import { classifyFailure, limitFromReply, redactSecrets } from "./quota-signal";
+import { carryPermissionMode } from "./permission-continuity";
 import { resolveRoles } from "./roles";
 import { heldForOwner, localGrant, localScopeDigest, LOCAL_AUTHORIZATION_TTL_MS, MAX_OPEN_LOCAL_PROPOSALS } from "./local-authorization";
 import { checkLocalPolicyPaths, localPolicyRevision, resolveLocalPolicy, type LocalPolicyUsage } from "./local-policy";
@@ -48,6 +49,8 @@ export interface AgentSnapshot {
   archived: boolean;
   /** Paseo has a persisted session that can be reopened for this agent. */
   restorable: boolean;
+  /** The permission mode the agent runs in, when Paseo reports it. */
+  modeId?: string | null;
   /** When the user last wrote to the agent, in epoch milliseconds. Used to notice that a person took over. */
   lastUserMessageAt: number | null;
   /** When Paseo last updated the agent, in epoch milliseconds. Absent when the source cannot say. */
@@ -168,6 +171,15 @@ const writes = (run: RunRecord): boolean => WRITERS.has(run.capability) && run.l
 const sameTarget = (a: RoutingTarget, b: RoutingTarget): boolean => a.provider === b.provider && a.model === b.model;
 const LOCAL_RESTRICTED = "The task is restricted to local inference and no authorization remains.";
 const TERMINAL = new Set<RunRecord["status"]>(["delivered", "failed", "cancelled"]);
+
+/**
+ * The root run of an agent: the live one, else the most recent. An agent that coordinates several turns of one
+ * conversation has one run per turn, and only the last can be live.
+ */
+export function rootRunOf<T extends RunRecord>(runs: readonly T[], agentId: string): T | undefined {
+  const own = runs.filter(run => run.parentRunId === null && run.current?.agentId === agentId);
+  return own.find(run => !TERMINAL.has(run.status)) ?? own.reduce<T | undefined>((latest, run) => (!latest || run.createdAt >= latest.createdAt ? run : latest), undefined);
+}
 const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
 const DEFAULT_STALL_MS = 45 * 60_000;
@@ -438,10 +450,15 @@ export class RunManager {
    * Brings an agent that Paseo already created (for example from the native New Agent screen with Automatic on) under
    * the same coordination as a submitted request: its limits are handled, its answer is delivered.
    */
-  adopt(input: { agentId: string; provider: string; model: string; cwd: string; prompt?: string; role?: string }): Promise<RunRecord> {
+  adopt(input: { agentId: string; provider: string; model: string; cwd: string; prompt?: string; role?: string; continuation?: boolean }): Promise<RunRecord> {
     return this.exclusive(async () => {
-      const existing = (await this.list()).find(run => run.current?.agentId === input.agentId);
-      if (existing) return existing;
+      const runs = await this.list();
+      const existing = rootRunOf(runs, input.agentId);
+      if (existing) {
+        // A terminal run is never reopened. A later turn of a session that finished cleanly is a new run with its own
+        // lease and epoch; a session that failed, was cancelled or was taken over stays as it ended.
+        if (!input.continuation || existing.status !== "delivered") return existing;
+      }
       const now = this.clock();
       const prompt = input.prompt ?? (await this.deps.port.firstUserMessage(input.agentId).catch(() => null)) ?? ADOPTED_PROMPT;
       const id = `run-${randomUUID()}`;
@@ -534,7 +551,7 @@ export class RunManager {
    * run by every tick and agent update) has not yet re-confirmed it.
    */
   async authority(agentId: string): Promise<AuthorityReport> {
-    const root = (await this.storedRuns()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+    const root = rootRunOf(await this.storedRuns(), agentId);
     if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
     const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
     return this.report(root, snapshot, true);
@@ -571,7 +588,7 @@ export class RunManager {
    */
   reconcileRoot(agentId: string): Promise<AuthorityReport> {
     return this.exclusive(async () => {
-      const root = (await this.list()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+      const root = rootRunOf(await this.list(), agentId);
       if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
       const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
       const rebound = await this.rebindRoot(root, snapshot);
@@ -1143,6 +1160,9 @@ export class RunManager {
       if (run.local?.operations === "write_worktree" && !working.gitPlan?.cwd) throw new Error("A local run that writes needs its own worktree.");
       const modeId = run.local?.operations === "read_only" ? "plan"
         : !run.local && working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(providerModes) : undefined;
+      // A replacement keeps the permission the person had chosen only where the target has an equivalent mode.
+      const carried = modeId === undefined && !run.local && recorded?.fromMode && run.current
+        ? carryPermissionMode({ provider: run.current.provider, modeId: recorded.fromMode }, target, ctx.catalog) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
       const agentInput: CreateAgentInput = {
@@ -1156,7 +1176,7 @@ export class RunManager {
         metadata: { "zelqio.run": run.id, "zelqio.attempt": String(attempt), ...(run.parentRunId ? { "zelqio.parent": run.parentRunId } : {}), ...(run.local ? { "zelqio.local": "1" } : {}) },
         ...(parentAgentId ? { parentAgentId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
-        ...(modeId ? { modeId } : {}),
+        ...(modeId ? { modeId } : carried?.carried ? { modeId: carried.modeId } : {}),
       };
       let startedAt = this.clock();
       const policyLocal = working.local?.policyId ? working.local : undefined;
@@ -1601,10 +1621,12 @@ export class RunManager {
 
   /** Records the replacement chosen for a quota handoff before the new agent is created, so a restart cannot lose or change it. */
   private async prepareHandoff(run: RunRecord, prompt: string, target: RoutingTarget, reason: "quota" | "agent_lost" = "quota"): Promise<RunRecord> {
+    // Best effort: an unreadable mode is simply not carried, so the replacement starts with its own restrictive default.
+    const fromMode = (await this.deps.port.snapshot(run.current!.agentId).catch(() => null))?.modeId ?? undefined;
     const prepared: RunRecord = {
       ...run,
       handoff: {
-        key: `${run.id}-a${run.attempts + 1}`, reason, fromAgentId: run.current!.agentId, fromEpoch: run.attempts,
+        key: `${run.id}-a${run.attempts + 1}`, reason, fromAgentId: run.current!.agentId, fromEpoch: run.attempts, ...(fromMode ? { fromMode } : {}),
         target: { provider: target.provider, model: target.model }, prompt,
       },
     };

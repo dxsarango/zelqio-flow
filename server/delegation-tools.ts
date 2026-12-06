@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { defineAgentTool, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { capability } from "../shared/roles";
 import type { AuthorityReport } from "./run-manager";
 
@@ -51,8 +51,16 @@ function text(children: ChildSummary[]): string {
  * recurse. Zelqio Flow chooses the model of every delegated task from the models the user authorized; the coordinator
  * names the work and its role, never a provider.
  */
-export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
-  return [
+export function delegationTools(port: DelegationPort, prepare?: (agent: AgentToolContext["agent"]) => Promise<void>): AgentToolDefinition[] {
+  // `prepare` runs before every call, so a coordinator whose turn has just started is bound to its run even when it
+  // calls a tool before the turn hook has finished. It must be idempotent and must never throw.
+  const withPrepare = (tools: AgentToolDefinition[]): AgentToolDefinition[] => prepare
+    ? tools.map(tool => ({ ...tool, async execute(input, context) {
+      await prepare(context.agent).catch(() => undefined);
+      return tool.execute(input, context);
+    } }))
+    : tools;
+  return withPrepare([
     defineAgentTool({
       name: "zelqio_delegate",
       title: "Delegate a task",
@@ -96,7 +104,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_authority",
       title: "Coordinator authority",
-      description: "Read whether this session is the confirmed coordinator of its run (authoritative, unverified, revoked or reconcile) and whether its checkout can host work. Changes nothing.",
+      description: "Read whether this session is the confirmed coordinator of its run (authoritative, unverified, revoked or reconcile) and whether its checkout can host work. Never reopens a finished run and grants no permission.",
       input: z.strictObject({}),
       async execute(_input, { agent }) {
         try {
@@ -150,5 +158,5 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
         }
       },
     }),
-  ];
+  ]);
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -7,12 +8,12 @@ import { isolate } from "./isolation.mjs";
 
 const [, , sandbox, runId, git, version = "0.17.6", ...selection] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/delegation.mjs <sandbox> <run-id> <git.exe> [version] [D1 D2 …]");
-assert(selection.every(id => /^D[1-7]$/.test(id)));
+assert(selection.every(id => /^D[1-9]$/.test(id)));
 const probe = isolate(sandbox, runId, git, version, { delegation: true });
 const a = "fixture-a";
 const b = "fixture-b";
 const terminal = new Set(["delivered", "failed", "cancelled"]);
-const names = ["zelqio_cancel", "zelqio_delegate", "zelqio_status", "zelqio_wait"];
+const names = ["zelqio_authority", "zelqio_cancel", "zelqio_delegate", "zelqio_review", "zelqio_status", "zelqio_wait"];
 const reportText = "The delegated tasks finished.";
 const resumeText = "The usage limit was restored.";
 let client;
@@ -138,7 +139,7 @@ try {
           assert.deepEqual(toolNames(logs, id), offered);
           assert.equal(logs.find(row => row.kind === "session.open" && row.sessionId === id)?.delegationGuidance, offered.length > 0);
         }
-        return { coordinator: 4, automatic: 4, ordinary: 0, child: 0 };
+        return { coordinator: names.length, automatic: names.length, ordinary: 0, child: 0 };
       });
       await scenario("D2", async () => {
         const rows = labels(await until(initial, rows => rows.length === 4 && rows.some(row => row.title === "dependent")));
@@ -274,6 +275,82 @@ try {
     assert.equal(resumes.length, 1);
     assert(logs.some(row => row.kind === "session.open" && row.sessionId === resumes[0].sessionId && row.restored));
     return { firstTrigger: "zelqio.runs.list", restored: true, sameChild: true, resumePrompts: 1, reports: 1 };
+  });
+  // A coordinator's checkout must be able to host work, as a real project's is: a repository with one commit.
+  const repository = join(probe.cwd, "native-root");
+  mkdirSync(repository, { recursive: true });
+  const gitIn = (...args) => execFileSync(git, ["-C", repository, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { windowsHide: true });
+  gitIn("init", "-q");
+  writeFileSync(join(repository, "README.md"), "fixture\n");
+  gitIn("add", "README.md");
+  gitIn("commit", "-q", "-m", "chore: fixture");
+  const automaticMetadata = { "zelqio-flow.orchestration": { version: 1, mode: "automatic" } };
+  const nativeAgent = async id => (await api.agents.ref(id).refresh()).agent;
+  const authorities = (logs, sessionId) => logs.filter(row => row.kind === "tool.result" && row.label === "zelqio_authority" && row.sessionId === sessionId);
+
+  // The native path the Composer takes: Automatic metadata at creation, nothing else. The root must get its own run,
+  // lease and epoch, the tools, an authoritative verdict, the stamped run id and one delegated task — for every turn.
+  await scenario("D8", async () => {
+    await quota(95);
+    await settings(true);
+    const created = await api.agents.create({
+      config: { provider: `${b}/${b}-model` }, cwd: repository, prompt: "[[delegation:authority]]",
+      clientMessageId: "d8-native-root", metadata: automaticMetadata,
+    });
+    const root = await nativeAgent(created.id);
+    assert.equal(root.provider, a, JSON.stringify(root.metadata));
+    const adopted = await until(list, rows => rows.some(row => row.current?.agentId === created.id));
+    const first = adopted.find(row => row.current?.agentId === created.id);
+    assert.equal(first.parentRunId, null);
+    assert.equal(first.lease?.epoch, 1);
+    let logs = await until(trace, rows => authorities(rows, session(rows, created.id)).length === 1 && rows.some(row => row.kind === "tool.result" && row.label === "zelqio_status"));
+    const sessionId = session(logs, created.id);
+    assert.deepEqual(toolNames(logs, sessionId), names);
+    const firstVerdict = authorities(logs, sessionId)[0].result.structuredContent;
+    assert.equal(firstVerdict.verdict.status, "authoritative", JSON.stringify(firstVerdict));
+    assert.equal(firstVerdict.run.id, first.id);
+    assert.equal(firstVerdict.run.epoch, 1);
+    assert.equal(children(await list(), first.id).length, 1);
+    const finished = await until(() => find(first.id), row => terminal.has(row?.status));
+    assert.equal(finished.status, "delivered");
+    assert.equal((await nativeAgent(created.id)).metadata["zelqio.run"], first.id);
+    const state1 = await zelqio("session.state", { runId: first.id });
+    assert.equal(state1.status, "finished");
+
+    // A later turn of the same conversation is a new run: the delivered one is never reopened.
+    await api.agents.ref(created.id).send("[[delegation:authority]]", { messageId: "d8-second-turn" });
+    logs = await until(trace, rows => authorities(rows, sessionId).length === 2 && rows.filter(row => row.kind === "tool.result" && row.label === "zelqio_status" && row.sessionId === sessionId).length === 2);
+    const secondVerdict = authorities(logs, sessionId)[1].result.structuredContent;
+    assert.equal(secondVerdict.verdict.status, "authoritative", JSON.stringify(secondVerdict));
+    assert.notEqual(secondVerdict.run.id, first.id);
+    assert.equal(secondVerdict.run.epoch, 1);
+    const roots = (await list()).filter(row => row.current?.agentId === created.id);
+    assert.equal(roots.length, 2);
+    assert.equal(roots.find(row => row.id === first.id).status, "delivered");
+    assert.equal(children(await list(), secondVerdict.run.id).length, 1);
+    assert.equal((await nativeAgent(created.id)).metadata["zelqio.run"], secondVerdict.run.id);
+    return { routed: a, runs: 2, verdicts: ["authoritative", "authoritative"], delegatedPerRun: 1, stamped: true };
+  });
+
+  // The owner switched Paseo tools off for a provider. A coordinator must not be routed to an agent that cannot coordinate.
+  await scenario("D9", async () => {
+    await quota(95);
+    await settings(true);
+    await api.config.patch({ providers: { [a]: { paseoTools: { enabled: false } } } });
+    try {
+      const created = await api.agents.create({
+        config: { provider: `${a}/${a}-model` }, cwd: repository, prompt: "[[delegation:inspect]]",
+        clientMessageId: "d9-tools-off", metadata: automaticMetadata,
+      });
+      const root = await nativeAgent(created.id);
+      assert.equal(root.provider, b, JSON.stringify(root.metadata));
+      assert.equal(root.metadata["zelqio-flow.routing"].tools, "available");
+      const logs = await until(trace, rows => session(rows, created.id) && toolNames(rows, session(rows, created.id)));
+      assert.deepEqual(toolNames(logs, session(logs, created.id)), names);
+    } finally {
+      await api.config.patch({ providers: { [a]: { paseoTools: { enabled: true } } } });
+    }
+    return { skipped: a, routed: b, tools: names.length };
   });
 } finally {
   try {

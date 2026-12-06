@@ -5,6 +5,8 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ApprovalRequests } from "./server/approval-requests";
 import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
+import { daemonToolsView } from "./server/coordination-tools";
+import { redactSecrets } from "./server/quota-signal";
 import { delegationTools, type ChildSummary } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
@@ -127,6 +129,8 @@ export default function contribute(server: PluginServerContext) {
 
   const routeAutomatically = automaticRouting({
     readRoles,
+    // Read-only: the owner's own tool policy decides which providers can coordinate. Nothing here changes it.
+    readTools: async () => daemonToolsView((await api().config.get()).config),
     readCatalog: async () => readCatalog(paseoSnapshotSource(api())),
     readUsage: () => usage.read(() => api().providers.listUsage()).catch(() => null),
     readSettings,
@@ -211,7 +215,7 @@ export default function contribute(server: PluginServerContext) {
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
     authority: agentId => runs.authority(agentId),
     recordReview: async (agentId, input) => runs.recordReview(agentId, input),
-  });
+  }, agent => adoptRoot(agent, api(), true));
 
   handleZelqio(server, statusRpc, getStatus);
   handleZelqio(server, providersListRpc, async (_input, { paseo }) => {
@@ -387,18 +391,46 @@ export default function contribute(server: PluginServerContext) {
   // With Automatic on in the native New Agent / New Workspace screens, Zelqio chooses the model at creation.
   const removeCreateBefore = server.addHook("agent.create.before", async (payload, { paseo }) => {
     remember(paseo);
-    const routed = await routeAutomatically(payload.request as never);
+    const routed = await routeAutomatically(payload.request as never, "orchestrator");
     return routed as typeof payload.request;
   });
+  // A failed adoption must not block the agent, but it must not vanish: one bounded, redacted line per failure.
+  const reportAdoption = (stage: string, agentId: string, error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[zelqio-flow] adoption ${stage} failed for agent ${agentId.slice(0, 8)}: ${redactSecrets(message).replace(/\s+/g, " ").slice(0, 200)}`);
+  };
+  /**
+   * Brings a native Automatic root under coordination: its own run, lease and epoch, bound to its session, and the run
+   * id stamped on the agent so the composer can show its state. Never a worker, never a local or delegated session.
+   */
+  const adoptRoot = async (agent: { id: string; provider: string; cwd: string; parentAgentId: string | null; metadata: Record<string, unknown> }, paseo: PaseoApi, continuation: boolean) => {
+    if (draftOrchestration(agent.metadata) !== "automatic" || agent.parentAgentId) return;
+    if (Object.hasOwn(agent.metadata, "zelqio.parent") || Object.hasOwn(agent.metadata, "zelqio.local")) return;
+    const routing = agent.metadata["zelqio-flow.routing"] as { provider?: string; model?: string } | undefined;
+    let run: Awaited<ReturnType<typeof runs.adopt>>;
+    try {
+      run = await runs.adopt({ agentId: agent.id, provider: routing?.provider ?? agent.provider, model: routing?.model ?? "", cwd: agent.cwd, continuation });
+    } catch (error) {
+      reportAdoption("run", agent.id, error);
+      return;
+    }
+    // Binds the provider session now instead of at the next tick, so the first call of the coordinator is already confirmed.
+    await runs.reconcileRoot(agent.id).catch(error => reportAdoption("binding", agent.id, error));
+    if (agent.metadata["zelqio.run"] !== run.id) {
+      await paseo.agents.ref(agent.id).setMetadata({ "zelqio.run": run.id }).catch(error => reportAdoption("stamp", agent.id, error));
+    }
+  };
   // ... and keeps looking after that agent: limits are handled and the answer is delivered, like a submitted request.
   const removeCreateAfter = server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     await ready(paseo);
-    if (draftOrchestration(agent.metadata) !== "automatic" || Object.hasOwn(agent.metadata, "zelqio.run")) return;
-    // An agent created with a parent (a worker or any native agent spawning descendants) is never a root run.
-    if (agent.parentAgentId) return;
-    const routing = agent.metadata["zelqio-flow.routing"] as { provider?: string; model?: string } | undefined;
-    const provider = routing?.provider ?? agent.provider;
-    await runs.adopt({ agentId: agent.id, provider, model: routing?.model ?? "", cwd: agent.cwd }).catch(() => undefined);
+    if (Object.hasOwn(agent.metadata, "zelqio.run")) return;
+    await adoptRoot(agent, paseo, false);
+  });
+  // A later turn of the same conversation is a new run: a finished run is never reopened, and one that failed, was
+  // cancelled or taken over stays as it ended. Turns Zelqio Flow started itself belong to runs it already tracks.
+  const removeTurnBefore = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+    await ready(paseo);
+    await adoptRoot(agent, paseo, true);
   });
 
   // Only a coordinator gets the delegation tools: a submitted run or an Automatic agent, never a delegated one.
@@ -427,6 +459,7 @@ export default function contribute(server: PluginServerContext) {
     removeHook();
     removeCreateBefore();
     removeCreateAfter();
+    removeTurnBefore();
     removeOpen();
   };
 }
