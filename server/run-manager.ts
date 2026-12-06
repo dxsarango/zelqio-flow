@@ -4,6 +4,7 @@ import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
 import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState } from "../shared/runs";
+import { deriveSessionState, type SessionState } from "../shared/session-state";
 import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } from "../shared/scoped-settings";
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
@@ -202,6 +203,16 @@ function childReport(children: RunRecord[]): string {
     return `- ${label} [${child.status}]: ${body}`;
   });
   return ["The delegated tasks finished. Review their results and finish the work.", ...lines].join("\n");
+}
+
+/** A bounded record of what the router actually decided: strategy, candidates kept and exclusion reasons by count. Nothing is inferred when the target was not routed. */
+export function routeNote(decision: { selected?: unknown; ranked?: unknown[]; excluded?: Array<{ reason: string }>; strategy?: string }, grant?: unknown): string | undefined {
+  if (grant) return "route: owner-approved target";
+  if (!decision.ranked || !decision.excluded) return "route: not recorded";
+  const counts = new Map<string, number>();
+  for (const entry of decision.excluded) counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + 1);
+  const excluded = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([reason, count]) => `${reason}:${count}`).join(",");
+  return `route: strategy=${decision.strategy ?? "unknown"}; ranked=${decision.ranked.length}; excluded=${excluded || "none"}`.slice(0, 300);
 }
 
 /**
@@ -527,6 +538,29 @@ export class RunManager {
     if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
     const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
     return this.report(root, snapshot, true);
+  }
+
+  /**
+   * The effective state of one managed session, for the composer indicator. Read-only: it reads the stored run and,
+   * only for a live run, the current agent snapshot. It never reconciles, extends a lease, ticks or writes. A run id
+   * that is not stored is refused instead of being guessed from an agent.
+   */
+  async sessionState(runId: string): Promise<SessionState> {
+    const run = (await this.storedRuns()).find(entry => entry.id === runId);
+    if (!run) throw new ZelqioError("not_found", "Run not found.");
+    const live = run.status === "running" || run.status === "waiting_quota";
+    const agentId = run.current?.agentId;
+    const snapshot = live && agentId ? await this.deps.port.snapshot(agentId).catch(() => null) : null;
+    const verdict = live ? this.verdictOf(run, snapshot) : null;
+    return deriveSessionState({
+      runStatus: run.status,
+      authority: verdict && "reason" in verdict
+        ? { status: verdict.status, reason: verdict.reason }
+        : verdict ? { status: verdict.status } : null,
+      epoch: run.current ? run.attempts : null,
+      provider: run.current?.provider ?? null,
+      model: run.current?.model ?? null,
+    });
   }
 
   /**
@@ -1165,7 +1199,7 @@ export class RunManager {
         pending: null, handledError: null, handoff: undefined, createFailures: undefined, recovery: undefined,
         // Confirmed creation consumes the grant. A standing-policy launch with a missing acknowledgement is held.
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
-      }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id });
+      }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id, note: routeNote(decision, grant) });
       await this.save(working);
     } catch (error) {
       const failures = working.createFailures?.key === key ? working.createFailures.count + 1 : 1;

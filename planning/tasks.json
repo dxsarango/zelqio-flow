@@ -2134,11 +2134,45 @@
           "date": "2026-11-28",
           "notes": "Cobertura parcial en el código y las pruebas: Sin vista de workflow ni permisos ni confirmación de cambios de configuración Git",
           "limitations": "Lectura de código y de nombres de pruebas; no se ejecutó la suite para este veredicto"
+        },
+        {
+          "kind": "change",
+          "command": "npm run typecheck && npx vitest run test/run-views-rpc.test.ts test/i18n.test.ts test/i18n-states.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "El detalle de ejecución muestra workflow, autorización remota, rama/base/SHA y estado de entrega con bloqueos; el indicador del composer distingue sesión gestionada de vinculada solo con el RPC de solo lectura.",
+          "limitations": "La confirmación explícita de cambios de configuración Git no se añadió; validación visual del propietario pendiente. Ver docs/ux/S06-T05-composer-session-state-v1.0.md."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (worktree limpio, be6222d)",
+          "result": "PASS",
+          "sha": "be6222d",
+          "date": "2026-12-05",
+          "notes": "typecheck, lint y 1171 pruebas superadas (7 omitidas). PR 181 publicado; validación visual del indicador del composer pendiente.",
+          "limitations": "CI remota aún no verificada."
+        },
+        {
+          "kind": "change",
+          "command": "npx vitest run test/route-note.test.ts test/run-manager*",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "Cada inicio de run registra en history la decisión real del router (estrategia, candidatos, exclusiones por motivo: financiación, disponibilidad, cuota, capacidad, rol). Sin motivo inventado si el destino no pasó por el router (aprobado por el propietario o forzado).",
+          "limitations": "Solo cubre inicios nuevos; los runs previos no tienen traza."
+        },
+        {
+          "kind": "local",
+          "command": "node poc/e2e/composer-preview.mjs (daemon 0.19.1 aislado) + Chrome headless 1400x900",
+          "result": "PASS",
+          "sha": "e13545e",
+          "date": "2026-12-05",
+          "notes": "Siete estados sintéticos del indicador renderizados como control nativo compacto en la fila existente; detalle bajo demanda. Documentado en docs/evidence/S06-T05-composer-visual-review.md.",
+          "limitations": "Móvil, tema claro y ES no observados. Pendiente aprobación visual del propietario ligada al SHA."
         }
       ],
       "owner": "orchestrator",
-      "branch": null,
-      "pr": null,
+      "branch": "feat/composer-session-state",
+      "pr": 181,
       "blockers": []
     },
     {
@@ -2298,7 +2332,7 @@
       "role": "UI Developer",
       "risk": "high",
       "acceptance": "Request changes y approve sobre misma rama/PR; invalidación SHA y estado de prueba",
-      "status": "todo",
+      "status": "in_progress",
       "evidence": [
         {
           "kind": "audit",
@@ -2308,9 +2342,17 @@
           "date": "2026-11-28",
           "notes": "Criterios no cumplidos todavía: hay piezas sueltas sin cablear en producción",
           "limitations": "Lectura de código; sin ejecución"
+        },
+        {
+          "kind": "test",
+          "command": "npx vitest run test/delegation.test.ts test/independent-review.test.ts test/git-delivery.test.ts test/delivery-decision.test.ts",
+          "result": "PASS",
+          "date": "2026-12-05",
+          "notes": "131 pruebas: changes_requested deja la evidencia en failed, un SHA nuevo vuelve a unknown, y aprobación/cambios se evalúan sobre el mismo PR y candidato.",
+          "limitations": "Evidencia de pruebas unitarias e integración, sin PR real en GitHub. La dependencia S07-T03 sigue en curso."
         }
       ],
-      "owner": null,
+      "owner": "orchestrator",
       "branch": null,
       "pr": null,
       "blockers": []

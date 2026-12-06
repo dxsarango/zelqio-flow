@@ -132,6 +132,9 @@ export function buildRunDetail(runs: RunRecord[], id: string, clock: () => numbe
   return {
     ...summary,
     ...(run.overrides ? { requested: run.overrides } : {}),
+    git: run.gitPlan
+      ? { branch: clipped(run.gitPlan.branch, 300), baseRef: clipped(run.gitPlan.baseRef, 300), baseSha: run.gitPlan.baseSha }
+      : null,
     local: run.local && summary.local
       ? { ...summary.local, objective: clipped(run.local.objective, 300), acceptance: clipped(run.local.acceptance, 500),
         files: (run.local.files ?? []).map(file => clipped(file, 200)) }

@@ -44,6 +44,7 @@ import { localPolicyRpc } from "./shared/local-policy";
 import { ModelAvailability } from "./server/local-availability";
 import { LocalPolicyUsage, PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-policy";
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
+import { sessionStateRpc } from "./shared/session-state";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
 import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
@@ -263,6 +264,8 @@ export default function contribute(server: PluginServerContext) {
     await fresh(paseo);
     return buildRunDetail(await runs.list(), input.id, Date.now);
   });
+  // Read-only and side-effect free: the composer indicator must not tick, reconcile or advance a lease just by being open.
+  handleZelqio(server, sessionStateRpc, input => runs.sessionState(input.runId));
   const readFlowRuns = async () => (await runStore.snapshot()).runs;
   handleZelqio(server, flowConnectionRpc, async () => ({ connected: runtimeConnected }));
   handleZelqio(server, flowConnectRpc, async (_input, { paseo }) => {
