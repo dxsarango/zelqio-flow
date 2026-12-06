@@ -2168,6 +2168,15 @@
           "date": "2026-12-05",
           "notes": "Siete estados sintéticos del indicador renderizados como control nativo compacto en la fila existente; detalle bajo demanda. Documentado en docs/evidence/S06-T05-composer-visual-review.md.",
           "limitations": "Móvil, tema claro y ES no observados. Pendiente aprobación visual del propietario ligada al SHA."
+        },
+        {
+          "kind": "ci",
+          "command": "gh pr checks 181 (4 checks) y fusión squash con match-head-commit",
+          "result": "PASS",
+          "sha": "e6d00a6",
+          "date": "2026-12-06",
+          "notes": "PR 181 fusionado en main como c55aa41 tras aprobación visual del propietario y textos compactos EN/ES. Actualización de la instalación habitual preparada en docs/COMPATIBILITY.md; sin aplicar.",
+          "limitations": "Móvil, tema claro y ES no observados visualmente. Confirmación de cambios de configuración de Git en la UI pendiente."
         }
       ],
       "owner": "orchestrator",
