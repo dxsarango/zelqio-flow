@@ -1,9 +1,10 @@
 import type { PluginComposer, PluginComposerItemProps } from "@getpaseo/plugin/client";
+import type { PluginIconProps } from "@getpaseo/plugin";
 import { useComposer, useRpc, useSettings, useTranslation } from "@getpaseo/plugin/client";
-import { Action, Icon, Toggle } from "@getpaseo/plugin/client/ui";
+import { Action, Icon, Select, Toggle } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { useMemo, useRef, useState } from "react";
+import { Text } from "react-native";
 import { draftOrchestration, draftPreference, orchestrationMetadataPatch, type DraftOrchestration } from "../shared/orchestration";
 import { unwrapResult } from "../shared/rpc";
 import { managedRunId, sessionStateRpc, type SessionAuthority, type SessionState } from "../shared/session-state";
@@ -65,11 +66,22 @@ function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProp
   const color = tone === "muted" ? theme.colors.foregroundMuted
     : tone === "success" ? theme.colors.statusSuccess
       : tone === "warning" ? theme.colors.statusWarning : theme.colors.statusDanger;
+  const icon = useMemo(() => function ToneIcon({ size }: PluginIconProps) { return <Icon icon={zelqioMark} size={size} color={color} />; }, [color]);
+  const detail = [
+    state?.provider && state.model ? `${state.provider} / ${state.model}` : null,
+    state?.epoch !== null && state?.epoch !== undefined ? t("session.epoch", { epoch: String(state.epoch) }) : null,
+    state?.reason ?? null,
+  ].filter(Boolean).join(" · ");
+  // A native Select keeps the state compact in the composer's own control row and moves the detail into its list.
+  // It offers a single option equal to the current value, so it is read-only: nothing here writes.
   return (
-    <View accessibilityRole="text" accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3 }}>
-      <Icon icon={zelqioMark} size={14} color={color} />
-      <Text style={{ color, fontSize: 12 }}>{label}</Text>
-    </View>
+    <Select
+      title={label}
+      icon={icon}
+      value="state"
+      options={[{ value: "state", label, ...(detail ? { description: detail } : {}) }]}
+      onValueChange={() => undefined}
+    />
   );
 }
 

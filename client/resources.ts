@@ -183,6 +183,7 @@ export const resources = {
       active: "Zelqio: active with authority",
       waitingQuota: "Zelqio: waiting for quota",
       finished: "Zelqio: finished",
+      epoch: "epoch {{epoch}}",
     },
     resources: {
       title: "Resources",
@@ -694,6 +695,7 @@ export const resources = {
       active: "Zelqio: activa con autoridad",
       waitingQuota: "Zelqio: esperando cuota",
       finished: "Zelqio: finalizada",
+      epoch: "época {{epoch}}",
     },
     resources: {
       title: "Recursos",
