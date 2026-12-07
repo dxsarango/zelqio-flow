@@ -84,7 +84,9 @@ async function quota(remainingPct) {
   const ids = reports.filter(report => [a, b].includes(report.sourceId)).map(report => report.id);
   assert.equal(ids.length, 2);
   const fresh = await client.listUsageReports({ reportIds: ids, forceRefresh: true });
-  assert.equal(fresh.reports.find(report => report.sourceId === a)?.report.windows?.[0]?.remainingPct, remainingPct);
+  const entry = fresh.reports.find(item => item.sourceId === a);
+  assert.equal(entry?.report?.windows?.[0]?.remainingPct, remainingPct);
+  return entry?.fetchedAt ?? entry?.report?.fetchedAt ?? null;
 }
 
 async function integrated(run) {
@@ -134,9 +136,18 @@ try {
     const initial = async () => children(await list(), run.id);
     try {
       await scenario("D1", async () => {
-        const ordinary = await api.agents.create({ config: { provider: `${b}/${b}-model` }, cwd: probe.cwd, prompt: "Ordinary fixture agent" });
+        // The native agents of this scenario work in a checkout of their own: two coordinators never share one (the
+        // product refuses that as claimed_by_other), and sharing it made this scenario race against the main root.
+        const own = join(probe.cwd, "..", "d1-native");
+        mkdirSync(own, { recursive: true });
+        const ownGit = (...args) => execFileSync(git, ["-C", own, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { windowsHide: true });
+        ownGit("init", "-q");
+        writeFileSync(join(own, "README.md"), "fixture\n");
+        ownGit("add", "README.md");
+        ownGit("commit", "-q", "-m", "chore: fixture");
+        const ordinary = await api.agents.create({ config: { provider: `${b}/${b}-model` }, cwd: own, prompt: "Ordinary fixture agent" });
         const automatic = await api.agents.create({
-          config: { provider: `${b}/${b}-model` }, cwd: probe.cwd, prompt: "[[delegation:inspect]]",
+          config: { provider: `${b}/${b}-model` }, cwd: own, prompt: "[[delegation:inspect]]",
           clientMessageId: "d1-automatic", metadata: { "zelqio-flow.orchestration": { version: 1, mode: "automatic" } },
         });
         const child = (await until(initial, rows => rows.some(row => row.title === "reviewer"))).find(row => row.title === "reviewer");
@@ -275,10 +286,28 @@ try {
     assert.deepEqual(persisted.current, wait.current);
     assert.equal(persisted.attempts, 1);
     assert.equal((await find(run.id)).status, "running");
-    await quota(95);
-    // A resume needs a quota sample observed after the check time: Paseo samples again once the limit has reset.
-    await delay(Math.max(0, persisted.resumeAt - Date.now() + 50));
-    await quota(95);
+    // A resume needs a quota sample observed after the point fixed when the wait began (verifyAfter). The plugin reads
+    // Paseo's usage at most every 30 s and never forces a refresh, so the harness forces fresh samples during the whole
+    // wait and records what each side saw: Paseo's sample time, the plugin's fixed threshold and its next check time.
+    // Checks that found no fresh sample back off (by design), so the deadline follows the plugin's current check time
+    // plus its 30 s usage cache, within a hard bound.
+    const samples = [];
+    const started = Date.now();
+    for (;;) {
+      const row = await find(wait.id);
+      if (row.status !== "waiting_quota") break;
+      const deadline = Math.min(started + 8 * 60_000, Math.max(started + 90_000, (row.resumeAt ?? 0) + 45_000));
+      assert(Date.now() < deadline, JSON.stringify({ samples: samples.slice(-6), row }));
+      const fetchedAt = await quota(95);
+      const sample = { fetchedAt, verifyAfter: row.verifyAfter ?? null, resumeAt: row.resumeAt, unverifiedChecks: row.unverifiedChecks ?? 0,
+        observedAfterThreshold: fetchedAt ? Date.parse(fetchedAt) >= (row.verifyAfter ?? row.resumeAt ?? 0) : null };
+      // Keep the record small: one entry per change of the plugin's check time or counter.
+      const last = samples.at(-1);
+      if (!last || last.resumeAt !== sample.resumeAt || last.unverifiedChecks !== sample.unverifiedChecks) samples.push(sample);
+      // The plugin sees a sample at its next usage read (at most 30 s later): keep sampling until a check resumes the run.
+      await delay(250);
+    }
+    output({ d7Sampling: samples });
     const { logs } = await integrated(run);
     const child = await find(wait.id);
     assert.equal(child.status, "delivered");
