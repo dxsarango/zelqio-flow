@@ -247,14 +247,15 @@ describe("delegation to native agents", () => {
         return { author, reviewer };
       };
 
-      it("counts a review by another provider than every author as independent, for that commit only", async () => {
+      it("records a review by another provider, but leaves it unverified without Git evidence binding the commit to the work", async () => {
+        // The positive case, with the commit bound in a real repository, is in native-integration.test.ts.
         bothAuthorized();
         const { agentId } = await root();
         const { reviewer } = await finishedReview(agentId);
         expect(reviewer.current!.provider).toBe("beta");
-        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: true, sha: commit });
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false, sha: commit });
         const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
-        expect(reviewEvidence(stored.reviews, commit)).toBe("passed");
+        expect(reviewEvidence(stored.reviews, commit)).not.toBe("passed");
         expect(reviewEvidence(stored.reviews, other)).toBe("unknown"); // A new candidate has no evidence.
       });
 

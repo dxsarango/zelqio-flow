@@ -149,6 +149,14 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       return { known: true, request: requests.length === 1 ? requests[0] : null, reply: replies.length ? (replies[replies.length - 1]?.text ?? null) : null };
     },
 
+    async turnFollows(agentId, earlier, later) {
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+      const order = entriesOf(page).map(entry => entry.turnId);
+      const first = order.indexOf(earlier);
+      const second = order.indexOf(later);
+      return first < 0 || second < 0 ? null : second > first;
+    },
+
     async failedTools(agentId) {
       const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 80 });
       const items = entriesOf(page).map(entry => entry.item as { type?: string; name?: string; status?: string } | undefined);

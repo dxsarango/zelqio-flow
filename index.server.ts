@@ -212,14 +212,12 @@ export default function contribute(server: PluginServerContext) {
     error: run.error,
   });
   const delegation = delegationTools({
-    delegate: async (agentId, input, caller) => summarize(await runs.delegate(agentId, input, caller)),
+    delegate: async (agentId, input, call) => summarize(await runs.delegate(agentId, input, call)),
     children: async agentId => (await runs.children(agentId)).map(summarize),
-    cancel: async (agentId, childId, caller) => summarize(await runs.cancelChild(agentId, childId, caller)),
+    cancel: async (agentId, childId, call) => summarize(await runs.cancelChild(agentId, childId, call)),
     authority: agentId => runs.authority(agentId),
-    recordReview: async (agentId, input, caller) => runs.recordReview(agentId, input, caller),
-  }, agent => admissions.get(agent.id) ?? Promise.resolve(),
-  // The SDK gives a tool call no turn id: the turn Paseo reports as in progress when the call arrives identifies it.
-  agent => port.snapshot(agent.id).then(snapshot => snapshot?.activeTurnId ?? null));
+    recordReview: async (agentId, input, call) => runs.recordReview(agentId, input, call),
+  }, agent => admissions.get(agent.id) ?? Promise.resolve());
 
   handleZelqio(server, statusRpc, getStatus);
   handleZelqio(server, providersListRpc, async (_input, { paseo }) => {

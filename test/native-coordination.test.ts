@@ -45,6 +45,12 @@ class FakePaseo implements AgentPort {
     const known = agent.knownTurns.has(turnId) || agent.activeTurnId === turnId || agent.turnReplies.has(turnId);
     return { known, request: known ? agent.turnRequests.get(turnId) ?? null : null, reply: known ? agent.turnReplies.get(turnId) ?? null : null };
   }
+  async turnFollows(id: string, earlier: string, later: string) {
+    const order = [...this.agents.get(id)!.knownTurns];
+    const first = order.indexOf(earlier);
+    const second = order.indexOf(later);
+    return first < 0 || second < 0 ? null : second > first;
+  }
   async recentActivity() { return ""; }
   firstMessages = "Coordinate the work";
   async firstUserMessage() { return this.firstMessages; }
@@ -86,11 +92,11 @@ describe("native coordination across turns", () => {
     await manager.reconcileRoot(agentId);
     return run;
   };
-  /** A native turn starts and its event is admitted: the identity under which the coordinator's tools may then change things. */
+  /** A native turn starts and its event is admitted. Returns what Paseo attests about a tool call: only its cancellation. */
   const turn = async (manager: RunManager, agentId: string, turnId: string, request?: string) => {
     paseo.startTurn(agentId, turnId, request);
     await manager.admitTurn({ agentId, turnId });
-    return { turnId };
+    return { signal: new AbortController().signal };
   };
   /** A finished turn delivers the run (children have been reported or there are none). */
   const finishTurn = async (manager: RunManager, agentId: string, turnId: string, reply: string) => {
@@ -248,7 +254,7 @@ describe("native coordination across turns", () => {
 
       paseo.startTurn("agent-n", "t2");
       const created = await manager.admitTurn({ agentId: "agent-n", turnId: "t2" });
-      const c2 = { turnId: "t2" };
+      const c2 = {};
       expect(created.result).toBe("created");
       await manager.reconcileRoot("agent-n");
       // Results of the earlier run are still the coordinator's to read, and a new task can depend on them.
@@ -485,13 +491,149 @@ describe("native coordination across turns", () => {
       const manager = build();
       await adopt(manager);
       await turn(manager, "agent-n", "t1");
-      await manager.delegate("agent-n", { title: "x", prompt: "y", role: "reviewer", capability: "review" }, { turnId: "t1" });
+      await manager.delegate("agent-n", { title: "x", prompt: "y", role: "reviewer", capability: "review" }, {});
       const before = JSON.stringify(await store.snapshot());
       const update = vi.spyOn(store, "update");
       expect(await manager.children("agent-n")).toHaveLength(1);
       expect(await manager.children("agent-unknown")).toEqual([]);
       expect(update).not.toHaveBeenCalled();
       expect(JSON.stringify(await store.snapshot())).toBe(before);
+    });
+  });
+
+  describe("third review: literal reproductions", () => {
+    const patch = async (change: (run: RunRecord) => RunRecord) => {
+      await store.update(state => ({ result: undefined, next: runsState.parse({ runs: state.runs.map(change) }) }));
+    };
+
+    it("B2: never sends a resume recorded for A after the same agent was reconciled under B", async () => {
+      settings = { ...settings, providers: { alpha: { use: "primary", funding: "subscription" }, beta: { use: "auxiliary", funding: "subscription" } } };
+      const manager = build();
+      const first = await adopt(manager);
+      await patch(run => ({ ...run, pending: { kind: "resume", key: `${first.id}-r1`, binding: { provider: "alpha", model: "alpha-model", sessionId: "session-agent-n" } } }));
+      // The agent now runs on B, under another session; reconciling it rebinds the run, which is not A's authorization.
+      Object.assign(paseo.agents.get("agent-n")!, { status: "idle", provider: "beta", model: "beta-model", sessionId: "session-b" });
+      await manager.tick();
+      const [run] = await runs();
+      expect(paseo.agents.get("agent-n")!.sent).toEqual([]);
+      expect(run).toMatchObject({ attention: true, pending: { kind: "resume" } });
+      expect(run.history.at(-1)?.note).toMatch(/not resumed: provider_changed/);
+    });
+
+    it("B2: holds a persisted resume or report written without its authorizing identity", async () => {
+      const manager = build();
+      const first = await adopt(manager);
+      await patch(run => ({ ...run, pending: { kind: "resume", key: `${first.id}-r1` } }));
+      Object.assign(paseo.agents.get("agent-n")!, { status: "idle" });
+      await manager.tick();
+      expect(paseo.agents.get("agent-n")!.sent).toEqual([]);
+      expect((await runs())[0].history.at(-1)?.note).toMatch(/authorization_unrecorded/);
+    });
+
+    it("B2: does not resume an older native coordinator adopted as developer/implement once its tools are off", async () => {
+      tools = daemonToolsView({ mcp: { injectIntoAgents: true } });
+      const manager = build();
+      await adopt(manager);
+      await patch(run => ({ ...run, role: "developer", capability: "implement" }));
+      Object.assign(paseo.agents.get("agent-n")!, { status: "error", lastError: "Usage limit reached. Try again in 1 hours." });
+      await manager.tick();
+      now += 2 * 60 * 60_000;
+      freshAlpha();
+      Object.assign(paseo.agents.get("agent-n")!, { status: "idle", lastError: null });
+      tools = daemonToolsView({ mcp: { injectIntoAgents: true }, providers: { alpha: { paseoTools: { enabled: false } } } });
+      await manager.tick();
+      expect(paseo.agents.get("agent-n")!.sent).toEqual([]);
+      expect((await runs())[0]).toMatchObject({ status: "waiting_quota" });
+      // The same record with a resume already persisted (the path Codex reproduced): the resend is held too.
+      await patch(run => ({ ...run, status: "running", resumeAt: null, pending: { kind: "resume", key: `${run.id}-r1`, binding: { provider: "alpha", model: "alpha-model", sessionId: "session-agent-n" } } }));
+      await manager.tick();
+      expect(paseo.agents.get("agent-n")!.sent).toEqual([]);
+      expect((await runs())[0].history.at(-1)?.note).toMatch(/coordination_tools_unavailable/);
+    });
+
+    it("B2: does not reproduce a stored handoff of a record whose origin its trimmed history no longer proves", async () => {
+      settings = { ...settings, providers: { alpha: { use: "primary", funding: "subscription" }, beta: { use: "auxiliary", funding: "subscription" } } };
+      const manager = build();
+      const first = await adopt(manager);
+      await patch(run => {
+        const { coordinationId: _c, native: _n, origin: _o, ...legacy } = run;
+        void _c; void _n; void _o;
+        return { ...legacy, status: "waiting_quota", resumeAt: now, history: [{ at: START, kind: "exhausted", provider: "alpha", model: "alpha-model", agentId: "agent-n" }],
+          handoff: { key: `${first.id}-a2`, reason: "quota", fromAgentId: "agent-n", fromEpoch: 1, target: { provider: "beta", model: "beta-model" }, prompt: "continue" } } as RunRecord;
+      });
+      await build().recoverAfterRestart();
+      await build().tick();
+      const [run] = await runs();
+      expect(paseo.created).toEqual([]);
+      expect(run.handoff).toBeUndefined();
+      expect(run.history.some(event => /origin of this run cannot be proven/.test(event.note ?? ""))).toBe(true);
+    });
+
+    it("finding 1: a late event of an earlier turn never creates a run after a later turn was delivered", async () => {
+      const manager = build();
+      await adopt(manager);
+      // t1 was short: it is in Paseo's timeline but its event has not been processed. t2 is admitted and delivered.
+      paseo.agents.get("agent-n")!.knownTurns.add("t1");
+      await turn(manager, "agent-n", "t2");
+      await finishTurn(manager, "agent-n", "t2", "done");
+      expect(await manager.admitTurn({ agentId: "agent-n", turnId: "t1" })).toMatchObject({ result: "refused", reason: "stale_turn" });
+      expect(await runs()).toHaveLength(1);
+    });
+
+    it("finding 1: a turn whose order cannot be read from Paseo's timeline is not admitted", async () => {
+      const manager = build();
+      await adopt(manager);
+      await turn(manager, "agent-n", "t1");
+      await finishTurn(manager, "agent-n", "t1", "done");
+      const agent = paseo.agents.get("agent-n")!;
+      agent.turnReplies.set("t2", "answer");
+      vi.spyOn(paseo, "turnFollows").mockResolvedValueOnce(null);
+      expect(await manager.admitTurn({ agentId: "agent-n", turnId: "t2" })).toMatchObject({ result: "refused", reason: "turn_order_unverified" });
+    });
+
+    it("finding 1: a native root that never admitted a turn delivers an unverified result", async () => {
+      const manager = build();
+      await adopt(manager);
+      Object.assign(paseo.agents.get("agent-n")!, { status: "idle" });
+      paseo.agents.get("agent-n")!.turnReplies.set("tx", "an answer from somewhere");
+      await manager.tick();
+      expect((await runs())[0]).toMatchObject({ status: "delivered", result: expect.stringMatching(/could not be attributed/) });
+    });
+
+    it("finding 2: the creation event is admitted once, even when the second insert comes after the first run was delivered", async () => {
+      const one = build();
+      await adopt(one);
+      await turn(one, "agent-n", "t1");
+      await finishTurn(one, "agent-n", "t1", "done");
+      expect((await runs())[0].status).toBe("delivered");
+      const two = build();
+      // The second manager read the store before the first run existed.
+      vi.spyOn(two, "list").mockResolvedValueOnce([]);
+      await two.adopt({ agentId: "agent-n", provider: "alpha", model: "alpha-model", cwd: "/work/repo" });
+      expect(await runs()).toHaveLength(1);
+      expect((await attempts.read()).entries.filter(entry => entry.status === "reserved" || entry.status === "running")).toEqual([]);
+    });
+
+    it("finding 3: one idempotency key yields one task, decided in the insert's own transaction", async () => {
+      const one = build();
+      await adopt(one);
+      await turn(one, "agent-n", "t1");
+      const two = build();
+      const task = { title: "x", prompt: "y", role: "reviewer", capability: "review" as const, key: "same" };
+      const realList = two.list.bind(two);
+      // Both managers pass the early check before either inserts.
+      vi.spyOn(two, "list").mockImplementationOnce(async () => (await realList()).filter(run => run.parentRunId === null));
+      const [a, b] = await Promise.all([one.delegate("agent-n", task), two.delegate("agent-n", task)]);
+      expect(a.id).toBe(b.id);
+      expect((await runs()).filter(run => run.parentRunId !== null)).toHaveLength(1);
+    });
+
+    it("finding 4: an attempt confirmed for an admission that never recorded its run is settled after a restart", async () => {
+      await attempts.reserve({ key: "run-ghost-a1", task: "run-ghost", attempt: 1, maxConcurrent: 8 });
+      await attempts.confirmLaunch({ key: "run-ghost-a1", agentRef: "agent-ghost" });
+      attempts = new AttemptJournal(directory, () => now); // the process restarted
+      await build().recoverAfterRestart();
+      expect((await attempts.read()).entries.find(entry => entry.key === "run-ghost-a1")).toMatchObject({ status: "settled" });
     });
   });
 
@@ -510,24 +652,27 @@ describe("native coordination across turns", () => {
       expect((await runs())[0].status).toBe("failed");
     });
 
-    it("refuses a mutation that cannot be attributed to the admitted turn, and accepts the admitted one", async () => {
+    it("attributes a tool call to the agent's live coordination, never to a turn, and refuses what Paseo cancelled", async () => {
+      // Paseo 0.19.3 gives a plugin tool no turn or invocation id: a call that left the provider in t1 and arrives in t2
+      // cannot be told apart from a t2 call. It is the agent's, for the live run of its coordination; nothing claims a turn.
       const manager = build();
       await adopt(manager);
       await turn(manager, "agent-n", "t1");
       const task = { title: "x", prompt: "y", role: "reviewer", capability: "review" as const };
-      await expect(manager.delegate("agent-n", task)).rejects.toThrow(/cannot be attributed/);
-      await expect(manager.delegate("agent-n", task, { turnId: null })).rejects.toThrow(/cannot be attributed/);
-      await expect(manager.delegate("agent-n", task, { turnId: "t0" })).rejects.toThrow(/cannot be attributed/);
-      // A call that arrived in t1 and acts after t2 began is not t2's.
       await turn(manager, "agent-n", "t2");
-      await expect(manager.delegate("agent-n", task, { turnId: "t1" })).rejects.toThrow(/cannot be attributed/);
-      // A turn that is over cannot act either.
-      paseo.endTurn("agent-n", "t2", "done");
-      await expect(manager.delegate("agent-n", task, { turnId: "t2" })).rejects.toThrow(/cannot be attributed/);
+      await expect(manager.delegate("agent-n", task)).resolves.toMatchObject({ title: "x" });
+      const cancelled = new AbortController();
+      cancelled.abort();
+      await expect(manager.delegate("agent-n", { ...task, title: "late" }, { signal: cancelled.signal })).rejects.toThrow(/cancelled by Paseo/);
+      expect((await manager.children("agent-n")).map(child => child.title)).toEqual(["x"]);
+    });
+
+    it("refuses a call when the coordination has no live run (between a delivered run and the next admitted turn)", async () => {
+      const manager = build();
+      await adopt(manager);
+      await finishTurn(manager, "agent-n", "t1", "done");
+      await expect(manager.delegate("agent-n", { title: "x", prompt: "y", role: "reviewer", capability: "review" })).rejects.toThrow();
       expect(await manager.children("agent-n")).toEqual([]);
-      paseo.startTurn("agent-n", "t3");
-      await manager.admitTurn({ agentId: "agent-n", turnId: "t3" });
-      await expect(manager.delegate("agent-n", task, { turnId: "t3" })).resolves.toMatchObject({ title: "x" });
     });
 
     it("does not let a revoked coordinator act, even in a turn it admitted", async () => {
@@ -631,17 +776,18 @@ describe("native coordination across turns", () => {
       handledError: null, userBaseline: null, title: "review", parentRunId: parent, dependsOn: [], reported: true, outcome: null, attention: false, result: "ok", error: null,
       history: [{ at: START, kind: "started", provider, model: `${provider}-model`, agentId: `agent-r-${provider}` }], createdAt: START, updatedAt: START,
     } as RunRecord);
-    const record = async (manager: RunManager, reviewer: string, parent: string, caller: { turnId: string }) => {
+    const record = async (manager: RunManager, reviewer: string, parent: string, caller: { signal?: AbortSignal } = {}) => {
       await store.update(state => ({ result: undefined, next: runsState.parse({ runs: [...state.runs, review(parent, reviewer)] }) }));
       return manager.recordReview("agent-n", { reviewTask: `review-${reviewer}`, sha, verdict: "approved" }, caller);
     };
 
-    it("counts a review of another provider as independent when every coordinator of the coordination was different", async () => {
+    it("leaves a review of another provider unverified when nothing binds the commit to the coordination's repository", async () => {
+      // No Git here: the positive case, with a real repository, is in native-integration.test.ts.
       const manager = build();
       await adopt(manager);
       const caller = await turn(manager, "agent-n", "t1");
       const parent = (await runs())[0].id;
-      expect(await record(manager, "beta", parent, caller)).toMatchObject({ independent: true });
+      expect(await record(manager, "beta", parent, caller)).toMatchObject({ independent: false });
     });
 
     it("never counts a review as independent of a provider that coordinated an earlier run of the same coordination", async () => {
@@ -655,7 +801,7 @@ describe("native coordination across turns", () => {
       await manager.admitTurn({ agentId: "agent-n", turnId: "t2" });
       const live = (await runs()).find(run => run.status === "running")!;
       expect(live.current?.provider).toBe("alpha");
-      expect(await record(manager, "beta", live.id, { turnId: "t2" })).toMatchObject({ independent: false });
+      expect(await record(manager, "beta", live.id, {})).toMatchObject({ independent: false });
     });
 
     it("leaves independence unverified when a worker's or coordinator's provenance is missing", async () => {
@@ -667,41 +813,6 @@ describe("native coordination across turns", () => {
         ...review(parent, "alpha"), id: "writer-unknown", capability: "implement", role: "developer", current: null, history: [{ at: START, kind: "queued" }],
       } as RunRecord] }) }));
       expect(await record(manager, "beta", parent, caller)).toMatchObject({ independent: false });
-    });
-  });
-
-  describe("worker dependencies under a native root", () => {
-    const sha = "b".repeat(40);
-    const plan = { repository: "/work/repo", source: "/work/repo", baseRef: "refs/heads/main", baseSha: sha, branch: "feat/x", cwd: "/work/wt" };
-    const task = (id: string, parent: string, extra: Partial<RunRecord>): RunRecord => ({
-      id, prompt: "task", role: "developer", capability: "implement", complexity: null, cwd: "/work/repo", status: "queued", current: null, attempts: 0, suspended: {},
-      resumeAt: null, pending: null, handledError: null, userBaseline: null, title: id, parentRunId: parent, dependsOn: [], reported: false, outcome: null,
-      attention: false, result: null, error: null, history: [{ at: START, kind: "queued" }], createdAt: START, updatedAt: START, ...extra,
-    } as RunRecord);
-
-    it("integrates a worker's local delivery into a native root that has no plan yet, so its dependents are not blocked until the coordinator ends", async () => {
-      const calls: string[] = [];
-      const git = {
-        baseline: async () => null, inspectCheckout: async () => ({ head: sha, ref: "refs/heads/main", dirty: [] }),
-        adopt: async () => { calls.push("adopt"); return { plan, delivery: { state: "pending" as const } }; },
-        integrate: async () => { calls.push("integrate"); return { state: "integrated" as const, sha }; },
-      };
-      const manager = new RunManager({
-        port: paseo, store, attempts, readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings,
-        git: git as never, clock: () => now, maxConcurrent: 6, recheckMs: 60_000,
-      });
-      const root = await adopt(manager);
-      await store.update(state => ({ result: undefined, next: runsState.parse({ runs: [
-        ...state.runs.map(run => (run.id === root.id ? { ...run, adopted: { repository: "/work/repo", head: sha, ref: "refs/heads/main", dirty: [] } } : run)),
-        task("writer", root.id, { status: "delivered", gitPlan: plan, delivery: { state: "local", sha }, reported: true, result: "done" }),
-        task("after", root.id, { dependsOn: ["writer"] }),
-      ] }) }));
-      await manager.tick();
-      expect(calls).toEqual(["adopt", "integrate"]);
-      const after = await runs();
-      expect(after.find(run => run.id === "writer")?.delivery?.state).toBe("integrated");
-      expect(after.find(run => run.id === root.id)?.gitPlan).toMatchObject({ branch: "feat/x" });
-      expect(after.find(run => run.id === root.id)?.status).toBe("running");
     });
   });
 
