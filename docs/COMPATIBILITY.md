@@ -2,10 +2,19 @@
 
 Zelqio Flow declara en `paseo-plugin.json` el intervalo de distribución aceptado por el daemon y los clientes. Una actualización ordinaria de Paseo debe conservar el funcionamiento de los contratos compatibles y el estado del usuario. La compatibilidad fina se decide por capacidad en los adaptadores existentes.
 
+## Política mientras Paseo sea anterior a 1.0.0
+
+Paseo todavía publica versiones preliminares (0.x). Mientras no exista 1.0.0, Zelqio Flow evoluciona con las versiones estables de Paseo y no mantiene compatibilidad indefinida con previsualizaciones antiguas:
+
+- **La base es la última estable verificada.** Cuando hay una versión publicada compatible y buena base, se actualizan juntos el SDK (`@getpaseo/plugin`, fijado a la versión exacta), el mínimo soportado en `paseo-plugin.json`, los arneses (`poc/e2e`), la CI y la documentación.
+- **El mínimo sube cuando es viable.** No se conservan ramas de código ni pruebas para versiones antiguas. Las pruebas fijan una versión exacta; esa versión se sustituye en la siguiente actualización. El historial de lo verificado queda en Git y en `docs/evidence/`.
+- **La actualización del plugin precede a la instalación habitual.** El propietario actualiza el daemon (≥ el nuevo mínimo) antes de instalar el plugin; la instalación habitual y el daemon activo no se tocan durante turnos activos ni sin aprobación.
+- **Paseo 1.0.0.** Al publicarse, tras comprobar su compatibilidad pasa a ser la nueva base y se reevalúa esta política.
+
 ## Qué se declara
 
 - El rango tiene la forma `>=A.B.C <D.E.F`.
-- **Inferior:** la versión verificada más antigua que se sigue soportando.
+- **Inferior:** la versión verificada más antigua que se sigue soportando (hoy 0.19.3, según la política anterior).
 - **Superior (exclusivo):** la **siguiente versión menor** a la más reciente verificada. Ejemplo: con 0.18.1 verificada, el rango termina en `<0.19.0`.
 - Los parches de una serie menor verificada (por ejemplo 0.18.2) quedan cubiertos por el rango sin prueba previa. Las versiones de Paseo han mantenido el SDK de plugins aditivo dentro de una serie menor (comparación de tipos 0.17.4 → 0.18.1 sin eliminaciones ni cambios de firma en `plugin`, `client` y `protocol`). Esa presunción se comprueba después: `node tools/check-paseo-compat.mjs` lista los parches dentro del rango sin evidencia y deben verificarse con el mismo procedimiento.
 - Para una nueva serie se verifica la estable disponible y se prepara el manifiesto como parte del ciclo ordinario de compatibilidad. Si el host actualizado queda fuera del intervalo, la regresión se trata como bloqueo de distribución. Se conserva la instalación y sus datos mientras se valida el candidato.
@@ -16,7 +25,7 @@ La fuente de verdad de lo verificado es [`docs/paseo-compatibility.json`](paseo-
 
 | Entorno | Verificación proporcional |
 |---|---|
-| Versión mínima soportada (0.17.4) | Contratos públicos usados, instalación y carga, lectura de estado compatible, registro básico de hooks y contribuciones. Repetir al cambiar adaptadores, manifiesto o formato persistido. |
+| Versión mínima soportada (0.19.3) | Contratos públicos usados, instalación y carga, lectura de estado compatible, registro básico de hooks y contribuciones. Repetir al cambiar adaptadores, manifiesto o formato persistido. |
 | Última versión estable | Instalación aislada y actualización de un home de prueba con ajustes, historial y sesiones existentes. Verificar un recorrido de Flow y Composer, las capacidades nativas cambiadas y sus fallos, y el reinicio con estado pendiente. |
 
 Reutilizar las sondas ya acreditadas cuando el contrato correspondiente permanezca estable. Añadir casos por capacidad. Un fallo opcional se aísla, con señales como cuota desconocida o control no disponible. Si falta evidencia de autorización, autoridad o seguridad de los datos, se conserva el estado y se bloquea el efecto. Un intervalo admitido por el manifiesto tampoco habilita una función por sí solo.
@@ -29,7 +38,7 @@ Siempre en aislamiento: no se actualiza ni se reinicia la instalación habitual 
 2. **Instalar en el sandbox:** un directorio `v<versión>` con `@getpaseo/cli`, `@getpaseo/plugin` y `@getpaseo/server` de esa versión exacta.
 3. **Comparar el SDK:** diferencias de los `.d.ts` de `@getpaseo/plugin`, `@getpaseo/client` y `@getpaseo/protocol` frente a la última versión verificada. Importan las eliminaciones y los cambios de firma de lo que usa el plugin: hooks (`agent.create.before/after`, `agent.open.before`, `agent.turn.after`), `paseo.agents`, `paseo.workspaces`, `paseo.providers.listUsage`, herramientas de agente, RPC y componentes de cliente.
 4. **Contratos:** comprobar los tipos contra el SDK fijado y ejecutar los casos focalizados afectados. Ejecutar la suite completa para cambios transversales o cuando cambie el contrato del adaptador.
-5. **Daemon aislado:** usar `poc/e2e/run.mjs` (S1–S8) y `poc/e2e/delegation.mjs` (D1–D7) con las selecciones relevantes. Cada ejecución usa su propio puerto y su propio home y verifica al final que se haya preservado el daemon habitual.
+5. **Daemon aislado:** usar `poc/e2e/run.mjs` (S1–S8) y `poc/e2e/delegation.mjs` (D1–D9; el espacio de trabajo del arnés es un repositorio Git con un commit) con las selecciones relevantes. Cada ejecución usa su propio puerto y su propio home y verifica al final que se haya preservado el daemon habitual.
 6. **Cliente:** el cliente móvil no se puede automatizar aquí. Se revisan las notas de la versión por cambios en plugins de cliente y se pide al propietario la comprobación visual cuando el cambio la justifique (ver S08-T04).
 7. **Registrar:** añadir la versión a `docs/paseo-compatibility.json`, ajustar el rango y dejar la evidencia en `docs/evidence/`.
 8. Integrar con Smart Review y actualizar la instalación en vivo (más abajo).
@@ -50,7 +59,7 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ## Capacidades condicionales
 
-- **Cola de mensajes del agente.** `PaseoAgentHandle.queue.list()` existe en los tipos del SDK desde 0.19 y el host la acepta desde 0.18.2 (`features.agentMessageQueue`); en 0.17.4 el tipo no la expone. Los tipos de desarrollo se fijan en `@getpaseo/plugin` 0.19.1 y el adaptador (`server/paseo-agent-port.ts`) lee la cola solo si el runtime la ofrece. Si falta o el host la rechaza, el resultado es «desconocido» (`null`), nunca «vacía», y el flujo no cambia. Sin esta lectura, un agente inactivo con mensajes pendientes se trata como antes.
+- **Cola de mensajes del agente.** `PaseoAgentHandle.queue.list()` existe en los tipos del SDK desde 0.19 y el host la acepta desde 0.18.2 (`features.agentMessageQueue`); en 0.17.4 el tipo no la expone. Los tipos de desarrollo se fijan en `@getpaseo/plugin` 0.19.3 y el adaptador (`server/paseo-agent-port.ts`) lee la cola solo si el runtime la ofrece. Si falta o el host la rechaza, el resultado es «desconocido» (`null`), nunca «vacía», y el flujo no cambia. Sin esta lectura, un agente inactivo con mensajes pendientes se trata como antes.
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 

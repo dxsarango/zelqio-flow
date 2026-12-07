@@ -3,7 +3,7 @@ import { relative, isAbsolute, sep } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { AgentPort, AgentSnapshot } from "./run-manager";
 
-type TimelineEntry = { item?: { type?: string; text?: string; name?: string } };
+type TimelineEntry = { turnId?: string; item?: { type?: string; text?: string; name?: string } };
 
 function entriesOf(payload: unknown): TimelineEntry[] {
   const entries = (payload as { entries?: unknown } | null)?.entries;
@@ -84,6 +84,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         model: typeof agent.model === "string" && agent.model ? agent.model : undefined,
         // A provider without persistence has no session id: the agent id stands in, so only a provider change is detectable.
         sessionId: typeof agent.persistence?.sessionId === "string" && agent.persistence.sessionId ? agent.persistence.sessionId : `agent:${agentId}`,
+        activeTurnId: typeof agent.activeTurn?.turnId === "string" && agent.activeTurn.turnId ? agent.activeTurn.turnId : null,
         status: agent.status,
         lastError: typeof agent.lastError === "string" && agent.lastError ? agent.lastError : null,
         pendingPermissions: agent.pendingPermissions?.length ?? 0,
@@ -128,10 +129,32 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       }
     },
 
-    async lastReply(agentId) {
-      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 40 });
-      const replies = entriesOf(page).map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
+    async lastReply(agentId, turnId) {
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: turnId ? 200 : 40 });
+      const entries = entriesOf(page);
+      // With a turn id only that turn's entries count. A timeline that cannot attribute the turn gives no reply at all:
+      // an answer of another turn is never taken for this one.
+      const scoped = turnId ? entries.filter(entry => entry.turnId === turnId) : entries;
+      const replies = scoped.map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
       return replies.length ? (replies[replies.length - 1]?.text ?? null) : null;
+    },
+
+    async readTurn(agentId, turnId) {
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+      const own = entriesOf(page).filter(entry => entry.turnId === turnId);
+      if (own.length === 0) return { known: false, request: null, reply: null };
+      const requests = [...new Set(own.map(entry => entry.item).filter(item => item?.type === "user_message" && item.text).map(item => item!.text!))];
+      const replies = own.map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
+      // One request per turn; several are ambiguous and attribute nothing.
+      return { known: true, request: requests.length === 1 ? requests[0] : null, reply: replies.length ? (replies[replies.length - 1]?.text ?? null) : null };
+    },
+
+    async turnFollows(agentId, earlier, later) {
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+      const order = entriesOf(page).map(entry => entry.turnId);
+      const first = order.indexOf(earlier);
+      const second = order.indexOf(later);
+      return first < 0 || second < 0 ? null : second > first;
     },
 
     async failedTools(agentId) {

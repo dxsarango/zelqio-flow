@@ -13,7 +13,7 @@ import { isolate } from "./isolation.mjs";
 // F2 restores the previous version of the state, which can hold an older record of an earlier run; that run is then settled
 // by the normal recovery (one reopen, a 60 s settle window, then a replacement), so F3 waits for the queue to clear.
 // In every case the run must end bounded, with no duplicate agent beyond an authorized replacement.
-const [, , sandbox, runId, git, version = "0.19.1"] = process.argv;
+const [, , sandbox, runId, git, version = "0.19.3"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/fault.mjs <sandbox> <run-id> <git.exe> [version]");
 const probe = isolate(sandbox, runId, git, version, { delegation: false, fixtureTools: false });
 const repository = fileURLToPath(new URL("../../", import.meta.url));

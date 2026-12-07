@@ -281,6 +281,16 @@ export class GitDelivery {
       tracked: nul(tracked), untracked: nul(untracked), operation: operations.some(Boolean) };
   }
 
+  /** Whether `sha` exists in the repository of `cwd` and descends from `base`. Anything Git cannot confirm is false. */
+  async descends(cwd: string, base: string, candidate: string): Promise<boolean> {
+    try {
+      await this.git(cwd, "cat-file", "-e", candidate + "^{commit}");
+      return await this.ancestor(cwd, base, candidate);
+    } catch {
+      return false;
+    }
+  }
+
   private async ancestor(cwd: string, before: string, after: string) {
     return this.git(cwd, "merge-base", "--is-ancestor", before, after).then(() => true, error => {
       if (errorCode(error, 1)) return false;
@@ -1207,43 +1217,140 @@ export class GitDelivery {
       const target = await this.managed(parentPlan);
       if (!samePath(target.cwd, plan.source) || source.repository !== target.repository || source.head !== candidate) return block("integration_target_changed");
       if (target.operation || target.tracked.length || target.untracked.length) return block("integration_worktree_dirty");
-      const id = child.id + "-integrate";
-      const saved = await this.plans.update(state => ({ result: state.plans[id] }));
-      let expected = saved?.expectedSha;
-      if (!expected) {
-        if (await this.ancestor(target.cwd, candidate, target.head)) return { state: "integrated", sha: candidate };
-        if (!await this.ancestor(target.cwd, plan.baseSha, target.head)) return block("base_diverged");
-        if (target.head === plan.baseSha) expected = candidate;
-        else {
-          const contents = await this.git(target.cwd, "merge-tree", "--write-tree", target.head, candidate)
-            .catch(async error => {
-              if (!errorCode(error, 1)) throw error;
-              // merge-tree leaves the checkout alone. Verify both refs and the clean target before reporting the conflict.
-              const [after, childHead] = await Promise.all([
-                this.checkout(target.cwd),
-                this.revision(source.cwd, source.ref),
-              ]);
-              if (after.repository !== target.repository || after.ref !== target.ref || after.head !== target.head ||
-                  after.operation || after.tracked.length || after.untracked.length || childHead !== candidate) {
-                return block("integration_target_changed");
-              }
-              return block("integration_conflict");
-            });
-          expected = sha.parse((await this.git(target.cwd, "commit-tree", sha.parse(contents.trim()), "-p", target.head,
-            "-p", candidate, "-m", "chore: integrate delegated task")).trim());
-        }
+      if (!await this.mergeInto(parentPlan, target, candidate, child.id + "-integrate", plan.baseSha, "chore: integrate delegated task", source)) {
+        return { state: "integrated", sha: candidate };
       }
-      const intent = await this.effect(id, { repository: target.repository, targetRef: target.ref, previousSha: target.head, expectedSha: expected },
-        () => this.revision(target.cwd, target.ref), async operation => {
-          const fresh = await this.managed(parentPlan);
-          if (fresh.head !== operation.previousSha || fresh.operation || fresh.tracked.length || fresh.untracked.length) block("integration_worktree_dirty");
-          // Fast-forward to a precomputed merge commit so Git updates both the ref and checkout without a conflict state.
-          await this.git(target.cwd, "merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", operation.expectedSha);
-        });
-      if (!await this.ancestor(target.cwd, intent.expectedSha, await this.revision(target.cwd, target.ref))) return block("integration_target_changed");
       return { state: "integrated", sha: candidate };
     } catch (error) {
       return { state: "blocked", sha: candidate, reason: error instanceof DeliveryBlocked ? error.message : "integration_unverified" };
+    }
+  }
+
+  /**
+   * Merges `candidate` into the managed worktree of `plan` (already checked as `target`) without a conflict state: the
+   * merge commit is computed off-checkout and the worktree fast-forwards to it, recorded as an intent so a restart
+   * finishes the same operation. Returns false when the candidate was already contained. `base`, when given, must be
+   * an ancestor of the target; `source`, when given, is the candidate's own checkout, re-read to report a conflict.
+   */
+  private async mergeInto(plan: RunGitPlan, target: Checkout, candidate: string, id: string, base: string | null, message: string, source?: Checkout): Promise<boolean> {
+    const saved = await this.plans.update(state => ({ result: state.plans[id] }));
+    let expected = saved?.expectedSha;
+    if (!expected) {
+      if (await this.ancestor(target.cwd, candidate, target.head)) return false;
+      if (base !== null && !await this.ancestor(target.cwd, base, target.head)) return block("base_diverged");
+      if (await this.ancestor(target.cwd, target.head, candidate)) expected = candidate;
+      else {
+        const contents = await this.git(target.cwd, "merge-tree", "--write-tree", target.head, candidate)
+          .catch(async error => {
+            if (!errorCode(error, 1)) throw error;
+            // merge-tree leaves the checkout alone. Verify both refs and the clean target before reporting the conflict.
+            const [after, sourceHead] = await Promise.all([
+              this.checkout(target.cwd),
+              source ? this.revision(source.cwd, source.ref) : Promise.resolve(candidate),
+            ]);
+            if (after.repository !== target.repository || after.ref !== target.ref || after.head !== target.head ||
+                after.operation || after.tracked.length || after.untracked.length || sourceHead !== candidate) {
+              return block("integration_target_changed");
+            }
+            return block("integration_conflict");
+          });
+        expected = sha.parse((await this.git(target.cwd, "commit-tree", sha.parse(contents.trim()), "-p", target.head,
+          "-p", candidate, "-m", message)).trim());
+      }
+    }
+    const intent = await this.effect(id, { repository: target.repository, targetRef: target.ref, previousSha: target.head, expectedSha: expected },
+      () => this.revision(target.cwd, target.ref), async operation => {
+        const fresh = await this.managed(plan);
+        if (fresh.head !== operation.previousSha || fresh.operation || fresh.tracked.length || fresh.untracked.length) block("integration_worktree_dirty");
+        // Fast-forward to a precomputed merge commit so Git updates both the ref and checkout without a conflict state.
+        await this.git(target.cwd, "merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", operation.expectedSha);
+      });
+    if (!await this.ancestor(target.cwd, intent.expectedSha, await this.revision(target.cwd, target.ref))) return block("integration_target_changed");
+    return true;
+  }
+
+  /**
+   * The integration target of a coordinator that works in a checkout of its own (a native session): a new branch at that
+   * checkout's current commit, checked out in a separate worktree that Zelqio Flow owns. Its writers branch from it and
+   * are integrated into it while the coordinator keeps working; the coordinator's checkout is only read, never changed.
+   * Returns null when the checkout is not a Git repository. Idempotent: a restart reuses the same branch and worktree.
+   */
+  async prepareIntegration(run: RunRecord, title: string | null): Promise<RunGitPlan | null> {
+    const baseline = run.adopted;
+    if (!baseline) return null;
+    const inside = await this.git(run.cwd, "rev-parse", "--is-inside-work-tree").catch(() => "false");
+    if (inside.trim() !== "true") return null;
+    const tree = await this.checkout(run.cwd);
+    if (tree.repository !== baseline.repository) block("checkout_moved");
+    const { type, subject } = gitLabel(title, run.capability);
+    const slug = subject.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "");
+    const id = run.id + "-integration";
+    const saved = await this.plans.update(state => ({ result: state.plans[id] }));
+    const branch = saved ? saved.targetRef.slice("refs/heads/".length) : type + "/" + (slug || "task") + "-" + run.id.replace(/^run-/, "");
+    const head = saved?.expectedSha ?? tree.head;
+    if (!saved && !await this.ancestor(tree.cwd, baseline.head, head)) block("checkout_moved");
+    const ref = branchRef(branch);
+    const absent = opaque("absent " + ref, head);
+    const intent = await this.effect(id, { repository: tree.repository, targetRef: ref, previousSha: absent, expectedSha: head },
+      async () => this.revision(tree.cwd, ref).catch(() => absent),
+      async operation => {
+        await this.git(tree.cwd, "update-ref", "-m", "integration target", ref, operation.expectedSha, "0".repeat(operation.expectedSha.length));
+      });
+    const path = join(this.directory, "integration", run.id);
+    const registered = nul(await this.git(tree.cwd, "worktree", "list", "--porcelain", "-z"))
+      .some(line => line.startsWith("worktree ") && samePath(line.slice(9).replaceAll("\\", "/"), path.replaceAll("\\", "/")));
+    if (!registered) {
+      await mkdir(dirname(path), { recursive: true });
+      await this.git(tree.cwd, "worktree", "add", "--", path, branch).catch(() => block("isolation_unverified"));
+    }
+    const target = await this.checkout(path);
+    if (target.repository !== tree.repository || target.ref !== ref || samePath(target.cwd, tree.cwd) || samePath(target.gitDir, target.commonDir)
+      || !await this.ancestor(target.cwd, intent.expectedSha, target.head)) block("isolation_unverified");
+    return { repository: tree.repository, source: tree.cwd, baseRef: baseline.ref.startsWith("refs/heads/") ? baseline.ref : ref,
+      baseSha: intent.expectedSha, branch, cwd: target.cwd, workspaceId: "integration-" + run.id };
+  }
+
+  /**
+   * Before a coordinator with an integration target delivers, what it did in its own checkout (commits after the target
+   * was prepared, and uncommitted changes, committed off-checkout with a private index) is merged into the target, so the
+   * delivered commit holds both its workers' and its own work. The same attribution rules as an adopted delivery apply.
+   */
+  async foldCheckout(run: RunRecord): Promise<RunDelivery | null> {
+    const plan = run.gitPlan;
+    const baseline = run.adopted;
+    if (!plan?.cwd || !baseline) return { state: "blocked", reason: "isolation_unverified" };
+    try {
+      const tree = await this.checkout(run.cwd);
+      if (tree.repository !== baseline.repository || tree.repository !== plan.repository) return { state: "manual", reason: "checkout_moved" };
+      if (tree.operation) return { state: "blocked", reason: "operation_in_progress", nextAt: this.clock() + 60_000 };
+      const dirty = tree.tracked.length > 0 || tree.untracked.length > 0;
+      if (!await this.ancestor(tree.cwd, baseline.head, tree.head)) return { state: "manual", reason: "checkout_moved" };
+      let candidate = tree.head;
+      if (dirty) {
+        // Changes that were already there at adoption are not the run's: they are never committed on its behalf.
+        if (baseline.dirty.length) return { state: "manual", reason: "baseline_dirty" };
+        if (samePath(tree.gitDir, tree.commonDir)) return { state: "manual", reason: "main_checkout" };
+        const changed = [...tree.untracked, ...nul(await this.git(tree.cwd, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--"))];
+        if (changed.some(path => privatePath.test(path))) block("sensitive_content");
+        const { type, subject } = gitLabel(run.title, run.capability);
+        const index = join(tree.gitDir, "zelqio-" + run.id + "-fold.index");
+        try {
+          await this.gitIndex(tree.cwd, index, "read-tree", tree.head);
+          await this.gitIndex(tree.cwd, index, "--literal-pathspecs", "add", "-A", "--", ".");
+          const contents = sha.parse((await this.gitIndex(tree.cwd, index, "write-tree")).trim());
+          if ((await this.scan(tree.cwd, [tree.head, contents], false)).length) {
+            candidate = sha.parse((await this.git(tree.cwd, "commit-tree", contents, "-p", tree.head, "-m", type + ": " + subject)).trim());
+          }
+        } finally {
+          await rm(index, { force: true });
+        }
+      }
+      const target = await this.managed(plan);
+      if (target.operation || target.tracked.length || target.untracked.length) return { state: "blocked", reason: "integration_worktree_dirty" };
+      await this.mergeInto(plan, target, candidate, run.id + "-fold-" + candidate.slice(0, 12), null, "chore: integrate coordinator work");
+      return null;
+    } catch (error) {
+      return { state: "blocked", reason: error instanceof DeliveryBlocked ? error.message : "integration_unverified" };
     }
   }
 

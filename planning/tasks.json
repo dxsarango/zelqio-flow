@@ -2177,6 +2177,22 @@
           "date": "2026-12-06",
           "notes": "PR 181 fusionado en main como c55aa41 tras aprobación visual del propietario y textos compactos EN/ES. Actualización de la instalación habitual preparada en docs/COMPATIBILITY.md; sin aplicar.",
           "limitations": "Móvil, tema claro y ES no observados visualmente. Confirmación de cambios de configuración de Git en la UI pendiente."
+        },
+        {
+          "kind": "change",
+          "command": "node poc/e2e/delegation.mjs <aislado 0.19.3> (D1-D9); node poc/e2e/run.mjs <aislado 0.19.3> S1-S8 por escenario; tsc; eslint; vitest run",
+          "result": "PASS",
+          "date": "2026-12-07",
+          "notes": "PR 183, tercera iteración tras segunda revisión de Codex no apta sobre 7055241 (controles comunes: guarda única en launch/prepareHandoff para destinos nativos y procedencia duradera, mayActOn para reanudar/reabrir/informar, identidad de turno en cierres y llamadas con mutaciones ambiguas rechazadas, admisión transaccional, petición/respuesta por turno, independencia de revisiones por procedencia completa, retención de cadena activa, integración temprana de dependencias de workers). Segunda iteración de referencia: PR 183, segunda iteración tras revisión de Codex no apta sobre 4471da4. Identidad lógica de coordinación (coordinationId + cadena de runs por turno nativo), admisión solo por evento nativo con turnId y estado efectivo del agente, consultas sin escritura, política de herramientas revalidada, selección de coordinador solo con herramientas confirmadas, mismo proveedor sin traslado de permisos (relevo nativo retenido con motivo), resultado leído del turno correcto, reserva liberada si falla el guardado. Paralelismo de trabajadores conservado. Base Paseo 0.19.3 (SDK idéntico a 0.19.2 y 0.19.1) y política permanente pre-1.0 en docs/COMPATIBILITY.md. Arnés: workspace Git, D1-D9 completos. Ver docs/evidence/S06-T05-automatic-root-activation.md.",
+          "limitations": "Proveedores sintéticos; sin Composer en pantalla ni proveedores reales. D7 intermitente (2 fallos de 8 en el candidato, 0 de 6 en 7055241; causa no identificada). S1-S8 pasan por escenario aislado; en una sola tanda se contaminan por la caché de uso de 30 s. npm run check completo falla localmente solo por .authority-work/.refs/lifecycle.d.ts, fichero local excluido de Git y ausente en CI. Pendiente revisión independiente focalizada de Codex; no fusionar antes de un veredicto favorable. Instalación habitual y daemon sin actualizar (requiere daemon >= 0.19.3)."
+        },
+        {
+          "kind": "change",
+          "command": "node poc/e2e/delegation.mjs <aislado 0.19.3> (D1-D9); node poc/e2e/run-isolated.mjs <aislado 0.19.3> (S1-S8, daemon y home por escenario); tsc; eslint; vitest run",
+          "result": "PASS",
+          "date": "2026-12-07",
+          "notes": "PR 183, cuarta iteración tras la tercera revisión de Codex no apta sobre 148ccdb. Defectos de Zelqio corregidos con el runtime existente: B2 (vínculo de identidad en efectos pendientes, procedencia triestado, herramientas exigidas a toda raíz nativa), B3 (destino de integración preparado antes de asignar escritores, foldCheckout del coordinador, prueba con Git real), B4 (procedencia completa en ambos lados y candidato ligado en Git), hallazgos 1-4 (orden verificable de turnos, creación deduplicada persistente, clave de delegación transaccional, reservas huérfanas reconciliadas al reiniciar) y D7 (defecto real: umbral de frescura móvil; ahora verifyAfter fijo por espera). B1 es limitación de Paseo 0.19.3 (sin turnId ni id de invocación en AgentToolContext): autoridad a nivel de agente y coordinación, señal de cancelación respetada, sin heurística; propuesta upstream sin publicar en docs/upstream/paseo-agent-tool-invocation.md. D1-D9 9/9, S1-S8 aislado 8/8, vitest 1249 pasan. Ver docs/evidence/S06-T05-automatic-root-activation.md.",
+          "limitations": "Proveedores sintéticos; sin Composer en pantalla ni proveedores reales. Límite residual de B1 hasta un cambio upstream: una llamada tardía de un turno anterior con la coordinación viva cuenta como de esa coordinación. Relevo nativo con permisos equivalentes sigue retenido (sin lectura de permisos efectivos). Pendiente revisión independiente de Codex sobre el SHA final; no fusionar antes. Instalación habitual y daemon sin actualizar."
         }
       ],
       "owner": "orchestrator",

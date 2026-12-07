@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isolate } from "./isolation.mjs";
 
-const [, , sandbox, runId, git, version = "0.17.6", ...options] = process.argv;
+const [, , sandbox, runId, git, version = "0.19.3", ...options] = process.argv;
 const delegation = options.includes("--delegation-isolation");
 const selection = options.filter(option => option !== "--delegation-isolation");
 assert(sandbox && runId && git, "Usage: node poc/e2e/run.mjs <sandbox> <run-id> <git.exe> [version] [--delegation-isolation] [S1 S2 …]");
@@ -252,16 +252,27 @@ try {
     assert.equal(untouched.model, `${b}-model`);
     assert(!untouched.metadata["zelqio-flow.routing"]);
     assert(!(await list()).some(row => row.current?.agentId === manual.id));
+    // The fixture reports a usage limit for fixture-a, so the native session is created there.
     const adopted = await api.agents.create({
-      config, cwd: probe.cwd, prompt: "S5 native Automatic [[limit]]", clientMessageId: "s5-native-automatic",
+      config: { provider: `${a}/${a}-model` }, cwd: probe.cwd, prompt: "S5 native Automatic [[limit]]", clientMessageId: "s5-native-automatic",
       metadata: { "zelqio-flow.orchestration": { version: 1, mode: "automatic" } },
     });
+    // Automatic keeps the provider the person selected: its permissions cannot be shown to carry over to another one.
     const routed = await native(adopted.id);
     assert.equal(routed.provider, a, JSON.stringify(routed.metadata));
     assert.equal(routed.model, `${a}-model`);
+    assert.equal(routed.metadata["zelqio-flow.routing"].status, "routed");
     const run = await eventually(list, rows => rows.some(row => row.history.some(event => event.agentId === adopted.id && event.note === "adopted")));
     const actual = run.find(row => row.history.some(event => event.agentId === adopted.id && event.note === "adopted"));
-    return { ...await reassigned(actual.id, "S5 native Automatic"), manualAgent: manual.id, manualProvider: untouched.provider };
+    assert.equal(actual.role, "orchestrator");
+    assert.equal(actual.capability, "coordinate");
+    // At the provider's limit the native session waits for its own provider: no replacement agent is created under other permissions.
+    const waiting = await eventually(() => find(actual.id), row => row?.status === "waiting_quota");
+    assert.equal(waiting.current.agentId, adopted.id);
+    assert(waiting.history.some(event => /handoff withheld/.test(event.note ?? "")), JSON.stringify(waiting.history));
+    assert.deepEqual((await list()).filter(row => row.history.some(event => event.agentId === adopted.id)).map(row => row.id), [actual.id]);
+    assert.equal(waiting.history.filter(event => event.kind === "started" || event.kind === "reassigned").length, 1);
+    return { adopted: adopted.id, provider: a, waiting: true, handoffWithheld: true, manualAgent: manual.id, manualProvider: untouched.provider };
   });
   await scenario("S6", async () => {
     await settings(false);

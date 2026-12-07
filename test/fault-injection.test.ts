@@ -57,7 +57,7 @@ async function runFixture() {
       if (known) return { id: known };
       const id = `agent-${agents.size + 1}`;
       keys.set(input.key, id);
-      agents.set(id, { id, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null });
+      agents.set(id, { id, provider: input.provider, model: input.model, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null });
       return { id };
     }),
     snapshot: async id => agents.get(id) ?? null,

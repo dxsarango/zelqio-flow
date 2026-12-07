@@ -82,7 +82,7 @@ describe("run manager: real orchestration loop over native agents", () => {
   let settings: ZelqioSettings;
   let catalog: ProviderCatalogData;
 
-  const build = (extra: { maxConcurrent?: number; maxAttempts?: number; stallMs?: number; roles?: import("../shared/roles").RolesConfig; exhaustion?: ProviderExhaustion } = {}) => new RunManager({
+  const build = (extra: { recheckMs?: number; maxConcurrent?: number; maxAttempts?: number; stallMs?: number; roles?: import("../shared/roles").RolesConfig; exhaustion?: ProviderExhaustion } = {}) => new RunManager({
     port: paseo,
     store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
     attempts: new AttemptJournal(directory, () => now),
@@ -92,7 +92,7 @@ describe("run manager: real orchestration loop over native agents", () => {
     readSettings: async () => settings,
     readRoles: async () => extra.roles ?? {},
     clock: () => now,
-    recheckMs: 5 * 60_000,
+    recheckMs: extra.recheckMs ?? 5 * 60_000,
     maxConcurrent: extra.maxConcurrent,
     maxAttempts: extra.maxAttempts,
     stallMs: extra.stallMs,
@@ -296,6 +296,68 @@ describe("run manager: real orchestration loop over native agents", () => {
       await manager.tick();
       expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1 });
       expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    // Third review, D7: every unverified check moved the next check time, and the sample had to be newer than that moving
+    // time, so a sample taken after the reset but before the next scheduled check could never verify the wait.
+    it("resumes on a sample taken after the reset even when it is older than the next scheduled check", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      const reset = waiting.resumeAt!;
+      now = reset + 1;
+      usage = null;
+      await manager.tick();
+      const [unverified] = await manager.list();
+      expect(unverified).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1, verifyAfter: reset });
+      // Paseo refreshed after the reset, but before the check scheduled next: it is still a sample after the reset.
+      const sampled = reset + 60_000;
+      expect(sampled).toBeLessThan(unverified.resumeAt!);
+      now = unverified.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, sampled)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
+    });
+
+    // Isolated S7: the note that asks a person to look (after 6 unverified checks) is not a new wait, and must not move it.
+    it("still accepts a sample taken after the reset once a person has been asked to look", async () => {
+      use("alpha", "primary");
+      // A short check interval (as in the isolated harness) puts six unverified checks within the sample's freshness.
+      const manager = build({ recheckMs: 500 });
+      let run = await wait(manager);
+      const reset = run.verifyAfter!;
+      now = reset + 1;
+      const sampled = now;
+      for (let check = 1; check <= 6; check++) {
+        now = Math.max(now, run.resumeAt!) + 1;
+        await manager.tick();
+        [run] = await manager.list();
+      }
+      expect(run).toMatchObject({ status: "waiting_quota", attention: true, unverifiedChecks: 6, verifyAfter: reset });
+      expect(run.history.at(-1)!.at).toBeGreaterThan(sampled);
+      now = run.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, sampled)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+    });
+
+    it("fixes the threshold of a wait recorded before it had one at its current check time", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+      await store.update(state => ({ result: undefined, next: { ...state, runs: state.runs.map(run => ({ ...run, verifyAfter: undefined })) } }));
+      const fixed = waiting.resumeAt!;
+      now = fixed + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, fixed - 1)] };
+      await manager.tick();
+      const [unverified] = await manager.list();
+      expect(unverified).toMatchObject({ status: "waiting_quota", verifyAfter: fixed });
+      now = unverified.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, fixed + 60_000)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
     });
 
     it("backs off the checks once a person has been asked to look", async () => {
@@ -983,10 +1045,12 @@ describe("run manager: real orchestration loop over native agents", () => {
   it("reconciles a reserved attempt of a terminal run after a restart", async () => {
     use("alpha", "primary");
     paseo.failCreate = true;
-    vi.spyOn(AttemptJournal.prototype, "settle").mockResolvedValueOnce({ status: "blocked" });
+    // Every settle of this session is refused, as if the process died before any of them: only a restart can reconcile it.
+    const settle = vi.spyOn(AttemptJournal.prototype, "settle").mockResolvedValue({ status: "blocked" });
     const manager = build({ maxConcurrent: 1 });
     expect((await submit(manager)).status).toBe("failed");
     expect((await new AttemptJournal(directory, () => now).read()).entries[0].status).toBe("reserved");
+    settle.mockRestore();
     await build({ maxConcurrent: 1 }).recoverAfterRestart();
     expect((await new AttemptJournal(directory, () => now).read()).entries[0]).toMatchObject({ status: "settled", outcome: "not_launched" });
   });
@@ -1002,11 +1066,14 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.adopt({ agentId: native.id, provider: "alpha", model: "alpha-model", cwd: "/work/repo" })).id).toBe(adopted.id);
     expect(await manager.list()).toHaveLength(1);
 
+    // A native session keeps the permissions its owner chose in Paseo, which a replacement cannot be shown to hold:
+    // its limit makes it wait, with the reason recorded, instead of handing it to another provider.
     paseo.fail(native.id, "Usage limit reached. Try again in 3 hours.");
     await manager.tick();
     const [run] = await manager.list();
-    expect(run.current?.provider).toBe("beta");
-    expect(paseo.created.at(-1)?.prompt).toContain("Refactor the parser");
+    expect(run).toMatchObject({ status: "waiting_quota", current: { agentId: native.id, provider: "alpha" } });
+    expect(run.history.at(-1)?.note).toMatch(/handoff withheld/);
+    expect(paseo.created).toHaveLength(1);
   });
 
   it("reads a limit that arrives as the last reply of a finished turn, not as an error", async () => {

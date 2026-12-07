@@ -15,6 +15,8 @@ import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
 import type { ModelAvailability } from "./local-availability";
 import { classifyFailure, limitFromReply, redactSecrets } from "./quota-signal";
+import { coordinationToolsAvailable, type DaemonToolsView } from "./coordination-tools";
+import type { ToolCall } from "./delegation-tools";
 import { resolveRoles } from "./roles";
 import { heldForOwner, localGrant, localScopeDigest, LOCAL_AUTHORIZATION_TTL_MS, MAX_OPEN_LOCAL_PROPOSALS } from "./local-authorization";
 import { checkLocalPolicyPaths, localPolicyRevision, resolveLocalPolicy, type LocalPolicyUsage } from "./local-policy";
@@ -48,6 +50,8 @@ export interface AgentSnapshot {
   archived: boolean;
   /** Paseo has a persisted session that can be reopened for this agent. */
   restorable: boolean;
+  /** The native turn in progress, when Paseo reports one. */
+  activeTurnId?: string | null;
   /** When the user last wrote to the agent, in epoch milliseconds. Used to notice that a person took over. */
   lastUserMessageAt: number | null;
   /** When Paseo last updated the agent, in epoch milliseconds. Absent when the source cannot say. */
@@ -108,7 +112,18 @@ export interface AgentPort {
   send(agentId: string, text: string, messageId: string): Promise<void>;
   stop(agentId: string): Promise<void>;
   /** The final answer of the latest turn, if any. */
-  lastReply(agentId: string): Promise<string | null>;
+  /** The last assistant message; with a turn id, only that turn's (null when that turn said nothing). */
+  lastReply(agentId: string, turnId?: string): Promise<string | null>;
+  /**
+   * What Paseo's timeline holds for one turn. `known` is false when no entry carries that turn id (the turn cannot be
+   * attributed); `request` and `reply` are null when absent or ambiguous. Never guessed from another turn.
+   */
+  readTurn?(agentId: string, turnId: string): Promise<{ known: boolean; request: string | null; reply: string | null }>;
+  /**
+   * Whether `later` began after `earlier` in the agent's own timeline, read once so both are ordered by the same page.
+   * Null when either turn is not in it: the order is then unknown.
+   */
+  turnFollows?(agentId: string, earlier: string, later: string): Promise<boolean | null>;
   /** A short transcript tail used to brief a replacement agent. */
   recentActivity(agentId: string): Promise<string>;
   /** Zelqio tools whose last call in the agent's final turn failed. Optional: absent means it cannot be told. */
@@ -145,6 +160,12 @@ export interface RunManagerDeps {
   readSettings(): Promise<ZelqioSettings | null>;
   /** The user's role edits and custom roles. Built-in roles apply when absent. */
   readRoles?(): Promise<RolesConfig>;
+  /**
+   * The owner's daemon policy for the tools agents receive (read-only). When provided, a root coordinator is selected,
+   * replaced or confirmed only on a provider whose coordination tools are confirmed available now; null means the
+   * policy could not be read, which never counts as available. Absent: the check is not wired (tests).
+   */
+  readTools?(): Promise<DaemonToolsView | null>;
   clock?: () => number;
   /** Runs that may be active at once. The rest wait in the queue. */
   maxConcurrent?: number;
@@ -166,8 +187,77 @@ const WRITERS = new Set<RunRecord["capability"]>(["implement", "architecture", "
 /** A run that edits files. A read-only local run never does, whatever its capability. */
 const writes = (run: RunRecord): boolean => WRITERS.has(run.capability) && run.local?.operations !== "read_only";
 const sameTarget = (a: RoutingTarget, b: RoutingTarget): boolean => a.provider === b.provider && a.model === b.model;
+/**
+ * A native session runs under the permissions its owner chose in Paseo, which the native contract exposes only as an
+ * opaque mode id, never as the effective options, sandbox or approval flow. A replacement agent cannot be shown to hold
+ * the same or less authorization, so a native coordination is never handed to another agent automatically.
+ */
+const NATIVE_PERMISSIONS_NOTE = "handoff withheld: the permissions of a native session cannot be reproduced on a replacement";
+/**
+ * Whether a run follows a session created natively in Paseo, whatever version of the record it is: the flag set at
+ * adoption, the coordination id, or (records written before both existed) the adoption entry of its history.
+ * Every path that could start another agent for such a run (launch, recovery, resume, a persisted target) asks this.
+ */
+export const isNativeRun = (run: RunRecord): boolean => run.native === true || run.coordinationId !== undefined
+  || run.history.some(event => event.kind === "started" && event.note === "adopted");
+/**
+ * Where a run came from, as far as its record proves it. A run Zelqio Flow created is queued first; a native one starts
+ * adopted. History is bounded, so an older record may prove neither: its provenance is uncertain and it is treated like a
+ * native run wherever another agent could be started for it (nothing is created, recorded targets are dropped).
+ */
+export const originOf = (run: RunRecord): "native" | "zelqio" | "uncertain" => isNativeRun(run) ? "native"
+  : run.origin === "zelqio" || run.history.some(event => event.kind === "queued") ? "zelqio" : "uncertain";
+/** Only a run Zelqio Flow provably created may be given another agent (a handoff, a replacement, a persisted target). */
+const replaceable = (run: RunRecord): boolean => originOf(run) === "zelqio";
+const UNCERTAIN_NOTE = "handoff withheld: the origin of this run cannot be proven from its record";
+const bindingOf = (current: NonNullable<RunRecord["current"]>) => ({ provider: current.provider, model: current.model, sessionId: current.sessionId ?? null });
+/** A root whose plan is the integration target prepared for its writers (not the delivery of its own checkout). */
+const isIntegrationTarget = (run: RunRecord): boolean => run.gitPlan?.workspaceId?.startsWith("integration-") === true;
+const withheldNote = (run: RunRecord): string => (originOf(run) === "uncertain" ? UNCERTAIN_NOTE : NATIVE_PERMISSIONS_NOTE);
+const UNVERIFIED_RESULT = "The agent finished, but its reply for this turn could not be attributed to it, so no result is recorded.";
 const LOCAL_RESTRICTED = "The task is restricted to local inference and no authorization remains.";
 const TERMINAL = new Set<RunRecord["status"]>(["delivered", "failed", "cancelled"]);
+
+/**
+ * The root run of an agent: the live one, else the most recent. An agent that coordinates several turns of one
+ * conversation has one run per admitted turn chain link, and only the last can be live.
+ */
+export function rootRunOf<T extends RunRecord>(runs: readonly T[], agentId: string): T | undefined {
+  const own = runs.filter(run => run.parentRunId === null && run.current?.agentId === agentId);
+  return own.find(run => !TERMINAL.has(run.status)) ?? own.reduce<T | undefined>((latest, run) => (!latest || run.createdAt >= latest.createdAt ? run : latest), undefined);
+}
+
+/** The runs of one logical coordination, oldest first. A run without a coordination id is a chain of its own. */
+/** The delegated tasks of a whole coordination, whichever of its runs delegated them: they outlive the turn that created them. */
+export function coordinationChildren<T extends RunRecord>(runs: readonly T[], run: RunRecord): T[] {
+  const ids = new Set(coordinationChain(runs, run).map(entry => entry.id));
+  return runs.filter(entry => entry.parentRunId !== null && ids.has(entry.parentRunId));
+}
+
+export function coordinationChain<T extends RunRecord>(runs: readonly T[], run: RunRecord): T[] {
+  const id = run.coordinationId ?? run.id;
+  return runs.filter(entry => entry.parentRunId === null && (entry.coordinationId ?? entry.id) === id).sort((a, b) => a.createdAt - b.createdAt);
+}
+/** Every provider and model an agent of this run ever ran on, from its recorded history and its current agent. */
+function targetsOf(run: RunRecord): Array<{ provider: string; model: string }> {
+  const found = new Map<string, { provider: string; model: string }>();
+  const add = (provider?: string, model?: string) => { if (provider && model) found.set(`${provider}/${model}`, { provider, model }); };
+  for (const event of run.history) if (event.kind !== "queued" && event.kind !== "cancelled") add(event.provider, event.model);
+  add(run.current?.provider, run.current?.model);
+  return [...found.values()];
+}
+
+/** The authors of a candidate, and whether the evidence about them is complete: a run without any recorded target, or a history at its bound, may hide one. */
+function provenanceOf(runs: readonly RunRecord[]): { authors: Array<{ provider: string; model: string }>; complete: boolean } {
+  const authors = new Map<string, { provider: string; model: string }>();
+  let complete = runs.length > 0;
+  for (const run of runs) {
+    const targets = targetsOf(run);
+    if (targets.length === 0 || run.history.length >= MAX_HISTORY) complete = false;
+    for (const target of targets) authors.set(`${target.provider}/${target.model}`, target);
+  }
+  return { authors: [...authors.values()], complete };
+}
 const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
 const DEFAULT_STALL_MS = 45 * 60_000;
@@ -305,6 +395,7 @@ export class RunManager {
         attention: false,
         result: null,
         error: null,
+        origin: "zelqio",
         history: [{ at: now, kind: "queued" }],
         createdAt: now,
         updatedAt: now,
@@ -436,36 +527,149 @@ export class RunManager {
 
   /**
    * Brings an agent that Paseo already created (for example from the native New Agent screen with Automatic on) under
-   * the same coordination as a submitted request: its limits are handled, its answer is delivered.
+   * the same coordination as a submitted request: its limits are handled, its answer is delivered. It admits only the
+   * first run of an agent, from the native creation event; later turns go through `admitTurn`. A native Automatic root
+   * is a coordinator, and its run records the coordination role and capability it was routed with.
    */
   adopt(input: { agentId: string; provider: string; model: string; cwd: string; prompt?: string; role?: string }): Promise<RunRecord> {
     return this.exclusive(async () => {
-      const existing = (await this.list()).find(run => run.current?.agentId === input.agentId);
+      const existing = rootRunOf(await this.list(), input.agentId);
       if (existing) return existing;
-      const now = this.clock();
-      const prompt = input.prompt ?? (await this.deps.port.firstUserMessage(input.agentId).catch(() => null)) ?? ADOPTED_PROMPT;
       const id = `run-${randomUUID()}`;
-      // The checkout stays where Paseo put it. Its state now is the baseline that tells the run's changes from others.
-      const adopted = (await this.deps.git?.baseline(input.cwd)) ?? undefined;
-      const global = await this.deps.readSettings().catch(() => null);
-      // A model declared as local inference is never adopted as a managed run: running it takes the owner's own per-task authorization.
-      const declared = global && Object.hasOwn(global.providers, input.provider) ? global.providers[input.provider] : undefined;
-      if (declared && modelFundingOf(declared, input.model) === "local") throw new ZelqioError("invalid_input", "A local model is not adopted.");
-      const run: RunRecord = {
-        id, prompt: clip(prompt, 20_000) ?? ADOPTED_PROMPT, role: input.role ?? "developer", capability: "implement", complexity: null, cwd: input.cwd,
-        status: "running",
-        current: { agentId: input.agentId, provider: input.provider, model: input.model, startedAt: now },
-        lease: { epoch: 1, agentId: input.agentId, acquiredAt: now, progressedAt: now, expiresAt: now + this.leaseMs },
-        attempts: 1, suspended: {}, resumeAt: null, pending: null, handledError: null, userBaseline: null, title: null, parentRunId: null, projectKey: normalizeProjectKey(input.cwd), dependsOn: [], reported: false, outcome: null, attention: false, result: null, error: null,
-        ...(global ? { effective: recordedValues(resolveSettings(global, { project: input.cwd })) } : {}),
-        ...(adopted ? { adopted, delivery: { state: "pending" as const } } : this.deps.git ? { delivery: { state: "unmanaged" as const } } : {}),
-        history: [{ at: now, kind: "started", provider: input.provider, model: input.model, agentId: input.agentId, note: "adopted" }],
-        createdAt: now, updatedAt: now,
-      };
-      await this.deps.attempts.reserve({ key: `${id}-a1`, task: id, attempt: 1, maxConcurrent: this.maxConcurrent + 8 }).catch(() => undefined);
-      await this.deps.attempts.confirmLaunch({ key: `${id}-a1`, agentRef: input.agentId }).catch(() => undefined);
-      await this.save(run, true);
-      return run;
+      const admitted = await this.admit(id, { ...input, prompt: input.prompt ?? (await this.deps.port.firstUserMessage(input.agentId).catch(() => null)) ?? ADOPTED_PROMPT },
+        { coordinationId: id });
+      // Another admission of the same agent won inside the store transaction: that one is the agent's run.
+      return admitted ?? rootRunOf(await this.list(), input.agentId)!;
+    });
+  }
+
+  /** Writes a native root's run and its attempt reservation together: a failed write never leaves the reservation behind. */
+  private async admit(
+    id: string,
+    input: { agentId: string; provider: string; model: string; cwd: string; prompt: string; role?: string },
+    extra: Pick<RunRecord, "coordinationId"> & Partial<Pick<RunRecord, "title" | "overrides" | "turns">>,
+  ): Promise<RunRecord | null> {
+    const now = this.clock();
+    // The checkout stays where Paseo put it. Its state now is the baseline that tells the run's changes from others.
+    const adopted = (await this.deps.git?.baseline(input.cwd)) ?? undefined;
+    const global = await this.deps.readSettings().catch(() => null);
+    // A model declared as local inference is never adopted as a managed run: running it takes the owner's own per-task authorization.
+    const declared = global && Object.hasOwn(global.providers, input.provider) ? global.providers[input.provider] : undefined;
+    if (declared && modelFundingOf(declared, input.model) === "local") throw new ZelqioError("invalid_input", "A local model is not adopted.");
+    const run: RunRecord = {
+      id, prompt: clip(input.prompt, 20_000) ?? ADOPTED_PROMPT, role: input.role ?? "orchestrator", capability: "coordinate", complexity: null, cwd: input.cwd,
+      status: "running",
+      current: { agentId: input.agentId, provider: input.provider, model: input.model, startedAt: now },
+      lease: { epoch: 1, agentId: input.agentId, acquiredAt: now, progressedAt: now, expiresAt: now + this.leaseMs },
+      attempts: 1, suspended: {}, resumeAt: null, pending: null, handledError: null, userBaseline: null, title: extra.title ?? null, parentRunId: null, projectKey: normalizeProjectKey(input.cwd), dependsOn: [], reported: false, outcome: null, attention: false, result: null, error: null,
+      coordinationId: extra.coordinationId, native: true,
+      ...(extra.turns ? { turns: extra.turns } : {}),
+      ...(extra.overrides ? { overrides: extra.overrides } : {}),
+      ...(global ? { effective: recordedValues(resolveSettings(global, { project: input.cwd })) } : {}),
+      ...(adopted ? { adopted, delivery: { state: "pending" as const } } : this.deps.git ? { delivery: { state: "unmanaged" as const } } : {}),
+      history: [{ at: now, kind: "started", provider: input.provider, model: input.model, agentId: input.agentId, note: "adopted" }],
+      createdAt: now, updatedAt: now,
+    };
+    // No run exists without a valid reservation of its attempt: a blocked or unreadable journal admits nothing.
+    const key = `${id}-a1`;
+    const reservation = await this.deps.attempts.reserve({ key, task: id, attempt: 1, maxConcurrent: this.maxConcurrent + 8 });
+    if (reservation.status !== "reserved") throw new ZelqioError("unavailable", `The attempt of a new run could not be reserved (${reservation.status === "blocked" ? reservation.reason : reservation.status}).`);
+    let recorded: boolean;
+    try {
+      const confirmed = await this.deps.attempts.confirmLaunch({ key, agentRef: input.agentId });
+      if (confirmed.status !== "recorded") throw new ZelqioError("unavailable", "The attempt of a new run could not be confirmed.");
+      recorded = await this.insertRoot(run);
+    } catch (error) {
+      await this.releaseAttempt(key);
+      throw error;
+    }
+    if (!recorded) {
+      await this.releaseAttempt(key);
+      return null;
+    }
+    return run;
+  }
+
+  /** The attempt of a run that was never recorded: reserved or running, it would count against the limit forever. */
+  private async releaseAttempt(key: string): Promise<void> {
+    const released = await this.deps.attempts.settle({ key, outcome: "not_launched", evidenceRef: "adoption-failed" }).catch(() => null);
+    if (released?.status !== "recorded") await this.deps.attempts.settle({ key, outcome: "failed", evidenceRef: "adoption-failed" }).catch(() => undefined);
+  }
+
+  /**
+   * Inserts a native root run only when, in the same store transaction, the agent has no other live root run and none of
+   * the run's turns was admitted before. Two admissions of one agent or turn can never both be recorded.
+   */
+  private insertRoot(run: RunRecord): Promise<boolean> {
+    const agent = run.current!.agentId;
+    return this.deps.store.update(state => {
+      // The creation of a native agent is one event: once any run of that agent was recorded for it (even one already
+      // delivered), a second admission of the same creation is a duplicate. A later turn is told apart by its own id.
+      const creation = !run.turns?.length;
+      const duplicate = state.runs.some(other => other.id === run.id
+        || (other.parentRunId === null && other.current?.agentId === agent && (creation || !TERMINAL.has(other.status)))
+        || (run.turns?.length && other.coordinationId === run.coordinationId && run.turns.some(turn => other.turns?.includes(turn))));
+      if (duplicate) return { result: false };
+      const stored = { ...run, updatedAt: this.clock(), history: run.history.slice(-MAX_HISTORY) };
+      return { result: true, next: runsState.parse({ runs: [...state.runs, stored] }) };
+    });
+  }
+
+  /**
+   * A native turn started on an agent that already coordinates. Admission uses only what Paseo reports: the turn id of
+   * the event, and the agent's own effective state read now. It never grants authority to a replaced, revoked, archived
+   * or ended coordinator, never reopens a terminal run, and never admits a turn twice. A turn that arrives while the
+   * run is live joins it (children keep running across turns); the first turn after the run was delivered continues
+   * the same logical coordination as a new run with its own lease and epoch.
+   */
+  admitTurn(input: { agentId: string; turnId: string | null | undefined }): Promise<{ result: "attached" | "created" | "duplicate" | "refused"; reason?: string; run?: RunRecord }> {
+    return this.exclusive(async () => {
+      const refuse = (reason: string) => ({ result: "refused" as const, reason });
+      if (!input.turnId) return refuse("no_turn_id");
+      const runs = await this.list();
+      const own = rootRunOf(runs, input.agentId);
+      if (!own?.coordinationId) return refuse("not_a_native_coordinator");
+      const chain = coordinationChain(runs, own);
+      if (chain.some(entry => entry.turns?.includes(input.turnId!))) return { result: "duplicate" as const };
+      const latest = chain.at(-1)!;
+      // A replaced coordinator (its run now belongs to another agent) never recovers authority by starting a turn.
+      if (latest.current?.agentId !== input.agentId) return refuse("superseded");
+      const snapshot = await this.deps.port.snapshot(input.agentId).catch(() => null);
+      if (!snapshot || snapshot.archived || snapshot.status === "closed" || !snapshot.provider || !snapshot.model) return refuse("agent_unverified");
+      // A newer turn in progress makes this event late: that turn's own event admits it.
+      if (snapshot.activeTurnId !== null && snapshot.activeTurnId !== input.turnId) return refuse("stale_turn");
+      // The turn is over already (a short one): it is admitted only when Paseo's own timeline shows it, so its request and
+      // reply can still be attributed. Without that evidence nothing is admitted.
+      const turn = await this.deps.port.readTurn?.(input.agentId, input.turnId).catch(() => null) ?? null;
+      if (snapshot.activeTurnId === null && !turn?.known) return refuse("turn_unverified");
+      // A turn that is over may also be an old event delivered late. It is admitted only when Paseo's timeline shows it
+      // began after the turn this coordination admitted last; an unknown order admits nothing.
+      const previous = chain.flatMap(entry => entry.turns ?? []).at(-1);
+      if (snapshot.activeTurnId === null && previous) {
+        const follows = await this.deps.port.turnFollows?.(input.agentId, previous, input.turnId).catch(() => null) ?? null;
+        if (follows !== true) return refuse(follows === false ? "stale_turn" : "turn_order_unverified");
+      }
+      if (latest.status === "running") {
+        const attached = await this.attachTurn(latest.id, input.agentId, input.turnId);
+        return attached ? { result: "attached" as const, run: attached } : refuse("changed");
+      }
+      if (latest.status !== "delivered") return refuse(`run_${latest.status}`);
+      const id = `run-${randomUUID()}`;
+      // The request is the turn's own, never the previous turn's: without it the run says so until it is read.
+      const run = await this.admit(id, { agentId: input.agentId, provider: snapshot.provider, model: snapshot.model, cwd: latest.cwd, prompt: turn?.request ?? ADOPTED_PROMPT, role: latest.role },
+        { coordinationId: latest.coordinationId!, turns: [input.turnId], title: latest.title, ...(latest.overrides ? { overrides: latest.overrides } : {}) });
+      return run ? { result: "created" as const, run } : { result: "duplicate" as const };
+    });
+  }
+
+  /** Adds the turn to the live run in one store transaction, only while that run is still the agent's live one and the turn is new. */
+  private attachTurn(runId: string, agentId: string, turnId: string): Promise<RunRecord | null> {
+    return this.deps.store.update(state => {
+      const latest = state.runs.find(entry => entry.id === runId);
+      if (!latest || latest.status !== "running" || latest.current?.agentId !== agentId || latest.handoff) return { result: null };
+      if (state.runs.some(other => other.coordinationId === latest.coordinationId && other.turns?.includes(turnId))) return { result: null };
+      const attached = { ...latest, turns: [...(latest.turns ?? []), turnId].slice(-16), updatedAt: this.clock() };
+      return { result: attached, next: runsState.parse({ runs: state.runs.map(entry => (entry.id === runId ? attached : entry)) }) };
     });
   }
 
@@ -489,20 +693,21 @@ export class RunManager {
   delegate(coordinatorAgentId: string, input: {
     title: string; prompt: string; role?: string; capability?: RunRecord["capability"];
     complexity?: RunRecord["complexity"]; dependsOn?: string[]; key?: string;
-  }): Promise<RunRecord> {
+  }, call?: ToolCall): Promise<RunRecord> {
     return this.exclusive(async () => {
       const runs = await this.list();
       const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null
         && (run.status === "running" || run.status === "waiting_quota"));
       if (!parent || parent.local) throw new ZelqioError("invalid_input", "Only a coordinator run can delegate tasks.");
-      const parentRun = await this.requireAuthority(parent);
+      const parentRun = await this.requireAuthority(parent, call);
       const children = runs.filter(run => run.parentRunId === parentRun.id);
-      const existing = input.key ? children.find(child => child.delegationKey === input.key) : undefined;
+      const existing = input.key ? coordinationChildren(runs, parentRun).find(child => child.delegationKey === input.key) : undefined;
       if (existing) return existing;
       if (children.length >= MAX_CHILDREN) throw new ZelqioError("invalid_input", `A run can delegate at most ${MAX_CHILDREN} tasks.`);
       const dependsOn = [...new Set(input.dependsOn ?? [])];
+      const known = coordinationChildren(runs, parentRun);
       for (const id of dependsOn) {
-        if (!children.some(child => child.id === id)) throw new ZelqioError("invalid_input", `Unknown task to depend on: ${id}`);
+        if (!known.some(child => child.id === id)) throw new ZelqioError("invalid_input", `Unknown task to depend on: ${id}`);
       }
       const role = input.role ?? "developer";
       const entry = resolveRoles(await this.roles()).find(candidate => candidate.id === role);
@@ -518,11 +723,12 @@ export class RunManager {
         resumeAt: null, pending: null, handledError: null, userBaseline: null, title: clip(input.title, 120),
         parentRunId: parentRun.id, dependsOn, ...(input.key ? { delegationKey: input.key } : {}), reported: false, outcome: null, attention: false, result: null, error: null,
         projectKey: parentRun.projectKey ?? normalizeProjectKey(parentRun.cwd), ...(parentRun.overrides ? { overrides: parentRun.overrides } : {}),
-        history: [{ at: now, kind: "queued", note: "delegated" }], createdAt: now, updatedAt: now,
+        origin: "zelqio", history: [{ at: now, kind: "queued", note: "delegated" }], createdAt: now, updatedAt: now,
       };
-      if (!(await this.saveChildIfAuthoritative(child, parentRun))) {
-        throw new ZelqioError("invalid_input", "The coordinator's authority changed before the task was created.");
-      }
+      const saved = await this.saveChildIfAuthoritative(child, parentRun, call);
+      if (saved === false) throw new ZelqioError("invalid_input", "The coordinator's authority changed before the task was created.");
+      // The same idempotency key won in the same transaction (a retried call): that task is the answer, nothing is added.
+      if (saved !== true) return saved;
       await this.startQueued();
       return (await this.find(child.id)) ?? child;
     });
@@ -534,7 +740,7 @@ export class RunManager {
    * run by every tick and agent update) has not yet re-confirmed it.
    */
   async authority(agentId: string): Promise<AuthorityReport> {
-    const root = (await this.storedRuns()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+    const root = rootRunOf(await this.storedRuns(), agentId);
     if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
     const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
     return this.report(root, snapshot, true);
@@ -551,7 +757,7 @@ export class RunManager {
     const live = run.status === "running" || run.status === "waiting_quota";
     const agentId = run.current?.agentId;
     const snapshot = live && agentId ? await this.deps.port.snapshot(agentId).catch(() => null) : null;
-    const verdict = live ? this.verdictOf(run, snapshot) : null;
+    const verdict = live ? await this.confirmedVerdict(run, snapshot) : null;
     return deriveSessionState({
       runStatus: run.status,
       authority: verdict && "reason" in verdict
@@ -571,7 +777,7 @@ export class RunManager {
    */
   reconcileRoot(agentId: string): Promise<AuthorityReport> {
     return this.exclusive(async () => {
-      const root = (await this.list()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+      const root = rootRunOf(await this.list(), agentId);
       if (!root) return { verdict: { status: "unverified", reason: "no_lease" }, run: null, environment: null };
       const snapshot = await this.deps.port.snapshot(agentId).catch(() => null);
       const rebound = await this.rebindRoot(root, snapshot);
@@ -592,9 +798,24 @@ export class RunManager {
     });
   }
 
+  /**
+   * The verdict, plus the owner's current tool policy for the provider the agent runs on. A coordinator whose provider
+   * does not confirmably receive the coordination tools now is not the coordinator, whatever its lease says: an
+   * unreadable policy never counts as available. Read-only.
+   */
+  private async confirmedVerdict(run: RunRecord, snapshot: AgentSnapshot | null): Promise<AuthorityVerdict> {
+    const verdict = this.verdictOf(run, snapshot);
+    if (verdict.status !== "authoritative" || !this.deps.readTools || run.parentRunId !== null || !run.current) return verdict;
+    // The provider the agent runs on now, as Paseo reports it, not the one recorded at launch.
+    const provider = snapshot?.provider ?? run.current.provider;
+    const view = await this.deps.readTools().catch(() => null);
+    if (!view) return { status: "unverified", reason: "coordination_tools_unverified" };
+    return coordinationToolsAvailable(view, provider) ? verdict : { status: "unverified", reason: "coordination_tools_unavailable" };
+  }
+
   private async report(run: RunRecord, snapshot: AgentSnapshot | null, readOnly = false): Promise<AuthorityReport> {
     return {
-      verdict: this.verdictOf(run, snapshot),
+      verdict: await this.confirmedVerdict(run, snapshot),
       run: { id: run.id, status: run.status, epoch: run.attempts, provider: run.current?.provider ?? null, model: run.current?.model ?? null },
       environment: await this.environmentOf(run, readOnly),
     };
@@ -643,11 +864,15 @@ export class RunManager {
   }
 
   /** Delegation and cancellation need a confirmed coordinator and a checkout that can host work. Returns the rebound root. */
-  private async requireAuthority(parent: RunRecord): Promise<RunRecord> {
+  private async requireAuthority(parent: RunRecord, call?: ToolCall): Promise<RunRecord> {
     const snapshot = await this.deps.port.snapshot(parent.current!.agentId).catch(() => null);
+    // Paseo attests the calling agent and the call's own cancellation, not the turn the call came from (the 0.19.3 tool
+    // context has no turn or invocation id). Authority is therefore the agent's: the live run of its coordination, under
+    // the binding and tool policy confirmed below. A call Paseo cancelled changes nothing.
+    if (call?.signal?.aborted) throw new ZelqioError("unavailable", "The call was cancelled by Paseo.");
     const rebound = await this.rebindRoot(parent, snapshot);
     const root = await this.heartbeat(rebound, snapshot, this.clock());
-    const verdict = this.verdictOf(root, snapshot);
+    const verdict = await this.confirmedVerdict(root, snapshot);
     if (verdict.status !== "authoritative") {
       throw new ZelqioError("invalid_input", `The coordinator's authority is not confirmed (${verdict.status}: ${"reason" in verdict ? verdict.reason : "epoch"}).`);
     }
@@ -679,22 +904,21 @@ export class RunManager {
   }
 
   /** The delegated tasks of the coordinator that owns this agent. */
-  children(coordinatorAgentId: string): Promise<RunRecord[]> {
-    return this.exclusive(async () => {
-      const runs = await this.list();
-      const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
-      return parent ? runs.filter(run => run.parentRunId === parent.id) : [];
-    });
+  async children(coordinatorAgentId: string): Promise<RunRecord[]> {
+    // A query: it reads the stored runs, never queues behind or takes part in a mutation, and writes nothing.
+    const runs = await this.storedRuns();
+    const parent = rootRunOf(runs, coordinatorAgentId);
+    return parent ? coordinationChildren(runs, parent) : [];
   }
 
   /** Stops one delegated task of this coordinator. */
-  cancelChild(coordinatorAgentId: string, childId: string): Promise<RunRecord> {
+  cancelChild(coordinatorAgentId: string, childId: string, call?: ToolCall): Promise<RunRecord> {
     return this.exclusive(async () => {
       const runs = await this.list();
-      const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
-      const child = parent ? runs.find(run => run.id === childId && run.parentRunId === parent.id) : undefined;
+      const parent = rootRunOf(runs, coordinatorAgentId);
+      const child = parent ? coordinationChildren(runs, parent).find(run => run.id === childId) : undefined;
       if (!child) throw new ZelqioError("not_found", "Delegated task not found.");
-      await this.requireAuthority(parent!);
+      await this.requireAuthority(parent!, call);
       if (TERMINAL.has(child.status)) return child;
       return this.stopRun(child);
     });
@@ -705,23 +929,29 @@ export class RunManager {
    * the coordinator's authority, that the review is its own delivered review task, and that the task was assigned this commit
    * (its prompt names it). Independence is derived here from the real providers of the work and of the review, never declared.
    */
-  recordReview(coordinatorAgentId: string, input: { reviewTask: string; sha: string; verdict: "approved" | "changes_requested" }): Promise<RunReview> {
+  recordReview(coordinatorAgentId: string, input: { reviewTask: string; sha: string; verdict: "approved" | "changes_requested" }, call?: ToolCall): Promise<RunReview> {
     return this.exclusive(async () => {
       const runs = await this.list();
-      const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
+      const parent = rootRunOf(runs, coordinatorAgentId);
       if (!parent) throw new ZelqioError("not_found", "Only the coordinator of a run can record a review.");
-      const review = runs.find(run => run.id === input.reviewTask && run.parentRunId === parent.id);
+      const tasks = coordinationChildren(runs, parent);
+      const review = tasks.find(run => run.id === input.reviewTask);
       if (!review || review.capability !== "review") throw new ZelqioError("not_found", "That is not a delegated review task of this run.");
       if (review.status !== "delivered") throw new ZelqioError("invalid_input", "The review task has not finished.");
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
       if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
-      await this.requireAuthority(parent);
-      const reviewer = review.current;
-      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && WRITERS.has(run.capability))]
-        .flatMap(run => (run.current ? [{ provider: run.current.provider, model: run.current.model }] : []));
+      await this.requireAuthority(parent, call);
+      // Independence is judged against everyone who could have produced the candidate: every coordinator of the whole
+      // coordination (earlier runs and earlier agents included) and every worker that wrote. When the record of any of
+      // them is missing or may have been trimmed, it stays unverified (not independent) rather than assumed.
+      const chain = coordinationChain(runs, parent);
+      const provenance = provenanceOf([...chain, ...tasks.filter(run => WRITERS.has(run.capability))]);
+      // The reviewer's side needs the same complete evidence: a trimmed history may hide a provider it also ran on.
+      const reviewer = provenanceOf([review]);
       const recorded: RunReview = {
         sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
-        independent: !!reviewer && reviewIsIndependent(authors, { provider: reviewer.provider, model: reviewer.model }),
+        independent: provenance.complete && reviewer.complete && await this.candidateBound(chain, input.sha)
+          && reviewer.authors.every(target => reviewIsIndependent(provenance.authors, target)),
       };
       await this.deps.store.update(state => {
         const next = state.runs.map(run => run.id === parent.id
@@ -731,6 +961,23 @@ export class RunManager {
       });
       return recorded;
     });
+  }
+
+  /**
+   * Whether the candidate belongs to this coordination's recorded work: it must descend, in the coordination's own
+   * repository, from the commit the coordination started from. Work that was already uncommitted when a native session
+   * was adopted has no known author, so a candidate that may contain it is not bound. Without Git evidence: not bound.
+   * The authors list stays the coordination's recorded agents; commits made in that history by anyone outside Zelqio
+   * Flow (the person, another tool) cannot be told apart, a limitation recorded with the review evidence.
+   */
+  private async candidateBound(chain: RunRecord[], candidate: string): Promise<boolean> {
+    const first = chain[0];
+    if (!this.deps.git || !first) return false;
+    if (chain.some(run => run.adopted && run.adopted.dirty.length > 0)) return false;
+    const base = first.adopted?.head ?? first.gitPlan?.baseSha;
+    const cwd = chain.at(-1)?.gitPlan?.cwd ?? chain.at(-1)?.cwd;
+    if (!base || !cwd) return false;
+    return this.deps.git.descends(cwd, base, candidate);
   }
 
   /** Looks at every active run once. Called on a timer, on agent updates and after a restart. */
@@ -785,15 +1032,26 @@ export class RunManager {
           void error;
         }
       }
+      // An admission that crashed between confirming its attempt and recording its run left an attempt for a task that
+      // does not exist. It holds no agent of ours: it is settled here, by the same reconciliation, never left counting.
+      const known = new Set((await this.list()).map(run => run.id));
+      for (const orphan of (await this.deps.attempts.read()).entries) {
+        if (orphan.status !== "ambiguous" || known.has(orphan.task)) continue;
+        await this.deps.attempts.resolveAmbiguous({ key: orphan.key, outcome: orphan.agentRef ? "failed" : "not_launched", evidenceRef: "restart-orphan" }).catch(() => undefined);
+      }
     });
   }
 
   /** Reconciles the run that owns this agent, if any. Safe to call for every Paseo agent update. */
-  onAgentUpdate(agentId: string, hint?: { error?: { message: string; code?: string | null } }): Promise<void> {
+  onAgentUpdate(agentId: string, hint?: { error?: { message: string; code?: string | null } }, turnId?: string | null): Promise<void> {
     return this.exclusive(async () => {
       const run = (await this.list()).find(entry => entry.current?.agentId === agentId
         && (entry.status === "running" || entry.status === "waiting_quota"));
-      if (run?.status === "running") await this.reconcile(run, hint);
+      // The failure of a turn applies to the run that admitted that turn and was still on it. A close that arrives late
+      // (its turn is not the run's last) or without a turn id says nothing about the turn now in progress: the agent's own
+      // state is read instead, never the stale event.
+      const own = hint?.error && run?.turns?.length ? (turnId && run.turns.at(-1) === turnId ? hint : undefined) : hint;
+      if (run?.status === "running") await this.reconcile(run, own);
       else if (run?.status === "waiting_quota") {
         const snapshot = await this.deps.port.snapshot(agentId);
         if (snapshot) await this.stopForTakeover(run, snapshot);
@@ -855,7 +1113,11 @@ export class RunManager {
   }
 
   private async save(run: RunRecord, isNew = false): Promise<void> {
-    const settled = TERMINAL.has(run.status) ? { ...run, lease: undefined } : run;
+    // Older adopted records carry their provenance only in their history, which is bounded: record it durably.
+    const origin = originOf(run);
+    const provenance = origin === "native" && !run.native ? { ...run, native: true as const }
+      : origin === "zelqio" && run.origin !== "zelqio" ? { ...run, origin: "zelqio" as const } : run;
+    const settled = TERMINAL.has(provenance.status) ? { ...provenance, lease: undefined } : provenance;
     const updated = { ...settled, updatedAt: this.clock(), history: settled.history.slice(-MAX_HISTORY) };
     await this.deps.store.update(state => {
       const exists = state.runs.some(entry => entry.id === updated.id);
@@ -863,6 +1125,20 @@ export class RunManager {
       const runs = exists ? state.runs.map(entry => (entry.id === updated.id ? updated : entry)) : [...state.runs, updated];
       return { result: undefined, next: runsState.parse({ runs }) };
     });
+    // A run that ends never keeps its attempt: whichever path ended it, the slot is released (a settled attempt stays as it is).
+    if (TERMINAL.has(updated.status) && updated.attempts > 0) await this.closeAttempt(updated);
+  }
+
+  /** Settles the attempt of a run that ended: succeeded when delivered, failed otherwise, not launched when no agent ever confirmed it. */
+  private async closeAttempt(run: RunRecord): Promise<void> {
+    const key = `${run.id}-a${run.attempts}`;
+    const evidenceRef = `run-${run.status}`;
+    if (run.status === "delivered") {
+      await this.deps.attempts.settle({ key, outcome: "succeeded", evidenceRef }).catch(() => undefined);
+      return;
+    }
+    const released = await this.deps.attempts.settle({ key, outcome: "not_launched", evidenceRef }).catch(() => null);
+    if (released?.status !== "recorded") await this.deps.attempts.settle({ key, outcome: "failed", evidenceRef }).catch(() => undefined);
   }
 
   /**
@@ -870,17 +1146,23 @@ export class RunManager {
    * validated. The check and the insert share one store transaction, so a change from another manager or process
    * cannot slip between them; the caller refuses instead of creating a task under a stale coordinator.
    */
-  private saveChildIfAuthoritative(child: RunRecord, parent: RunRecord): Promise<boolean> {
+  private saveChildIfAuthoritative(child: RunRecord, parent: RunRecord, call?: ToolCall): Promise<boolean | RunRecord> {
     const current = parent.current;
     if (!current?.sessionId) return Promise.resolve(false);
     const updated = { ...child, updatedAt: this.clock(), history: child.history.slice(-MAX_HISTORY) };
-    return this.deps.store.update(state => {
+    return this.deps.store.update<boolean | RunRecord>(state => {
       const live = state.runs.find(entry => entry.id === parent.id);
       if (!live || live.status !== "running" || live.parentRunId !== null || live.local || !live.current
         || live.current.agentId !== current.agentId || live.attempts !== parent.attempts
         || live.current.provider !== current.provider || live.current.model !== current.model
         || live.current.sessionId !== current.sessionId) return { result: false };
+      if (call?.signal?.aborted) return { result: false };
       if (state.runs.some(entry => entry.id === updated.id)) return { result: false };
+      // Idempotency and the task limit are decided in the same transaction as the insert, over the whole coordination.
+      const siblings = coordinationChildren(state.runs, live);
+      const same = updated.delegationKey ? siblings.find(entry => entry.delegationKey === updated.delegationKey) : undefined;
+      if (same) return { result: same };
+      if (state.runs.filter(entry => entry.parentRunId === live.id).length >= MAX_CHILDREN) return { result: false };
       return { result: true, next: runsState.parse({ runs: [...state.runs, updated] }) };
     });
   }
@@ -921,6 +1203,29 @@ export class RunManager {
    * allows. A run that is continuing on a target keeps it.
    */
   private async choose(
+    run: RunRecord,
+    ctx: Awaited<ReturnType<RunManager["context"]>>,
+    options: { continuity?: RoutingTarget; suspended?: RunRecord["suspended"] } = {},
+  ) {
+    return this.requireCoordination(run, await this.chooseAmong(run, ctx, options));
+  }
+
+  /**
+   * A root coordinator is selected, recovered, resumed or replaced only on a provider whose coordination tools are
+   * confirmed available under the owner's policy read now; an unreadable policy confirms nothing. Workers are not
+   * affected: a provider without the tools stays eligible for them.
+   */
+  private async requireCoordination<D extends Awaited<ReturnType<RunManager["routeRun"]>>>(run: RunRecord, decision: D): Promise<D> {
+    if (!this.deps.readTools || run.parentRunId !== null || run.local) return decision;
+    const view = await this.deps.readTools().catch(() => null);
+    const kept = view ? decision.ranked.filter(target => coordinationToolsAvailable(view, target.provider)) : [];
+    if (kept.length === decision.ranked.length) return decision;
+    const reason = view ? "coordination_unavailable" as const : "coordination_unverified" as const;
+    const dropped = decision.ranked.filter(target => !kept.includes(target)).map(target => ({ target, reason }));
+    return { ...decision, ranked: kept, selected: kept[0] ?? null, excluded: [...decision.excluded, ...dropped] };
+  }
+
+  private async chooseAmong(
     run: RunRecord,
     ctx: Awaited<ReturnType<RunManager["context"]>>,
     options: { continuity?: RoutingTarget; suspended?: RunRecord["suspended"] } = {},
@@ -1030,7 +1335,11 @@ export class RunManager {
         }
         if (this.deps.git && this.deps.port.createWorktree && writes(next) && !prepared.gitPlan && !prepared.adopted) {
           try {
-            const gitPlan = await this.deps.git.plan(next.cwd, next);
+            // A coordinator that works in a checkout of its own gets its integration target before its first writer is
+            // planned, so every writer branches from that target and is integrated back into it, never into its checkout.
+            const target = parent ? await this.integrationTarget(parent) : null;
+            if (target === false) continue;
+            const gitPlan = await this.deps.git.plan(target?.gitPlan?.cwd ?? next.cwd, next);
             if (gitPlan) {
               prepared = { ...next, gitPlan, delivery: { state: "pending" } };
               await this.save(prepared);
@@ -1060,6 +1369,13 @@ export class RunManager {
 
   /** Starts the run on the best authorized target, or on `forced` when a handoff already chose one. */
   private async launch(run: RunRecord, handoff: string | null, forced?: RoutingTarget, retry = false): Promise<boolean> {
+    // The one point every new agent of an existing run passes through (first start, handoff, replacement, a persisted
+    // target after a restart). A native session is created by Paseo, never by Zelqio Flow, and its permissions cannot be
+    // reproduced on another agent: whatever asked for this, nothing is created.
+    if (!replaceable(run)) {
+      await this.withholdHandoff(run);
+      return false;
+    }
     // A recorded handoff already chose the target and the prompt: keep them, whatever routing would say now.
     const recorded = run.handoff;
     if (recorded) {
@@ -1234,10 +1550,24 @@ export class RunManager {
     return notes.length ? { state: "needs_review", notes: notes.slice(0, 5) } : { state: "ok", notes: [] };
   }
 
+  /** The reply of the run's own (last admitted) turn, or whether it could be attributed at all. */
+  private async turnReply(run: RunRecord & { current: NonNullable<RunRecord["current"]> }): Promise<{ text: string | null; verified: boolean }> {
+    const turnId = run.turns?.at(-1);
+    // A native root that never admitted a turn has no turn its reply can be attributed to.
+    if (!turnId) return run.coordinationId !== undefined ? { text: null, verified: false } : { text: await this.deps.port.lastReply(run.current.agentId), verified: true };
+    if (!this.deps.port.readTurn) return { text: await this.deps.port.lastReply(run.current.agentId, turnId), verified: true };
+    const turn = await this.deps.port.readTurn(run.current.agentId, turnId).catch(() => null);
+    return turn?.known ? { text: turn.reply, verified: true } : { text: null, verified: false };
+  }
+
   /** An agent created natively has its first message only after creation: keep it so a handoff can carry the task. */
   private async capturePrompt(run: RunRecord): Promise<RunRecord> {
     if (run.prompt !== ADOPTED_PROMPT || !run.current) return run;
-    const first = await this.deps.port.firstUserMessage(run.current.agentId).catch(() => null);
+    // A later turn's request is that turn's own; the agent's first message belongs to the first turn only.
+    const turnId = run.turns?.[0];
+    const first = turnId && (run.turns!.length > 0) && run.coordinationId !== run.id
+      ? (await this.deps.port.readTurn?.(run.current.agentId, turnId).catch(() => null))?.request ?? null
+      : await this.deps.port.firstUserMessage(run.current.agentId).catch(() => null);
     if (!first) return run;
     const next = { ...run, prompt: clip(first, 20_000) ?? run.prompt };
     await this.save(next);
@@ -1275,6 +1605,7 @@ export class RunManager {
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
     }
+    if (await this.integrateEarly(run, children)) return;
     if (snapshot.status === "initializing" || snapshot.status === "running") {
       // A local run has a fixed time budget from the moment its agent started. Cancelling uses the regular cancel path.
       if (run.local?.state === "consumed" && this.clock() - run.current.startedAt >= run.local.budgetMs) {
@@ -1300,11 +1631,13 @@ export class RunManager {
       return;
     }
     if (pendingReport) {
+      if (await this.holdUnlessAllowed(run, snapshot, run.pending?.binding ?? null)) return;
       await this.sendReport(run, children, reportKey);
       return;
     }
     if (run.pending?.kind === "resume") {
-      // The resume was recorded but the agent is not running: send it again with the same message id.
+      // The resume was recorded but the agent is not running: send it again with the same message id, if it is still the authorized agent.
+      if (await this.holdUnlessAllowed(run, snapshot, run.pending.binding ?? null)) return;
       await this.deps.port.send(run.current.agentId, "The usage limit was restored. Continue the task from where you stopped.", run.pending.key);
       await this.save(this.confirmResume(run));
       return;
@@ -1312,8 +1645,11 @@ export class RunManager {
     if ((snapshot.status === "idle" || canRestoreForReport) && !snapshot.lastError && !hint?.error) {
       // Messages still waiting in the agent's own queue mean its work has not finished: do not deliver or replace yet.
       if (snapshot.status === "idle" && await this.queuePending(run)) return;
-      const full = await this.deps.port.lastReply(run.current.agentId);
-      const limit = limitFromReply(full, this.clock());
+      // The reply of the turn this run admitted, never an earlier turn's. When Paseo's timeline cannot attribute that turn
+      // the result stays unverified: it is delivered as such and never read for a usage limit.
+      const reply = await this.turnReply(run);
+      const full = reply.text;
+      const limit = reply.verified ? limitFromReply(full, this.clock()) : null;
       if (limit && (full === null ? null : redactSecrets(full)) !== run.handledError) {
         await this.exhausted({ ...run, userBaseline: snapshot.lastUserMessageAt }, full ?? "", limit.resetsAt, false, true);
         return;
@@ -1322,14 +1658,15 @@ export class RunManager {
       const reportedChildren = needsReport ? await this.integrateChildren(run, children) : children;
       if (!reportedChildren || reportedChildren.some(child => !TERMINAL.has(child.status))) return;
       if (needsReport) {
-        await this.save({ ...run, pending: { kind: "report", key: reportKey } });
+        if (await this.holdUnlessAllowed(run, snapshot)) return;
+        await this.save({ ...run, pending: { kind: "report", key: reportKey, binding: bindingOf(run.current) } });
         await this.sendReport(run, reportedChildren, reportKey);
         return;
       }
-      const reply = clip(full, MAX_REPLY);
+      const text = clip(full, MAX_REPLY);
       await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "succeeded", evidenceRef: "agent-idle" }).catch(() => undefined);
       const outcome = await this.assessOutcome(run, reportedChildren ?? children);
-      const delivered = this.note({ ...run, outcome, status: "delivered", result: reply ?? "The agent finished without a final message.",
+      const delivered = this.note({ ...run, outcome, status: "delivered", result: text ?? (reply.verified ? "The agent finished without a final message." : UNVERIFIED_RESULT),
         attention: false, stall: undefined, pending: null, ...(run.gitPlan || run.adopted ? { userBaseline: snapshot.lastUserMessageAt } : {}) }, "delivered", { agentId: run.current.agentId });
       await this.save(delivered);
       await this.advanceDelivery(delivered);
@@ -1405,6 +1742,8 @@ export class RunManager {
     }, now, LOSS_LIMITS);
     if (plan.action === "replace") return false;
     if (plan.action === "wait") return true;
+    // A reopen revives the same agent, so it needs the same standing as a resume.
+    if (plan.action === "reopen" && await this.holdUnlessAllowed(run, snapshot ? { ...snapshot, status: "idle" } : snapshot)) return true;
     if (plan.action === "hold") return this.holdForPerson(run, "its reopen has no confirmed outcome; the agent is kept as it is");
     const claimed = await this.patchLive(run, latest => {
       const mine = latest.recovery?.epoch === latest.attempts ? latest.recovery : undefined;
@@ -1512,8 +1851,45 @@ export class RunManager {
     return updated ?? run;
   }
 
-  private async integrateChildren(run: RunRecord, children: RunRecord[]): Promise<RunRecord[] | null> {
+  /**
+   * A root that follows an adopted checkout delivers from a worktree of its own, apart from its agent's checkout, so what
+   * its workers delivered can be integrated while the coordinator is still working: dependents waiting for those commits
+   * start, without waiting for the coordinator to go idle. Returns whether it acted (the caller then stops, its record is stale).
+   */
+  private async integrateEarly(run: RunRecord, children: RunRecord[]): Promise<boolean> {
+    if (!this.deps.git || run.parentRunId !== null || !run.adopted || run.local || !isIntegrationTarget(run)) return false;
+    if (!children.some(child => child.status === "delivered" && child.gitPlan && child.delivery?.state === "local")) return false;
+    await this.integrateChildren(run, children);
+    // Only a blocked integration changes the coordinator itself (it fails); otherwise its reconciliation goes on.
+    const fresh = await this.find(run.id);
+    return !fresh || TERMINAL.has(fresh.status);
+  }
+
+  /**
+   * The integration target of a native root, prepared once (see `GitDelivery.prepareIntegration`). Returns the root as
+   * it is when it needs none (not native, no Git, a target already exists), the updated root once prepared, null when
+   * the checkout is not a repository, and false when it could not be prepared now (the writer waits, visibly).
+   */
+  private async integrationTarget(parent: RunRecord): Promise<RunRecord | null | false> {
+    if (!this.deps.git || parent.parentRunId !== null || !parent.adopted || parent.local || parent.gitPlan || originOf(parent) !== "native") return parent;
+    let plan: RunGitPlan | null;
+    try {
+      plan = await this.deps.git.prepareIntegration(parent, parent.title ?? (parent.prompt === ADOPTED_PROMPT ? null : (parent.prompt.split(/\r?\n/, 1)[0] ?? null)));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "isolation_unverified";
+      if (!parent.attention) await this.save(this.note({ ...parent, attention: true }, "stalled", { note: clip(`integration target not ready: ${reason}`, 120) ?? undefined }));
+      return false;
+    }
+    if (!plan) return null;
+    const latest = (await this.find(parent.id)) ?? parent;
+    const updated: RunRecord = { ...latest, gitPlan: plan };
+    await this.save(updated);
+    return updated;
+  }
+
+  private async integrateChildren(original: RunRecord, children: RunRecord[]): Promise<RunRecord[] | null> {
     const git = this.deps.git;
+    const run = original;
     if (!git || !run.gitPlan) return children;
     if (children.some(child => !WRITERS.has(child.capability) && child.status === "running")) return null;
     for (const child of children) {
@@ -1573,6 +1949,14 @@ export class RunManager {
         run = { ...run, gitPlan: prepared.plan, delivery: prepared.delivery };
         await this.save(run);
       }
+      if (run.adopted && isIntegrationTarget(run)) {
+        // The coordinator's own work, done in its checkout, joins its workers' in the integration target first.
+        const folded = await git.foldCheckout(run);
+        if (folded) {
+          await this.save({ ...run, delivery: { ...previous, ...folded } });
+          return;
+        }
+      }
       delivery = await git.deliver(run, settingsForRun(settings, run));
       if (run.local?.policyId) delivery = { ...delivery, retained: true };
       await this.save({ ...run, delivery });
@@ -1599,8 +1983,34 @@ export class RunManager {
     }
   }
 
+  /**
+   * A native run asked for another agent (a handoff recorded before this rule, a recovery, a persisted target). The
+   * request is dropped and the session stays with its own agent, which is waited for or resumed under the same
+   * permissions. With no agent left to wait for the run ends visibly. Never creates, never routes.
+   */
+  private async withholdHandoff(run: RunRecord): Promise<void> {
+    const cleared: RunRecord = { ...run, handoff: undefined, pending: run.pending?.kind === "create" ? null : run.pending };
+    if (!run.current || run.status === "queued") {
+      await this.failNative(cleared);
+      return;
+    }
+    const note = withheldNote(run);
+    const alreadyNoted = run.history.at(-1)?.note?.includes(note) === true;
+    const resumeAt = run.resumeAt ?? this.clock() + this.recheckMs;
+    const waiting: RunRecord = { ...cleared, status: "waiting_quota", resumeAt, verifyAfter: run.status === "waiting_quota" && run.verifyAfter !== undefined ? run.verifyAfter : Math.max(resumeAt, this.clock()), attention: false, stall: undefined };
+    await this.save(alreadyNoted ? waiting : this.note(waiting, "waiting", { agentId: run.current.agentId, note }));
+  }
+
+  /** The agent of a native run is gone and nothing else may stand in for it: the run ends, visibly and with its attempt settled. */
+  private async failNative(run: RunRecord): Promise<void> {
+    await this.save(this.note({ ...run, status: "failed", pending: null, handoff: undefined, resumeAt: null, attention: true, stall: undefined,
+      error: "The agent is no longer available and its permissions cannot be reproduced on a replacement." }, "failed", { agentId: run.current?.agentId, note: withheldNote(run) }));
+  }
+
   /** Records the replacement chosen for a quota handoff before the new agent is created, so a restart cannot lose or change it. */
   private async prepareHandoff(run: RunRecord, prompt: string, target: RoutingTarget, reason: "quota" | "agent_lost" = "quota"): Promise<RunRecord> {
+    // Invariant of the handoff record: a native run never gets one, whichever path got here.
+    if (!replaceable(run)) throw new ZelqioError("invalid_input", withheldNote(run));
     const prepared: RunRecord = {
       ...run,
       handoff: {
@@ -1615,6 +2025,10 @@ export class RunManager {
   /** The current agent is gone: hand the work to a replacement when attempts and an authorized target remain. */
   private async reassignLost(run: RunRecord, children: RunRecord[], quotaWait = false): Promise<boolean> {
     if (run.local?.localOnly) return this.failRestricted(run);
+    if (!replaceable(run)) {
+      await this.failNative(run);
+      return true;
+    }
     if (run.attempts >= this.maxAttempts) return false;
     let target: RoutingTarget | undefined;
     try {
@@ -1673,7 +2087,8 @@ ${childReport(children)}` : "");
     });
     await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "quota" }).catch(() => undefined);
 
-    if (run.attempts < this.maxAttempts) {
+    const withheld = !replaceable(run);
+    if (run.attempts < this.maxAttempts && !withheld) {
       const decision = await this.choose(working, ctx, { continuity: current, suspended });
       const alternative = decision.selected;
       if (alternative && alternative.provider !== current.provider) {
@@ -1687,8 +2102,9 @@ ${childReport(children)}` : "");
       await this.save(this.note({ ...working, status: "failed", pending: null, error: "The local model reached a limit and no authorization remains.", attention: false, stall: undefined }, "failed"));
       return;
     }
-    working = this.note({ ...working, status: "waiting_quota", resumeAt, attention: false, stall: undefined }, "waiting", {
-      provider: current.provider, model: current.model, agentId: current.agentId, note: `until ${new Date(resumeAt).toISOString()}`,
+    working = this.note({ ...working, status: "waiting_quota", resumeAt, verifyAfter: Math.max(resumeAt, now), attention: false, stall: undefined }, "waiting", {
+      provider: current.provider, model: current.model, agentId: current.agentId,
+      note: `until ${new Date(resumeAt).toISOString()}${withheld ? ` (${withheldNote(run)})` : ""}`,
     });
     await this.save(working);
   }
@@ -1745,21 +2161,27 @@ ${childReport(children)}` : "");
     const reported = quota !== undefined;
     // A report that Paseo could not produce for this provider is not the same as no report: nothing is verified.
     const probeFailed = !reported && (ctx.usage?.reports.some(report => report.sourceId === current.provider && report.status !== "available") ?? false);
-    const waitStart = run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0;
+    // The sample must be newer than the point fixed when the wait began: its start and the announced reset. Never newer
+    // than the next check time, nor than a later note on the same wait: those move after unverified checks, so a sample
+    // would have to land between a check's schedule and its run. A record from before this field fixes it at its first
+    // check, from its last wait entry and its current check time.
+    const verifyAfter = run.verifyAfter ?? Math.max(run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0, run.resumeAt ?? 0);
     const verified = reported ? (quota.status === "fresh" && quota.observedAt !== undefined
-      && quota.observedAt >= Math.max(waitStart, run.resumeAt ?? 0) && quota.remainingPct !== null && quota.remainingPct > 0)
+      && quota.observedAt >= verifyAfter && quota.remainingPct !== null && quota.remainingPct > 0)
       : ctx.usage?.status === "available" && !probeFailed;
     const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
     const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
+      // The same agent resumes only while it is still the authorized one under the owner's current policy.
+      if (await this.holdUnlessAllowed(run as RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot)) return;
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
-      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
+      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key, binding: bindingOf(current) }, handledError: run.handledError };
       await this.save(marked);
       try {
         await this.deps.port.send(current.agentId, "The usage limit was restored. Continue the task from where you stopped.", key);
       } catch (error) {
-        await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
+        await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs, verifyAfter: now }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
         return;
       }
       await this.deps.exhaustion?.clear([current.provider]).catch(() => undefined);
@@ -1767,12 +2189,57 @@ ${childReport(children)}` : "");
       return;
     }
     const alternative = decision.selected;
-    if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts) {
+    if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts && replaceable(run)) {
       const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
       await this.launch(await this.prepareHandoff({ ...run, suspended, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;
     }
-    await this.keepWaiting({ ...run, suspended }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
+    await this.keepWaiting({ ...run, suspended, verifyAfter }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
+  }
+
+  /**
+   * Whether this run's own agent may be acted on again (resumed, reopened, sent a report): the one control for every
+   * recovery path. The agent must still be the one that was authorized (same provider, model and provider session), and
+   * a coordinator must still confirmably receive the coordination tools under the owner's policy now. Unverifiable means no.
+   */
+  private async mayActOn(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot: AgentSnapshot | null,
+    authorized: { provider: string; model: string; sessionId?: string | null } | null = run.current): Promise<{ ok: true } | { ok: false; reason: string }> {
+    // A side effect recorded earlier is bound to the identity that authorized it then, not to whatever the run is bound to
+    // now: a later reconciliation of the same agent under another provider, model or session is not that authorization.
+    if (!authorized) return { ok: false, reason: "authorization_unrecorded" };
+    if (!snapshot || snapshot.archived) return { ok: false, reason: "agent_unverified" };
+    if (!snapshot.provider || !snapshot.model || snapshot.provider !== authorized.provider || snapshot.model !== authorized.model
+      || run.current.provider !== authorized.provider || run.current.model !== authorized.model) {
+      return { ok: false, reason: "provider_changed" };
+    }
+    const session = authorized.sessionId ?? run.current.sessionId ?? null;
+    if (session && snapshot.sessionId !== session) return { ok: false, reason: "session_changed" };
+    // Every root that coordinates receives the coordination tools: a native root of any role (older ones were adopted as
+    // developers), or a coordinator. Its tools must still be confirmed under the owner's policy now.
+    if (run.parentRunId === null && (run.capability === "coordinate" || originOf(run) !== "zelqio") && this.deps.readTools) {
+      const view = await this.deps.readTools().catch(() => null);
+      if (!view) return { ok: false, reason: "coordination_tools_unverified" };
+      if (!coordinationToolsAvailable(view, run.current.provider)) return { ok: false, reason: "coordination_tools_unavailable" };
+    }
+    return { ok: true };
+  }
+
+  /** Records, once, why a recovery step did not act, and leaves the run as it is for a person. */
+  private async holdUnlessAllowed(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, snapshot: AgentSnapshot | null,
+    authorized: { provider: string; model: string; sessionId?: string | null } | null = run.current): Promise<boolean> {
+    const allowed = await this.mayActOn(run, snapshot, authorized);
+    if (allowed.ok) return false;
+    await this.patchHeld(run, `not resumed: ${allowed.reason}`);
+    return true;
+  }
+
+  private async patchHeld(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, why: string): Promise<void> {
+    const waiting = run.status === "waiting_quota";
+    const latest = (await this.find(run.id)) ?? run;
+    if (latest.current?.agentId !== run.current.agentId || TERMINAL.has(latest.status)) return;
+    const noted = latest.history.at(-1)?.note === why;
+    const next: RunRecord = { ...latest, attention: true, ...(waiting ? { resumeAt: Math.max(latest.resumeAt ?? 0, this.clock() + this.recheckMs) } : {}) };
+    await this.save(noted ? next : this.note(next, "stalled", { agentId: run.current.agentId, note: why }));
   }
 
   /** Nothing verified the reset: keep waiting (never failed), and ask for a person only after repeated unverified checks. */

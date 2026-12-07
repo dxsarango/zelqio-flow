@@ -147,7 +147,14 @@ export const runRecord = z.strictObject({
   /** When a waiting run should be checked again. */
   resumeAt: epoch.nullable(),
   /** A side effect started but not confirmed; reconciled on restart so it never runs twice. */
-  pending: z.strictObject({ kind: z.enum(["create", "resume", "report"]), key: reference }).nullable(),
+  pending: z.strictObject({
+    kind: z.enum(["create", "resume", "report"]), key: reference,
+    /**
+     * The agent identity that authorized this side effect when it was recorded. A later send happens only while the agent
+     * is still exactly that one; a record without it (written by an older version) is held for a person, never sent.
+     */
+    binding: z.strictObject({ provider: z.string().min(1), model: z.string().min(1), sessionId: z.string().min(1).nullable() }).optional(),
+  }).nullable(),
   /**
    * A handoff decided but not yet confirmed: the replacement agent's target and prompt, recorded before it is created,
    * so a restart creates that same agent under the same attempt key instead of routing again. Cleared once launched.
@@ -188,6 +195,18 @@ export const runRecord = z.strictObject({
   reviews: z.array(runReview).max(8).optional(),
   /** Baseline of the checkout of an agent created natively and adopted, so its changes can be attributed to the run. */
   adopted: runAdoption.optional(),
+  /**
+   * The logical identity of a coordination that spans several native turns of one agent: the id of its first run. Only
+   * a native Automatic root has one. Each run of the chain keeps its own lease and epoch; the chain only lets children,
+   * results and reviews of earlier runs stay readable and referable, and it ties new turns to the one coordinating agent.
+   */
+  coordinationId: reference.optional(),
+  /** The run follows a session created natively in Paseo (set at adoption, and backfilled for older adopted records). Its permissions are never reproduced on another agent. */
+  native: z.literal(true).optional(),
+  /** The run was created by Zelqio Flow itself (queued, then launched by it). Only such a run may ever get another agent. */
+  origin: z.literal("zelqio").optional(),
+  /** Native turn ids this run has admitted (newest last, bounded). A turn event already listed is never admitted twice. */
+  turns: z.array(z.string().min(1).max(200)).max(16).optional(),
   /** Set while the agent reports running but has made no progress for a long time. Cleared when progress resumes. */
   stall: z.strictObject({ lastProgressAt: epoch }).optional(),
   /**
@@ -200,6 +219,11 @@ export const runRecord = z.strictObject({
   }).nullable().default(null),
   /** Consecutive checks after a wait in which Paseo did not verify that the provider's limit is over. */
   unverifiedChecks: z.number().int().min(0).optional(),
+  /**
+   * The point a quota sample must be newer than to verify that a wait is over: the announced reset (plus its margin) when
+   * the wait began. Fixed for the whole wait; the next check time (resumeAt) moves after every unverified check.
+   */
+  verifyAfter: epoch.optional(),
   /** Consecutive ambiguous failures of the agent creation under one attempt key. Bounded, so a recoverable run cannot loop forever. */
   createFailures: z.strictObject({ key: reference, count: z.number().int().min(1) }).optional(),
   attention: z.boolean(),

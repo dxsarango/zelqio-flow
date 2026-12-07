@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { defineAgentTool, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { capability } from "../shared/roles";
 import type { AuthorityReport } from "./run-manager";
 
@@ -15,6 +15,17 @@ export interface ChildSummary {
   error?: string | null;
 }
 
+/**
+ * Who made a tool call, as far as Paseo lets it be known. The tool context carries the agent and a signal but no turn
+ * or call id (SDK 0.19), so the turn is the one Paseo reports as in progress when the call arrives. A mutation of a
+ * native coordination is accepted only when that turn is the one the run admitted; anything else is ambiguous.
+ */
+/**
+ * What Paseo attests about a tool call: the calling agent (in the tool context) and the call's own cancellation signal.
+ * Paseo 0.19.3 passes no turn or invocation id to a plugin tool, so a call is never attributed to a turn here.
+ */
+export interface ToolCall { signal?: AbortSignal }
+
 /** What the coordinator tools need from the run manager. Every call is made on behalf of one coordinator agent. */
 export interface DelegationPort {
   delegate(coordinatorAgentId: string, input: {
@@ -25,11 +36,11 @@ export interface DelegationPort {
     complexity?: "low" | "medium" | "high";
     dependsOn: string[];
     key?: string;
-  }): Promise<ChildSummary>;
+  }, call: ToolCall): Promise<ChildSummary>;
   children(coordinatorAgentId: string): Promise<ChildSummary[]>;
-  cancel(coordinatorAgentId: string, childId: string): Promise<ChildSummary>;
+  cancel(coordinatorAgentId: string, childId: string, call: ToolCall): Promise<ChildSummary>;
   /** Records the coordinator's verdict of one finished review task for one exact commit. Independence is derived by the server. */
-  recordReview(coordinatorAgentId: string, input: { reviewTask: string; sha: string; verdict: "approved" | "changes_requested" }): Promise<{ independent: boolean }>;
+  recordReview(coordinatorAgentId: string, input: { reviewTask: string; sha: string; verdict: "approved" | "changes_requested" }, call: ToolCall): Promise<{ independent: boolean }>;
   /** Read-only: whether this agent is the confirmed coordinator of a live run, and whether its checkout can host work. */
   authority(coordinatorAgentId: string): Promise<AuthorityReport>;
 }
@@ -51,8 +62,17 @@ function text(children: ChildSummary[]): string {
  * recurse. Zelqio Flow chooses the model of every delegated task from the models the user authorized; the coordinator
  * names the work and its role, never a provider.
  */
-export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
-  return [
+export function delegationTools(
+  port: DelegationPort,
+  settle?: (agent: AgentToolContext["agent"]) => Promise<void>,
+): AgentToolDefinition[] {
+  // `settle` may only wait for work a native event already started (the admission of a pending turn of the same agent);
+  // it never admits, adopts or reconciles anything, so a read-only tool stays read-only.
+  const withSettle = (tools: AgentToolDefinition[]): AgentToolDefinition[] => tools.map(tool => ({ ...tool, async execute(input, context) {
+    await settle?.(context.agent).catch(() => undefined);
+    return tool.execute(input, context);
+  } }));
+  return withSettle([
     defineAgentTool({
       name: "zelqio_delegate",
       title: "Delegate a task",
@@ -66,9 +86,10 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
         dependsOn: z.array(reference).max(10).default([]),
         key: reference.optional(),
       }),
-      async execute(input, { agent }) {
+      async execute(input, context) {
+        const { agent, signal } = context;
         try {
-          const child = await port.delegate(agent.id, input);
+          const child = await port.delegate(agent.id, input, { signal });
           return { text: `Delegated ${child.id} (${child.status}).`, structuredContent: child };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not delegate the task." };
@@ -84,10 +105,11 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
         sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
         verdict: z.enum(["approved", "changes_requested"]),
       }),
-      async execute(input, { agent }) {
+      async execute(input, context) {
+        const { agent, signal } = context;
         try {
-          const recorded = await port.recordReview(agent.id, input);
-          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent (the reviewer is not from a different provider than every author).", structuredContent: recorded };
+          const recorded = await port.recordReview(agent.id, input, { signal });
+          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent (either the reviewer is not from a different provider than every author, or the evidence about the commit, its authors or the reviewer is incomplete).", structuredContent: recorded };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not record the review." };
         }
@@ -96,7 +118,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_authority",
       title: "Coordinator authority",
-      description: "Read whether this session is the confirmed coordinator of its run (authoritative, unverified, revoked or reconcile) and whether its checkout can host work. Changes nothing.",
+      description: "Read whether this session is the confirmed coordinator of its run (authoritative, unverified, revoked or reconcile) and whether its checkout can host work. Never reopens a finished run and grants no permission.",
       input: z.strictObject({}),
       async execute(_input, { agent }) {
         try {
@@ -141,14 +163,15 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
       title: "Stop a delegated task",
       description: "Stop coordinating one delegated task that is not finished.",
       input: z.strictObject({ id: reference }),
-      async execute(input, { agent }) {
+      async execute(input, context) {
+        const { agent, signal } = context;
         try {
-          const child = await port.cancel(agent.id, input.id);
+          const child = await port.cancel(agent.id, input.id, { signal });
           return { text: `Stopped ${child.id}.`, structuredContent: child };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not stop the task." };
         }
       },
     }),
-  ];
+  ]);
 }
