@@ -49,6 +49,52 @@ El informe completo no llegó al sucesor; los hallazgos se atendieron a partir d
 - **Independencia de revisiones.** Se calcula con la procedencia completa del candidato (coordinadores anteriores y trabajadores relevantes); si falta evidencia queda sin verificar, nunca independiente de forma retroactiva.
 - **Coordinación asíncrona.** Seguimiento, integración, dependencias y retención reconocen toda la coordinación lógica: una coordinación activa conserva runs y resultados anteriores (`planRetention`), y una raíz nativa sin `gitPlan` prepara su worktree de entrega (`git.adopt`) para integrar pronto lo que sus trabajadores entregaron localmente, de modo que los dependientes no esperan al fin del coordinador. No se serializan los trabajadores; solo las transiciones de estado usan el mutex existente.
 
+Dos puntos de esta respuesta quedan sustituidos en la tercera iteración (ver abajo): la atribución de llamadas al turno activo en el momento de llegar, y la integración temprana mediante `git.adopt`.
+
+## Tercera revisión de Codex sobre 148ccdb (no apta) y respuesta
+
+Enfoque: separar los defectos propios de Zelqio, que se corrigen con el runtime existente, de las limitaciones estructurales del SDK de Paseo, que se documentan sin compensarlas con heurísticas.
+
+### Defectos de Zelqio corregidos
+
+- **B2 · Recuperación bajo otra sesión o sin autorización.**
+  - Cada efecto pendiente persistido (reanudación o informe) guarda la identidad que lo autorizó: `binding {provider, model, sessionId}`.
+  - `mayActOn` lo compara con el agente real y con el run actual. Un vínculo reconciliado después (por ejemplo, el mismo `agentId` bajo otra sesión) no autoriza un efecto anterior, y uno sin vínculo registrado se retiene con el motivo `authorization_unrecorded`.
+  - Una raíz nativa de cualquier rol (también las antiguas adoptadas como `developer/implement`) exige herramientas de coordinación confirmadas antes de reanudarse.
+  - La procedencia es triestado (`originOf`: nativa, Zelqio o incierta). Solo un run creado por Zelqio (`origin: "zelqio"` o historial `queued`) admite relevo. Uno de origen incierto, como un registro antiguo sin `native`, sin `coordinationId` y sin `adopted`, retiene el relevo con su motivo.
+- **B3 · Integración Git real de los workers.**
+  - Antes de asignar escritores, una raíz nativa recibe un destino de integración propio: una rama en el HEAD del checkout del coordinador, en un worktree de Zelqio (`prepareIntegration`).
+  - Los escritores se planifican desde ese destino, de modo que su `gitPlan.source` coincide con el destino en el que se integran. Cada commit se integra en cuanto termina, los dependientes parten del destino ya integrado y no hay serialización global.
+  - Al entregar, el trabajo propio del coordinador (sus commits y sus cambios sin confirmar) se incorpora con `foldCheckout`, que usa el mismo núcleo de fusión (`mergeInto`) que la integración y no modifica el checkout del coordinador.
+  - Se eliminó la adopción tardía que creaba un destino distinto (`integration_target_changed` / `no_changes`).
+- **B4 · Procedencia de revisiones.**
+  - Para ser independiente, una revisión exige evidencia completa de los autores y del revisor; un historial truncado en 200 entradas no basta.
+  - También exige que el SHA revisado descienda en Git de la base de la coordinación y que ninguna adopción partiera de un checkout con cambios. Sin Git, la revisión queda sin verificar.
+  - La lista de participantes posibles no se usa como prueba de contribución.
+- **Hallazgo 1 · Turnos tardíos.** Un `turn.before` que llega cuando no hay turno activo solo se admite si el timeline de Paseo muestra que va después del último admitido (`turnFollows`). Un evento antiguo se rechaza (`stale_turn`), y uno de orden no comprobable también (`turn_order_unverified`). Una raíz nativa sin turno acreditado da un resultado sin verificar.
+- **Hallazgo 2 · Raíz duplicada.** El evento de creación de un agente se admite una sola vez de forma persistente, aunque la primera raíz ya se haya entregado.
+- **Hallazgo 3 · Idempotencia de la delegación.** La clave de delegación y el límite de hijos se comprueban dentro de la misma transacción que inserta el hijo. Dos gestores con la misma clave producen una sola tarea.
+- **Hallazgo 4 · Reserva huérfana.** Al reiniciar, la reconciliación existente liquida las reservas ambiguas cuya tarea no llegó a guardarse (`restart-orphan`).
+- **D7 · Defecto real de la recuperación por cuota.**
+  - La muestra de uso tenía que ser posterior a `resumeAt`, pero cada comprobación no verificada adelanta `resumeAt` hasta la siguiente comprobación.
+  - Además, el plugin solo relee el uso de Paseo cada 30 s y nunca fuerza un refresco. Por eso una espera solo terminaba si Paseo muestreaba justo entre la hora programada de una comprobación y su ejecución.
+  - En la ejecución fallida, el arnés forzó una muestra de Paseo (95 % disponible) cada 250 ms durante 491 s y hubo 14 comprobaciones sin verificar.
+  - Hay un segundo caso del mismo defecto. La nota que pide atención tras 6 comprobaciones sin verificar añadía una entrada «waiting» que adelantaba el inicio de la espera. Lo destapó S7 aislado: con el recheck de 500 ms del arnés, la nota llegó 2,8 s después de la única muestra forzada. Con los 5 min de producción, esa muestra ya habría caducado.
+  - Corrección: el umbral se fija al empezar la espera (`verifyAfter`, el mayor entre el inicio y el reinicio anunciado más su margen). Ni la siguiente comprobación ni las notas posteriores de la misma espera lo mueven. Un registro anterior fija el suyo en la primera comprobación.
+  - Con la corrección, D7 pasa en unos 16 s, en la segunda comprobación.
+  - El arnés registra la muestra de Paseo, el umbral fijo y la siguiente comprobación durante toda la espera.
+- **Arnés.** D1 compartía el checkout de la raíz principal con agentes nativos, lo que daba `claimed_by_other` también en 148ccdb. Ahora usa su propio repositorio. `run-isolated.mjs` ejecuta cada escenario S1–S8 en un daemon y un home propios.
+
+### Limitaciones de Paseo (upstream, sin heurísticas)
+
+- **B1 · Sin identidad de turno ni de invocación en las herramientas.**
+  - `AgentToolContext` solo trae `agent`, `paseo` y `signal`, en todas las rutas de despacho: MCP, puente de OpenCode y OMP.
+  - Zelqio ya no atribuye una llamada al turno activo. La autoridad se comprueba a nivel de agente y coordinación viva (vínculo, política y transacción), y una llamada que Paseo canceló no produce efectos.
+  - Límite residual: una llamada tardía de un turno anterior, mientras la coordinación sigue viva, cuenta como llamada de esa coordinación.
+  - Propuesta no publicada: [`docs/upstream/paseo-agent-tool-invocation.md`](../upstream/paseo-agent-tool-invocation.md).
+- **Sin lectura de permisos efectivos por agente.** No se puede leer sandbox, aprobaciones ni red de cada agente, así que no se puede demostrar un relevo con permisos equivalentes. Ese relevo sigue retenido.
+- **`resumeOnStartup` es global** y no se puede vetar desde un plugin.
+
 ### Investigación de recuperación nativa de Paseo (punto 7)
 
 - El único mecanismo de continuación automática de Paseo 0.19.x es `agents.resumeOnStartup` (+ `resumePrompt`): reanuda al reiniciar el daemon los agentes que estaban ejecutándose. Es global, no se dispara por cuota y no es enganchable desde un plugin (los hooks `turn.before/after` no esperan ni vetan). No hay recuperación nativa por cuota que pueda reactivar un coordinador ya reemplazado: la reanudación tras reinicio actúa sobre el agente nativo y entra como un turno más, que `admitTurn` rechaza si el coordinador fue sustituido (`superseded`).
@@ -56,7 +102,24 @@ El informe completo no llegó al sucesor; los hallazgos se atendieron a partir d
 - Límites upstream que habilitarían lo pendiente: (1) `turnId` e identificador de llamada en `AgentToolContext`; (2) lectura de permisos efectivos del agente (modo, sandbox, red, aprobaciones); (3) configuración de reanudación por agente o enganche vetable.
 - Paseo 0.19.3 frente a 0.19.2: sin cambios en los tipos de `plugin`, `client` ni `protocol`.
 
-## Validación
+## Validación de la tercera iteración
+
+Entorno: daemon aislado de Paseo 0.19.3 con proveedores sintéticos.
+
+- `delegation.mjs` D1–D9: 9 PASS sobre el código final. D7 tarda unos 16 s; antes fallaba a los 491 s.
+- `run-isolated.mjs` S1–S8, cada escenario en su propio daemon y home: 8 PASS. Antes de la corrección del aviso, S7 falló una vez (ver D7).
+- `tsc`, `eslint` y `vitest run`: 1249 pruebas superadas y 7 omitidas.
+- Pruebas nuevas con Git real en `test/native-integration.test.ts`:
+  - dos escritores en paralelo y la integración de cada commit;
+  - un dependiente que parte del destino ya integrado;
+  - el commit y los cambios posteriores del coordinador conservados, y el árbol final exacto;
+  - la independencia de revisiones (SHA ajeno, historial truncado, coordinador anterior en otro proveedor, adopción con cambios).
+- Reproducciones literales de la revisión en `test/native-coordination.test.ts`. Recuperación por cuota en `test/run-manager.test.ts`.
+- El daemon habitual no se tocó. El sistema se reinició antes de este trabajo y el daemon volvió a arrancar solo con la versión instalada; el mismo proceso siguió escuchando en su puerto antes y después de cada escenario.
+
+Pendiente de validación real: proveedores reales (Claude, Codex, OpenCode), el Composer en pantalla y una revisión independiente de Codex sobre el SHA final.
+
+## Validación de la segunda iteración (histórica)
 
 Entorno: daemon aislado de Paseo 0.19.3 (sandbox de pruebas), proveedores sintéticos, daemon habitual (6767) verificado intacto (mismo proceso) al final.
 
