@@ -554,7 +554,7 @@ export class RunManager {
     const key = `${id}-a1`;
     const reservation = await this.deps.attempts.reserve({ key, task: id, attempt: 1, maxConcurrent: this.maxConcurrent + 8 });
     if (reservation.status !== "reserved") throw new ZelqioError("unavailable", `The attempt of a new run could not be reserved (${reservation.status === "blocked" ? reservation.reason : reservation.status}).`);
-    let recorded = false;
+    let recorded: boolean;
     try {
       const confirmed = await this.deps.attempts.confirmLaunch({ key, agentRef: input.agentId });
       if (confirmed.status !== "recorded") throw new ZelqioError("unavailable", "The attempt of a new run could not be confirmed.");
