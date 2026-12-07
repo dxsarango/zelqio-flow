@@ -14,7 +14,7 @@ Paseo todavía publica versiones preliminares (0.x). Mientras no exista 1.0.0, Z
 ## Qué se declara
 
 - El rango tiene la forma `>=A.B.C <D.E.F`.
-- **Inferior:** la versión verificada más antigua que se sigue soportando (hoy 0.19.2, según la política anterior).
+- **Inferior:** la versión verificada más antigua que se sigue soportando (hoy 0.19.3, según la política anterior).
 - **Superior (exclusivo):** la **siguiente versión menor** a la más reciente verificada. Ejemplo: con 0.18.1 verificada, el rango termina en `<0.19.0`.
 - Los parches de una serie menor verificada (por ejemplo 0.18.2) quedan cubiertos por el rango sin prueba previa. Las versiones de Paseo han mantenido el SDK de plugins aditivo dentro de una serie menor (comparación de tipos 0.17.4 → 0.18.1 sin eliminaciones ni cambios de firma en `plugin`, `client` y `protocol`). Esa presunción se comprueba después: `node tools/check-paseo-compat.mjs` lista los parches dentro del rango sin evidencia y deben verificarse con el mismo procedimiento.
 - Para una nueva serie se verifica la estable disponible y se prepara el manifiesto como parte del ciclo ordinario de compatibilidad. Si el host actualizado queda fuera del intervalo, la regresión se trata como bloqueo de distribución. Se conserva la instalación y sus datos mientras se valida el candidato.
@@ -25,7 +25,7 @@ La fuente de verdad de lo verificado es [`docs/paseo-compatibility.json`](paseo-
 
 | Entorno | Verificación proporcional |
 |---|---|
-| Versión mínima soportada (0.19.2) | Contratos públicos usados, instalación y carga, lectura de estado compatible, registro básico de hooks y contribuciones. Repetir al cambiar adaptadores, manifiesto o formato persistido. |
+| Versión mínima soportada (0.19.3) | Contratos públicos usados, instalación y carga, lectura de estado compatible, registro básico de hooks y contribuciones. Repetir al cambiar adaptadores, manifiesto o formato persistido. |
 | Última versión estable | Instalación aislada y actualización de un home de prueba con ajustes, historial y sesiones existentes. Verificar un recorrido de Flow y Composer, las capacidades nativas cambiadas y sus fallos, y el reinicio con estado pendiente. |
 
 Reutilizar las sondas ya acreditadas cuando el contrato correspondiente permanezca estable. Añadir casos por capacidad. Un fallo opcional se aísla, con señales como cuota desconocida o control no disponible. Si falta evidencia de autorización, autoridad o seguridad de los datos, se conserva el estado y se bloquea el efecto. Un intervalo admitido por el manifiesto tampoco habilita una función por sí solo.
@@ -59,7 +59,7 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ## Capacidades condicionales
 
-- **Cola de mensajes del agente.** `PaseoAgentHandle.queue.list()` existe en los tipos del SDK desde 0.19 y el host la acepta desde 0.18.2 (`features.agentMessageQueue`); en 0.17.4 el tipo no la expone. Los tipos de desarrollo se fijan en `@getpaseo/plugin` 0.19.2 y el adaptador (`server/paseo-agent-port.ts`) lee la cola solo si el runtime la ofrece. Si falta o el host la rechaza, el resultado es «desconocido» (`null`), nunca «vacía», y el flujo no cambia. Sin esta lectura, un agente inactivo con mensajes pendientes se trata como antes.
+- **Cola de mensajes del agente.** `PaseoAgentHandle.queue.list()` existe en los tipos del SDK desde 0.19 y el host la acepta desde 0.18.2 (`features.agentMessageQueue`); en 0.17.4 el tipo no la expone. Los tipos de desarrollo se fijan en `@getpaseo/plugin` 0.19.3 y el adaptador (`server/paseo-agent-port.ts`) lee la cola solo si el runtime la ofrece. Si falta o el host la rechaza, el resultado es «desconocido» (`null`), nunca «vacía», y el flujo no cambia. Sin esta lectura, un agente inactivo con mensajes pendientes se trata como antes.
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 

@@ -983,10 +983,12 @@ describe("run manager: real orchestration loop over native agents", () => {
   it("reconciles a reserved attempt of a terminal run after a restart", async () => {
     use("alpha", "primary");
     paseo.failCreate = true;
-    vi.spyOn(AttemptJournal.prototype, "settle").mockResolvedValueOnce({ status: "blocked" });
+    // Every settle of this session is refused, as if the process died before any of them: only a restart can reconcile it.
+    const settle = vi.spyOn(AttemptJournal.prototype, "settle").mockResolvedValue({ status: "blocked" });
     const manager = build({ maxConcurrent: 1 });
     expect((await submit(manager)).status).toBe("failed");
     expect((await new AttemptJournal(directory, () => now).read()).entries[0].status).toBe("reserved");
+    settle.mockRestore();
     await build({ maxConcurrent: 1 }).recoverAfterRestart();
     expect((await new AttemptJournal(directory, () => now).read()).entries[0]).toMatchObject({ status: "settled", outcome: "not_launched" });
   });

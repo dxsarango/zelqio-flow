@@ -3,9 +3,9 @@
   "policy": "docs/COMPATIBILITY.md#política-mientras-paseo-sea-anterior-a-100",
   "verified": [
     {
-      "version": "0.19.2",
-      "date": "2026-12-05",
-      "evidence": "SDK 0.19.2 sin diferencias de tipos frente a 0.19.1 (plugin, client, protocol); correcciones de skills y adjuntos sin cambios de contrato. Candidato validado en Paseo aislado con delegación D1–D9, S1–S8 y la suite completa (docs/evidence/S06-T05-automatic-root-activation.md). Las versiones anteriores a 0.19.2 dejan de mantenerse (historial en Git)."
+      "version": "0.19.3",
+      "date": "2026-12-07",
+      "evidence": "SDK 0.19.3 sin diferencias de tipos frente a 0.19.2 (plugin, client, protocol). Candidato validado en Paseo aislado con delegación D1–D9 y S1–S8 por escenario y la suite completa (docs/evidence/S06-T05-automatic-root-activation.md). Las versiones anteriores a 0.19.3 dejan de mantenerse (historial en Git)."
     }
   ]
 }

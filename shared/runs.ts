@@ -194,6 +194,8 @@ export const runRecord = z.strictObject({
    * results and reviews of earlier runs stay readable and referable, and it ties new turns to the one coordinating agent.
    */
   coordinationId: reference.optional(),
+  /** The run follows a session created natively in Paseo (set at adoption, and backfilled for older adopted records). Its permissions are never reproduced on another agent. */
+  native: z.literal(true).optional(),
   /** Native turn ids this run has admitted (newest last, bounded). A turn event already listed is never admitted twice. */
   turns: z.array(z.string().min(1).max(200)).max(16).optional(),
   /** Set while the agent reports running but has made no progress for a long time. Cleared when progress resumes. */

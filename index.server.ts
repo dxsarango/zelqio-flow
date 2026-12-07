@@ -212,12 +212,14 @@ export default function contribute(server: PluginServerContext) {
     error: run.error,
   });
   const delegation = delegationTools({
-    delegate: async (agentId, input) => summarize(await runs.delegate(agentId, input)),
+    delegate: async (agentId, input, caller) => summarize(await runs.delegate(agentId, input, caller)),
     children: async agentId => (await runs.children(agentId)).map(summarize),
-    cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
+    cancel: async (agentId, childId, caller) => summarize(await runs.cancelChild(agentId, childId, caller)),
     authority: agentId => runs.authority(agentId),
-    recordReview: async (agentId, input) => runs.recordReview(agentId, input),
-  }, agent => admissions.get(agent.id) ?? Promise.resolve());
+    recordReview: async (agentId, input, caller) => runs.recordReview(agentId, input, caller),
+  }, agent => admissions.get(agent.id) ?? Promise.resolve(),
+  // The SDK gives a tool call no turn id: the turn Paseo reports as in progress when the call arrives identifies it.
+  agent => port.snapshot(agent.id).then(snapshot => snapshot?.activeTurnId ?? null));
 
   handleZelqio(server, statusRpc, getStatus);
   handleZelqio(server, providersListRpc, async (_input, { paseo }) => {
@@ -428,6 +430,8 @@ export default function contribute(server: PluginServerContext) {
       if (!snapshot?.provider || !snapshot.model) throw new Error("the agent's effective provider and model could not be read");
       const run = await runs.adopt({ agentId: agent.id, provider: snapshot.provider, model: snapshot.model, cwd: agent.cwd });
       await bindAndStamp(agent.id, run.id, paseo);
+      // The turn in progress at creation is the first one: its event may have been seen before the run existed.
+      if (snapshot.activeTurnId) await runs.admitTurn({ agentId: agent.id, turnId: snapshot.activeTurnId });
     });
   });
   // Later turns of a native coordinator are admitted only from the native turn event, verified against the agent's own
@@ -456,9 +460,9 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // A finished or failed turn is the moment a limit shows up, so react to it right away.
-  const removeHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+  const removeHook = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
     await ready(paseo);
-    await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined);
+    await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined, turnId);
   });
   const timer = setInterval(() => {
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);

@@ -48,12 +48,17 @@ export function planRetention(input: {
   const { runs, unsettledTasks, policy, now } = input;
   const children = new Map<string, string[]>();
   for (const run of runs) if (run.parentRunId) children.set(run.parentRunId, [...(children.get(run.parentRunId) ?? []), run.id]);
+  // The runs of one logical coordination keep each other: the tasks and results of an earlier turn's run are still what a
+  // later run reads and depends on, so none of them goes while another is active.
+  const coordination = new Map<string, string[]>();
+  for (const run of runs) if (run.parentRunId === null && run.coordinationId) coordination.set(run.coordinationId, [...(coordination.get(run.coordinationId) ?? []), run.id]);
   const evaluated = evaluateRetention({
     records: runs.map(run => ({
       id: run.id,
       kind: "run",
       createdAt: run.updatedAt,
-      refs: [...new Set([...(run.parentRunId ? [run.parentRunId] : []), ...run.dependsOn, ...(children.get(run.id) ?? [])])],
+      refs: [...new Set([...(run.parentRunId ? [run.parentRunId] : []), ...run.dependsOn, ...(children.get(run.id) ?? []),
+        ...(run.coordinationId && run.parentRunId === null ? (coordination.get(run.coordinationId) ?? []).filter(id => id !== run.id) : [])])],
     })),
     activeRefs: runs.filter(run => isBusy(run, unsettledTasks)).map(run => run.id),
     maxAgeMs: { run: policy.finishedDays * DAY },

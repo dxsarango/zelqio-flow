@@ -130,12 +130,23 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
     },
 
     async lastReply(agentId, turnId) {
-      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 40 });
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: turnId ? 200 : 40 });
       const entries = entriesOf(page);
-      // With a turn id only that turn's entries count. A page that carries no turn ids at all keeps the older behaviour.
-      const scoped = turnId && entries.some(entry => entry.turnId !== undefined) ? entries.filter(entry => entry.turnId === turnId) : entries;
+      // With a turn id only that turn's entries count. A timeline that cannot attribute the turn gives no reply at all:
+      // an answer of another turn is never taken for this one.
+      const scoped = turnId ? entries.filter(entry => entry.turnId === turnId) : entries;
       const replies = scoped.map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
       return replies.length ? (replies[replies.length - 1]?.text ?? null) : null;
+    },
+
+    async readTurn(agentId, turnId) {
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+      const own = entriesOf(page).filter(entry => entry.turnId === turnId);
+      if (own.length === 0) return { known: false, request: null, reply: null };
+      const requests = [...new Set(own.map(entry => entry.item).filter(item => item?.type === "user_message" && item.text).map(item => item!.text!))];
+      const replies = own.map(entry => entry.item).filter(item => item?.type === "assistant_message" && item.text);
+      // One request per turn; several are ambiguous and attribute nothing.
+      return { known: true, request: requests.length === 1 ? requests[0] : null, reply: replies.length ? (replies[replies.length - 1]?.text ?? null) : null };
     },
 
     async failedTools(agentId) {
