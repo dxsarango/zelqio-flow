@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isolate } from "./isolation.mjs";
 
-// Which commit Paseo cuts a "branch-off" worktree from when the local branch and its remote-tracking branch differ.
+// Which commit Paseo cuts a "branch-off" worktree from when the local branch and its remote branch differ.
 // Zelqio names the local ref (refs/heads/<name>): its plan's base is the local branch at baseSha, and attach verifies it.
 const [, , sandbox, runId, git, version = "0.20.2"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/worktree-base.mjs <sandbox> <run-id> <git.exe> [version]");

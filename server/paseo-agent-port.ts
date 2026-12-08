@@ -11,7 +11,7 @@ function entriesOf(payload: unknown): TimelineEntry[] {
 }
 
 /** Adapts the native Paseo SDK to what the run manager needs. Nothing here changes accounts, billing or permissions. */
-/** The local branch a worktree is cut from: `refs/heads/<name>`, never the remote-tracking branch of the same name. */
+/** The local branch a worktree is cut from: `refs/heads/<name>`, never the remote branch of the same name. */
 export const localRef = (branch: string): string => (branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`);
 
 export function paseoAgentPort(api: () => PaseoApi): AgentPort {
@@ -44,7 +44,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         idempotencyKey: input.key,
         title: input.branch,
         source: {
-          // Since Paseo 0.20.0 a bare branch name resolves to its remote-tracking branch first. The plan's base is the
+          // Since Paseo 0.20.0 a bare branch name resolves to its remote branch first. The plan's base is the
           // local branch at baseSha (attach verifies it), so name the local ref exactly.
           kind: "worktree", action: "branch-off", cwd: input.source, baseBranch: localRef(input.baseRef),
           refName: localRef(input.baseRef), branchName: input.branch, worktreeSlug: input.key,
