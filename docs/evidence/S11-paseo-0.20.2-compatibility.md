@@ -88,10 +88,15 @@ Esto permitiría mostrar el indicador de estado de la sesión (`session.state`, 
 
 Entorno: daemon aislado de Paseo 0.20.2 en el sandbox de pruebas, con proveedores sintéticos. El daemon habitual se preservó: el mismo proceso escuchaba en su puerto antes y después de cada ejecución.
 
-- `tsc`, `eslint` y `vitest run` con `@getpaseo/plugin` 0.20.2.
-- `poc/e2e/run.mjs` S1–S8, un daemon por escenario: 8/8 PASS con el código de main.
-- `poc/e2e/worktree-base.mjs`: PASS. Medición anterior en 0.19.3 como referencia.
-- `poc/e2e/delegation.mjs` D1–D7 con el arnés corregido (PR de aislamiento E2E): ver el registro del PR. Con el arnés de main, D1 falla con `not_a_git_checkout` porque su espacio de trabajo no es un repositorio Git. Es un defecto del arnés anterior a esta versión, corregido en ese PR.
+- **Esta rama:** `npm run check` desde una instalación limpia (`npm ci`) con `@getpaseo/plugin` 0.20.2 pasa: 1175 pruebas superadas y 7 omitidas.
+- **Código de main con 0.20.2:** `poc/e2e/run.mjs` S1–S8, un daemon por escenario, 8/8 PASS.
+- **`poc/e2e/worktree-base.mjs`:** PASS en 0.20.2. La medición en 0.19.3 sirve de referencia.
+- **Candidatos integrados localmente:** main más #185 (umbral fijo de cuota), #186 (reservas huérfanas y consulta de solo lectura), #187 (aislamiento E2E) y esta rama.
+  - `delegation.mjs` D1–D7: 7/7 PASS. D7 pasa en 27 s.
+  - `run-isolated.mjs` S1–S8: 8/8 PASS.
+  - `worktree-base.mjs`: PASS.
+- **Arnés de main con 0.20.2:** D1 falla con `not_a_git_checkout`, porque su espacio de trabajo no es un repositorio Git. Es un defecto del arnés anterior a esta versión y lo corrige #187.
+- **Arnés de #187 sobre main con 0.19.1:** D7 y S3 fallan por el umbral de cuota que se mueve con cada comprobación. Es un defecto de producción y lo corrige #185.
 
 Solo se ha validado con proveedores sintéticos. Falta comprobar con proveedores reales y con el Composer en pantalla.
 
