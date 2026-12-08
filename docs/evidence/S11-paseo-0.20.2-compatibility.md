@@ -21,7 +21,7 @@ Comparación de los `.d.ts` publicados de `@getpaseo/plugin`, `@getpaseo/client`
 
 ### Servidor y protocolo
 
-- **Modos de proveedor:** cada modo puede declarar `permissionTier` (`planning` < `safe` < `moderate` < `dangerous`) e `isUnattended`. El nivel lo declara el proveedor y Paseo lo usa para comprobar el techo de modo de las herramientas MCP.
+- **Modos de proveedor:** cada modo puede declarar `permissionTier` (`planning` < `safe` < `moderate` < `dangerous`) e `isUnattended`. El nivel lo declara el proveedor. En 0.20.2 Paseo solo lo usa para impedir que un agente, mediante sus herramientas MCP, se cambie a sí mismo a un modo más permisivo (`assertSelfWithinCeiling`).
 - **Uso:** una fuente de uso puede entregar su informe ya durante el descubrimiento. Se añade `isWrapperLaunch`.
 - **Checkout:** el estado de un checkout añade `defaultBaseRef` y `baseRefBranch`.
 - **Daemon:** contraseña configurable en caliente (`DaemonHelloRejectedError`) y compresión de tramas.
@@ -36,7 +36,7 @@ Fuente: notas de 0.20.0, 0.20.1 y 0.20.2 (`gh release view v0.20.x -R getpaseo/p
 
 ### Base de los worktrees (#12128): corregido en Zelqio
 
-En 0.20.x, `branch-off` con `baseBranch: "main"` corta el worktree desde `origin/main` aunque la base sea explícita. `refs/heads/main` corta desde la rama local.
+En 0.20.x, `branch-off` con `baseBranch: "main"` corta el worktree desde `origin/main` aunque la base sea explícita. `refs/heads/main` corta desde la rama local. Un ID de commit completo se acepta como base cuando ninguna rama tiene ese nombre (`resolveBaseRefInput`, `rev-parse --verify <id>^{commit}`).
 
 Medición con `poc/e2e/worktree-base.mjs`, en un repositorio cuya `main` local va un commit por delante de `origin/main` y viceversa:
 
@@ -46,16 +46,20 @@ Medición con `poc/e2e/worktree-base.mjs`, en un repositorio cuya `main` local v
 | 0.20.2 | **remota** | remota | local |
 
 - **Efecto sin corrección:** el plan de Zelqio fija como base la rama local en `baseSha`, y `attach` exige que el worktree empiece exactamente ahí. Con commits locales sin publicar, cada tarea de escritura se habría bloqueado con `isolation_unverified`. El fallo es cerrado, sin pérdida de datos, pero detiene el trabajo.
-- **Corrección:** `server/paseo-agent-port.ts` crea los worktrees con `refs/heads/<baseRef>`, y una prueba unitaria fija ese contrato.
+- **Corrección:** `server/paseo-agent-port.ts` pasa `baseSha` como `baseBranch` y `refName`, de modo que Paseo corta el worktree desde el commit exacto del plan. Una prueba unitaria fija ese contrato.
+  - No depende de la rama remota ni de que la rama local siga en su sitio.
+  - Si una rama se llamara exactamente como el SHA, Paseo la resolvería antes que el commit. En ese caso `attach` sigue rechazando cualquier worktree cuyo HEAD no sea `baseSha`, y el fallo es cerrado.
+- **Sonda aislada:** todas las operaciones Git de la sonda usan el perfil aislado del daemon (`probe.git` de `poc/e2e/isolation.mjs`, sin configuración global ni del sistema).
 - **Por qué no lo veían los escenarios:** los repositorios del arnés no tienen remoto. Por eso la sonda nueva forma parte del procedimiento.
 
 ### Resto de cambios del daemon
 
-- **Seguridad de las herramientas MCP (#11862) y creación entre proveedores (#12446):**
-  - Paseo comprueba el linaje del llamante, aplica techos de modo entre proveedores y reserva las etiquetas `paseo.*` en sus propias herramientas de agente.
-  - 0.20.2 vuelve a permitir que un agente en modo supervisado cree agentes de otro proveedor; la autoescalada sigue bloqueada.
-  - Zelqio crea sus agentes desde el servidor del plugin (`paseo.agents.create`), no a través de esas herramientas, así que su delegación no cambia. Lo comprueban D1–D7.
-  - Un agente nativo que use las herramientas de Paseo para crear otros agentes queda sujeto a esos techos.
+- **Seguridad de las herramientas MCP (#11862) y creación entre proveedores (#12446).** Comprobado en el código del servidor 0.20.2 (`agent-caller-policy.js`, `create-agent-mode.js`, `create-agent/create.js`):
+  - Las comprobaciones de llamante solo se aplican a las herramientas MCP que usa un agente: etiquetas `paseo.*` reservadas, acciones limitadas a agentes descendientes y techo de modo cuando el agente cambia su propio modo.
+  - Crear un agente mediante MCP no tiene techo de nivel en 0.20.2. Si el llamante indica un modo, Paseo solo comprueba que el proveedor lo ofrezca. Si no lo indica, un hijo del mismo proveedor hereda el modo del llamante; uno de otro proveedor recibe el modo desatendido solo si el llamante ya es desatendido; en otro caso Paseo exige un modo explícito.
+  - Zelqio crea sus agentes desde el servidor del plugin (`paseo.agents.create`). Esa vía es la de una sesión, sin agente llamante (`parent: null`, `unattended: false`), y no pasa por esas comprobaciones. Paseo valida que el modo pedido exista y, si no se pide ninguno, usa el predeterminado del proveedor sin inferir el desatendido.
+  - Consecuencia: los techos de Paseo no limitan los modos de los agentes que crea Zelqio. Ese control sigue siendo de Zelqio (perfiles autorizados, Ask por proyecto y por tarea, mutaciones Automatic restringidas) y no cambia con la actualización. D1–D7 comprueban que la delegación funciona con proveedores sintéticos; no comprueban techos de permisos.
+  - Un agente nativo que use directamente las herramientas de Paseo para crear otros agentes queda sujeto a las reglas anteriores, no a las de Zelqio.
 - **Uso de Oh My Pi (#12231) y `list_profiles` con cuota (#12112):**
   - Los proveedores Oh My Pi ya tienen fuente de uso propia, así que su cuota se puede verificar como la del resto en lugar de quedar «sin informe».
   - `list_profiles` es una herramienta de agente; Zelqio no la usa.
@@ -90,7 +94,10 @@ Entorno: daemon aislado de Paseo 0.20.2 en el sandbox de pruebas, con proveedore
 
 - **Esta rama:** `npm run check` desde una instalación limpia (`npm ci`) con `@getpaseo/plugin` 0.20.2 pasa: 1175 pruebas superadas y 7 omitidas.
 - **Código de main con 0.20.2:** `poc/e2e/run.mjs` S1–S8, un daemon por escenario, 8/8 PASS.
-- **`poc/e2e/worktree-base.mjs`:** PASS en 0.20.2. La medición en 0.19.3 sirve de referencia.
+- **`poc/e2e/worktree-base.mjs`:** PASS en 0.20.2 con la base fijada por SHA, también tras mover la rama local. La medición en 0.19.3 sirve de referencia.
+- **Rama con la base fijada por SHA, en 0.20.2:**
+  - `run.mjs` S1–S8 en un solo daemon: S1, S2 y S5 pasan. S3, S4, S6, S7 y S8 fallan por el estado de cuota que dejan los escenarios anteriores (`quota_reset_unconfirmed`), el defecto que corrigen #185 y #187.
+  - Ejecutados por separado, S3, S4, S6, S7 y S8 pasan los cinco.
 - **Candidatos integrados localmente:** main más #185 (umbral fijo de cuota), #186 (reservas huérfanas y consulta de solo lectura), #187 (aislamiento E2E) y esta rama.
   - `delegation.mjs` D1–D7: 7/7 PASS. D7 pasa en 27 s.
   - `run-isolated.mjs` S1–S8: 8/8 PASS.
