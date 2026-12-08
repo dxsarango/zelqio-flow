@@ -796,13 +796,6 @@ export class RunManager {
           void error;
         }
       }
-      // An admission that stopped between recording its attempt and saving its run left an attempt for a task that does
-      // not exist. It holds no run of ours and would keep a slot forever: settle it by the same reconciliation.
-      const known = new Set((await this.list()).map(run => run.id));
-      for (const orphan of (await this.deps.attempts.read()).entries) {
-        if (orphan.status !== "ambiguous" || known.has(orphan.task)) continue;
-        await this.deps.attempts.resolveAmbiguous({ key: orphan.key, outcome: orphan.agentRef ? "failed" : "not_launched", evidenceRef: "restart-orphan" }).catch(() => undefined);
-      }
     });
   }
 

@@ -140,7 +140,7 @@ describe("run persistence faults", () => {
     await f.settle(restarted.manager, id, 0);
   });
 
-  it("settles the attempt of an adoption that stopped before saving its run, freeing its slot", async () => {
+  it("keeps the attempt of an adoption that stopped before saving its run: nothing proves its agent inactive", async () => {
     const f = await runFixture();
     const { manager, attempts } = f.open();
     let crashed: Map<string, Buffer> | undefined;
@@ -158,7 +158,7 @@ describe("run persistence faults", () => {
     expect(await restarted.manager.list()).toEqual([]);
     await restarted.manager.recoverAfterRestart();
     const [entry] = (await restarted.attempts.read()).entries;
-    expect(entry).toMatchObject({ status: "settled", outcome: "failed", evidenceRef: "restart-orphan" });
+    expect(entry).toMatchObject({ status: "ambiguous", agentRef: "native-1" });
     await restarted.manager.recoverAfterRestart();
     expect((await restarted.attempts.read()).entries).toEqual([entry]);
   });
