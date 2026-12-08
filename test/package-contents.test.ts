@@ -19,7 +19,7 @@ const listing = (): string[] => {
   return (JSON.parse(json)[0].files as Array<{ path: string }>).map(file => file.path);
 };
 
-const allowedRoot = new Set(["LICENSE", "OVERVIEW.md", "README.md", "index.client.tsx", "index.server.ts", "package.json", "paseo-plugin.json"]);
+const allowedRoot = new Set(["LICENSE", "OVERVIEW.md", "README.md", "README.es.md", "index.client.tsx", "index.server.ts", "package.json", "paseo-plugin.json"]);
 const secretFile = /(?:^|\/)(?:\.env[^/]*|[^/]*\.(?:pem|key|p12|pfx)|id_(?:rsa|ed25519)|credentials[^/]*|[^/]*\.(?:sqlite|db|log)|runs\.json[^/]*|attempts\.json[^/]*)$/i;
 const secretText = /(?:gh[pousr]_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 const personalPath = /(?:[A-Za-z]:\\Users\\[^\\\s"']+|\/Users\/[^/\s"']+\/|\/home\/[^/\s"']+\/)/;
