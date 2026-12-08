@@ -1705,10 +1705,16 @@ ${childReport(children)}` : "");
     await this.save(working);
   }
 
-  private async stopForTakeover(run: RunRecord, snapshot: AgentSnapshot): Promise<boolean> {
+  /** Whether the agent received a user message after the run's baseline (the exhaustion, for older runs). */
+  private newerUserMessage(run: RunRecord, snapshot: AgentSnapshot): boolean {
     // Older runs, and native prompts sent without a message ID, may have no user timestamp at exhaustion.
     const baseline = run.userBaseline ?? run.history.findLast(event => event.kind === "exhausted")?.at ?? run.createdAt;
-    if (snapshot.lastUserMessageAt === null || snapshot.lastUserMessageAt <= baseline) return false;
+    return snapshot.lastUserMessageAt !== null && snapshot.lastUserMessageAt > baseline;
+  }
+
+  private async stopForTakeover(run: RunRecord, snapshot: AgentSnapshot): Promise<boolean> {
+    // With a resume of ours possibly delivered, a newer user message may be that resume: the waiting check decides.
+    if (run.pending?.kind === "resume" || !this.newerUserMessage(run, snapshot)) return false;
     await this.save(this.note({ ...run, status: "cancelled", resumeAt: null,
       ...(run.gitPlan ? { delivery: { state: "blocked" as const, reason: "checkout_taken_over", retained: true } } : {}) },
     "cancelled", { agentId: snapshot.id, note: "the user took over" }));
@@ -1740,9 +1746,10 @@ ${childReport(children)}` : "");
     }
     if (await this.stopForTakeover(run, snapshot)) return;
     if (run.pending?.kind === "resume") {
-      // An earlier resume failed to send, so it may or may not have reached the agent. A running agent shows it did. An
-      // idle one cannot tell: it is never sent again, nor handed over, until a person checks it.
-      if (snapshot.status === "running" || snapshot.status === "initializing") {
+      // An earlier resume may or may not have reached the agent. A running agent with no newer user message shows it did.
+      // Anything else cannot tell (a newer user message may be the resume itself or a person taking over): it is never sent
+      // again, handed over or cancelled until a person checks it.
+      if ((snapshot.status === "running" || snapshot.status === "initializing") && !this.newerUserMessage(run, snapshot)) {
         await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
         return;
       }

@@ -176,7 +176,8 @@ describe("run persistence faults", () => {
     let crashed: Map<string, Buffer> | undefined;
     f.port.send.mockImplementationOnce(async (...args) => {
       await send(...args);
-      f.agents.get("agent-1")!.status = "idle"; // The resumed turn already finished.
+      // The resumed turn already finished; Paseo records the resume as the agent's latest user message.
+      Object.assign(f.agents.get("agent-1")!, { status: "idle", lastUserMessageAt: Date.UTC(2100, 0, 1) });
       crashed = await snapshotDirectory(f.directory);
     });
     await manager.tick();
