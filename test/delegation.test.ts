@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import { AttemptJournal } from "../server/attempt-journal";
 import { delegationTools, type ChildSummary } from "../server/delegation-tools";
@@ -334,6 +334,21 @@ describe("delegation to native agents", () => {
         const { reviewer } = await finishedReview(agentId);
         const parent = await coordinator();
         await rewrite(parent.id, run => ({ ...run, history: [...run.history, { at: START, kind: "reconciled", provider: "beta", model: "beta-model", agentId }] }));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("judges a review after the authority check, which can rebind the coordinator to the reviewer's provider", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        const parent = await coordinator();
+        const internals = manager as unknown as { requireAuthority(run: RunRecord): Promise<RunRecord> };
+        const original = internals.requireAuthority.bind(manager);
+        vi.spyOn(internals, "requireAuthority").mockImplementationOnce(async run => {
+          const checked = await original(run);
+          await rewrite(parent.id, entry => ({ ...entry, history: [...entry.history, { at: START, kind: "reconciled", provider: "beta", model: "beta-model", agentId }] }));
+          return checked;
+        });
         await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
       });
 

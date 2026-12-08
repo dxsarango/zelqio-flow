@@ -717,9 +717,12 @@ export class RunManager {
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
       if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
       await this.requireAuthority(parent);
+      // Authority checks can rebind the coordinator's session and record a new provider: judge the runs as they are now.
+      const current = await this.list();
+      const fresh = current.find(run => run.id === parent.id) ?? parent;
       const recorded: RunReview = {
         sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
-        independent: reviewIndependent(parent, runs, review.id, input.sha),
+        independent: reviewIndependent(fresh, current, review.id, input.sha),
       };
       await this.deps.store.update(state => {
         const next = state.runs.map(run => run.id === parent.id
