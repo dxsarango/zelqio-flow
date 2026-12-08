@@ -6,19 +6,10 @@ import { useRef, useState } from "react";
 import { Text } from "react-native";
 import { draftOrchestration, draftPreference, orchestrationMetadataPatch, type DraftOrchestration } from "../shared/orchestration";
 import { unwrapResult } from "../shared/rpc";
-import { managedRunId, sessionStateRpc, type SessionAuthority, type SessionState } from "../shared/session-state";
+import { managedRunId, sessionStateRpc, type SessionState } from "../shared/session-state";
+import { sessionStateKeys, type SessionTone } from "./session-view";
 import { zelqioMark } from "./brand";
 import { messages } from "./translations";
-
-type Tone = "muted" | "success" | "warning" | "danger";
-
-const toneOf: Record<SessionAuthority, Tone> = {
-  authoritative: "success",
-  unverified: "warning",
-  reconcile: "warning",
-  revoked: "danger",
-  none: "muted",
-};
 
 /**
  * The composer item is a write control only where it configures a new agent. Inside a running agent Zelqio shows a
@@ -31,15 +22,13 @@ export function DraftOrchestrationControl({ theme }: PluginComposerItemProps) {
   return <DraftControl theme={theme} composer={composer} />;
 }
 
-export type SessionTone = Tone;
-
 /** What Zelqio observes of a running agent's session, from its own metadata and the read-only session.state RPC. */
 export interface SessionView {
   /** False when Zelqio neither manages the session nor was asked to: there is nothing to show. */
   shown: boolean;
   label: string;
   short: string;
-  tone: Tone;
+  tone: SessionTone;
   detail: string[];
 }
 
@@ -58,32 +47,18 @@ export function useSessionView(metadata: Readonly<Record<string, unknown>>): Ses
   });
 
   const state: SessionState | null = runId === null ? null : query.data ?? null;
-  let label = t("session.unmanaged");
-  let short = t("session.short.unmanaged");
-  let tone: Tone = "muted";
-  if (runId !== null && query.isError) {
-    label = t("session.unknown"); short = t("session.short.unknown"); tone = "warning";
-  } else if (runId !== null && state === null) {
-    label = t("session.checking"); short = t("session.short.checking");
-  } else if (runId === null && intent === "automatic") {
-    label = t("session.linkedUnstamped"); short = t("session.short.unconfirmed"); tone = "warning";
-  } else if (state !== null) {
-    switch (state.status) {
-      case "active": label = t("session.active"); short = t("session.short.active"); tone = toneOf[state.authority]; break;
-      case "waiting_quota": label = t("session.waitingQuota"); short = t("session.short.waitingQuota"); tone = "warning"; break;
-      case "finished": label = t("session.finished"); short = t("session.short.finished"); break;
-      case "linked": label = t("session.linked"); short = t("session.short.unconfirmed"); tone = toneOf[state.authority]; break;
-    }
-  }
+  const keys = sessionStateKeys({ runId, intent, state, failed: query.isError });
+  const label = t(`session.${keys.label}`);
+  const short = t(`session.${keys.short}`);
   const detail = [
     state?.provider && state.model ? `${state.provider} · ${state.model}` : state?.model ?? null,
     state?.epoch !== null && state?.epoch !== undefined ? t("session.epoch", { epoch: String(state.epoch) }) : null,
     state?.reason ?? null,
   ].filter((entry): entry is string => !!entry);
-  return { shown: runId !== null || intent === "automatic", label, short, tone, detail };
+  return { shown: keys.shown, label, short, tone: keys.tone, detail };
 }
 
-export function toneColor(tone: Tone, colors: PluginComposerItemProps["theme"]["colors"]): string {
+export function toneColor(tone: SessionTone, colors: PluginComposerItemProps["theme"]["colors"]): string {
   return tone === "muted" ? colors.foregroundMuted
     : tone === "success" ? colors.statusSuccess
       : tone === "warning" ? colors.statusWarning : colors.statusDanger;
