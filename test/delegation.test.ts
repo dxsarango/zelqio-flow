@@ -237,10 +237,12 @@ describe("delegation to native agents", () => {
         settings = { ...settings, providers: { alpha: { use: "primary", funding: "subscription" }, beta: { use: "primary", funding: "subscription" } } };
         withCatalog(both);
       };
-      const finishedReview = async (agentId: string, prompt = `Review commit ${commit}`) => {
+      // By default Zelqio has recorded the commit as the author's delivery before the review task is created.
+      const finishedReview = async (agentId: string, prompt = `Review commit ${commit}`, recorded = true) => {
         const author = await manager.delegate(agentId, { title: "Work", prompt: "Do it", role: "developer", capability: "implement" });
         paseo.finish(author.current!.agentId, "done");
         await manager.tick();
+        if (recorded) await rewrite(author.id, run => ({ ...run, delivery: { state: "local", sha: commit } }));
         const reviewer = await manager.delegate(agentId, { ...review([author.id]), prompt });
         paseo.finish(reviewer.current!.agentId, "looks good");
         await manager.tick();
@@ -290,6 +292,36 @@ describe("delegation to native agents", () => {
           ...run, history: [...run.history, ...Array.from({ length: 200 - run.history.length }, () => ({ at: START, kind: "progress" as const }))],
         });
         await rewrite(side === "author" ? author.id : reviewer.id, full);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("does not count a review of a commit Zelqio had not recorded when the review task was created", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId, `Review commit ${commit}`, false);
+        expect(reviewer.reviewOf).toBeUndefined();
+        await rewrite(author.id, run => ({ ...run, delivery: { state: "local", sha: commit } })); // Recorded only afterwards.
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+        const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
+        expect(reviewEvidence(stored.reviews, commit)).toBe("missing");
+      });
+
+      it("binds a review task only to one recorded commit its instructions name", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        expect(reviewer.reviewOf).toBe(commit);
+        const two = await manager.delegate(agentId, { ...review([]), prompt: `Review ${commit} against ${other}` });
+        expect(two.reviewOf).toBeUndefined();
+      });
+
+      it("counts every task of the coordination as an author, not only the writers", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        expect(reviewer.current!.provider).toBe("beta");
+        const analysis = await manager.delegate(agentId, { title: "Analysis", prompt: "Look into it", role: "reviewer", capability: "review" });
+        await rewrite(analysis.id, handedOver("beta", "beta-model"));
         await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
       });
 

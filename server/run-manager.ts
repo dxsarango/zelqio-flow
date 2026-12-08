@@ -513,6 +513,7 @@ export class RunManager {
       }
       const now = this.clock();
       const child: RunRecord = {
+        ...(capability === "review" ? reviewBinding(input.prompt, [parentRun, ...children]) : {}),
         id: `run-${randomUUID()}`, prompt: input.prompt, role, capability: input.capability ?? "implement",
         complexity: input.complexity ?? null, cwd: parentRun.gitPlan?.cwd ?? parentRun.cwd, status: "queued", current: null, attempts: 0, suspended: {},
         resumeAt: null, pending: null, handledError: null, userBaseline: null, title: clip(input.title, 120),
@@ -716,15 +717,16 @@ export class RunManager {
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
       if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
       await this.requireAuthority(parent);
-      // Every provider and model that worked on the coordination or on the review counts, not only the agents running now: a
-      // writer or a reviewer handed over to another provider keeps its earlier authors. A trimmed history cannot show them all.
-      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && WRITERS.has(run.capability))].map(contributors);
+      // Every provider and model that worked on the coordination counts as an author: the coordinator and every other task
+      // of it, whatever its capability, and each one's earlier agents, not only those running now. A trimmed history cannot
+      // show them all. The review must also be bound to the commit: Zelqio had recorded it when the review task was created.
+      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && run.id !== review.id)].map(contributors);
       const reviewers = contributors(review);
       const authorTargets = authors.flatMap(entry => entry.targets);
       const recorded: RunReview = {
         sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
-        independent: authors.every(entry => entry.complete) && reviewers.complete && reviewers.targets.length > 0
-          && reviewers.targets.every(target => reviewIsIndependent(authorTargets, target)),
+        independent: review.reviewOf === input.sha && authors.every(entry => entry.complete) && reviewers.complete
+          && reviewers.targets.length > 0 && reviewers.targets.every(target => reviewIsIndependent(authorTargets, target)),
       };
       await this.deps.store.update(state => {
         const next = state.runs.map(run => run.id === parent.id
@@ -1792,12 +1794,23 @@ ${childReport(children)}` : "");
 }
 
 /**
+ * The commit a review task is bound to: the one full commit hash its instructions name, when Zelqio had already recorded it
+ * as the delivered commit of this coordination. Without one, a verdict on that task is never independent evidence.
+ */
+function reviewBinding(prompt: string, coordination: readonly RunRecord[]): { reviewOf?: string } {
+  const named = new Set(prompt.match(/\b(?:[a-f0-9]{64}|[a-f0-9]{40})\b/g) ?? []);
+  if (named.size !== 1) return {};
+  const [sha] = named;
+  return coordination.some(run => run.delivery?.sha === sha) ? { reviewOf: sha } : {};
+}
+
+/**
  * Every provider and model that ran this run: each start and handover in its history, and its current agent. Incomplete when
  * the history reached its bound and may have lost earlier entries.
  */
 function contributors(run: RunRecord): { targets: Array<{ provider: string; model: string }>; complete: boolean } {
   const seen = new Map<string, { provider: string; model: string }>();
-  const add = (provider: string | undefined, model: string | undefined) => { if (provider && model) seen.set(`${provider} ${model}`, { provider, model }); };
+  const add = (provider: string | undefined, model: string | undefined) => { if (provider && model) seen.set(JSON.stringify([provider, model]), { provider, model }); };
   for (const entry of run.history) if (entry.kind === "started" || entry.kind === "reassigned") add(entry.provider, entry.model);
   add(run.current?.provider, run.current?.model);
   return { targets: [...seen.values()], complete: run.history.length < MAX_HISTORY };
