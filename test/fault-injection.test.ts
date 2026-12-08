@@ -140,6 +140,71 @@ describe("run persistence faults", () => {
     await f.settle(restarted.manager, id, 0);
   });
 
+  it("keeps the attempt of an adoption that stopped before saving its run: nothing proves its agent inactive", async () => {
+    const f = await runFixture();
+    const { manager, attempts } = f.open();
+    let crashed: Map<string, Buffer> | undefined;
+    const confirm = attempts.confirmLaunch.bind(attempts);
+    vi.spyOn(attempts, "confirmLaunch").mockImplementationOnce(async input => {
+      const result = await confirm(input);
+      crashed = await snapshotDirectory(f.directory);
+      return result;
+    });
+    await manager.adopt({ agentId: "native-1", provider: "alpha", model: "alpha-model", cwd: f.directory, prompt: "Native work" });
+    expect(crashed).toBeDefined();
+    await restoreDirectory(f.directory, crashed!);
+
+    const restarted = f.open();
+    expect(await restarted.manager.list()).toEqual([]);
+    await restarted.manager.recoverAfterRestart();
+    const [entry] = (await restarted.attempts.read()).entries;
+    expect(entry).toMatchObject({ status: "ambiguous", agentRef: "native-1" });
+    await restarted.manager.recoverAfterRestart();
+    expect((await restarted.attempts.read()).entries).toEqual([entry]);
+  });
+
+  it("keeps a running task's attempt ambiguous at restart and settles it on the outcome it observes next", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    const restarted = f.open();
+    await restarted.manager.recoverAfterRestart();
+    expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous", agentRef: "agent-1" }]);
+    await f.settle(restarted.manager, id, 0);
+    expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "settled", outcome: "succeeded", evidenceRef: "agent-idle" }]);
+  });
+
+  it("keeps a root's ambiguous attempt when the run is cancelled after a restart: its native agent keeps running", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    const restarted = f.open();
+    await restarted.manager.recoverAfterRestart();
+    await restarted.manager.cancel(id);
+    expect(await restarted.manager.list()).toMatchObject([{ id, status: "cancelled" }]);
+    expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous" }]);
+    const again = f.open(); // A second restart while the native agent still runs.
+    await again.manager.recoverAfterRestart();
+    expect((await again.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous" }]);
+  });
+
+  it("answers a task query without waiting for a mutation and without writing", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    await f.submit(manager);
+    const file = join(f.directory, "runs.json");
+    const before = await readFile(file, "utf8");
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const snapshot = f.port.snapshot;
+    f.port.snapshot = async id => { await blocked; return snapshot(id); };
+    const tick = manager.tick();
+    expect(await manager.children("agent-1")).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe(before);
+    release();
+    await tick;
+  });
+
   it("observes the same agent after a crash between send and confirmResume", async () => {
     const f = await runFixture();
     const { manager } = f.open();
