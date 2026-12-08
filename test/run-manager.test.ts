@@ -265,15 +265,66 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
     });
 
-    it("still tries a provider that Paseo does not report on once the wait is over", async () => {
+    it("does not resume a provider that Paseo does not report on: nothing verifies its reset", async () => {
       use("alpha", "primary");
       const manager = build();
       const waiting = await wait(manager);
       now = waiting.resumeAt! + 1;
       usage = { status: "available", reports: [report("beta", 80, "fresh", null, now)] };
       await manager.tick();
-      expect((await manager.list())[0]).toMatchObject({ status: "running" });
-      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
+      const [run] = await manager.list();
+      expect(run).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1 });
+      expect(run.suspended).toHaveProperty("alpha");
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("keeps the exhaustion threshold and never sends a resume twice when sending it failed", async () => {
+      use("alpha", "primary");
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      const reset = waiting.verifyAfter!;
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockRejectedValueOnce(new Error("daemon unreachable"));
+      await manager.tick();
+      let [run] = await manager.list();
+      expect(run).toMatchObject({ status: "waiting_quota", verifyAfter: reset, pending: { kind: "resume", key: `${run.id}-r1` } });
+      expect(send).toHaveBeenCalledTimes(1);
+
+      // The agent stayed idle: the send cannot be shown to have failed, so it is not repeated and a person is asked.
+      for (let check = 0; check < 3; check++) {
+        now = run.resumeAt! + 1;
+        usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+        await manager.tick();
+        [run] = await manager.list();
+      }
+      expect(run).toMatchObject({ status: "waiting_quota", attention: true, pending: { kind: "resume" } });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(run.history.filter(entry => entry.note?.startsWith("The resume could not be confirmed"))).toHaveLength(1);
+      expect(run.history.filter(entry => entry.kind === "resumed")).toHaveLength(0);
+    });
+
+    it("confirms a resume whose send failed once the agent is seen running", async () => {
+      use("alpha", "primary");
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        paseo.agents.get(id)!.status = "running"; // Delivered, but the reply was lost.
+        throw new Error("connection reset");
+      });
+      await manager.tick();
+      let [run] = await manager.list();
+      expect(run).toMatchObject({ status: "waiting_quota", pending: { kind: "resume" } });
+
+      now = run.resumeAt! + 1;
+      await manager.tick();
+      [run] = await manager.list();
+      expect(run).toMatchObject({ status: "running", pending: null, attention: false });
+      expect(run.suspended).not.toHaveProperty("alpha");
+      expect(run.history.filter(entry => entry.kind === "resumed")).toHaveLength(1);
+      expect(send).toHaveBeenCalledTimes(1);
     });
 
     it("does not resume when Paseo could not produce the report of that provider", async () => {

@@ -1739,6 +1739,19 @@ ${childReport(children)}` : "");
       return;
     }
     if (await this.stopForTakeover(run, snapshot)) return;
+    if (run.pending?.kind === "resume") {
+      // An earlier resume failed to send, so it may or may not have reached the agent. A running agent shows it did. An
+      // idle one cannot tell: it is never sent again, nor handed over, until a person checks it.
+      if (snapshot.status === "running" || snapshot.status === "initializing") {
+        await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
+        return;
+      }
+      const note = "The resume could not be confirmed as delivered; it is not sent again until a person checks the agent.";
+      await this.save(run.attention && run.history.at(-1)?.note === note
+        ? { ...run, resumeAt: now + this.recheckMs }
+        : this.note({ ...run, resumeAt: now + this.recheckMs, attention: true }, "waiting", { note }));
+      return;
+    }
     if (snapshot.pendingPermissions > 0 || snapshot.status === "running" || snapshot.status === "initializing") {
       await this.save({ ...run, resumeAt: now + this.recheckMs, attention: snapshot.pendingPermissions > 0 });
       return;
@@ -1756,16 +1769,12 @@ ${childReport(children)}` : "");
       return;
     }
     const quota = providerQuotas(ctx.usage, now).get(current.provider);
-    // When Paseo reports on the provider, the same agent resumes only on fresh quota, observed after the wait began, that
-    // shows availability. A provider Paseo does not report on cannot be verified: it is tried once the wait is over and
-    // simply waits again if the limit is still there. With no usage snapshot at all nothing is verified.
-    const reported = quota !== undefined;
-    // A report that Paseo could not produce for this provider is not the same as no report: nothing is verified.
-    const probeFailed = !reported && (ctx.usage?.reports.some(report => report.sourceId === current.provider && report.status !== "available") ?? false);
-    const verified = reported ? (quota.status === "fresh" && quota.observedAt !== undefined
-      && quota.observedAt >= verifyAfter && quota.remainingPct !== null && quota.remainingPct > 0)
-      : ctx.usage?.status === "available" && !probeFailed;
-    const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
+    // The same agent resumes only on a fresh, usable sample of its own provider, observed after the threshold fixed when
+    // the wait began. A provider Paseo does not report on, a failed report or no usage snapshot verifies nothing: the
+    // run waits (or hands over to a verified alternative) and asks for a person after repeated unverified checks.
+    const verified = quota !== undefined && quota.status === "fresh" && quota.observedAt !== undefined
+      && quota.observedAt >= verifyAfter && quota.remainingPct !== null && quota.remainingPct > 0;
+    const suspended = run.suspended;
     const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
@@ -1775,7 +1784,9 @@ ${childReport(children)}` : "");
       try {
         await this.deps.port.send(current.agentId, "The usage limit was restored. Continue the task from where you stopped.", key);
       } catch (error) {
-        await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs, verifyAfter: now }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
+        // The send may still have reached the agent: the resume stays pending (never sent twice) and the threshold stays the
+        // one fixed by the exhaustion.
+        await this.save(this.note({ ...marked, status: "waiting_quota", resumeAt: now + this.recheckMs, verifyAfter }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
         return;
       }
       await this.deps.exhaustion?.clear([current.provider]).catch(() => undefined);
