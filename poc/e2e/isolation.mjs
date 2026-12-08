@@ -53,6 +53,10 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
     assert.equal(result.status, 0, result.stderr || result.stdout);
     return result.stdout;
   }
+  /** Git for scenario fixtures, with the daemon's isolated profile: no user or system configuration is read. */
+  function gitIn(cwd, ...args) {
+    return command(git, ["-C", cwd, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args]).trim();
+  }
   function checked(...args) {
     return JSON.parse(command(process.execPath, [cli, ...args, "--home", home, "--json"]));
   }
@@ -137,5 +141,5 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
       throw error;
     }
   }
-  return { cwd, fixture, checked, initialize, start, stop, verifyCleanup, connect };
+  return { cwd, fixture, checked, git: gitIn, initialize, start, stop, verifyCleanup, connect };
 }
