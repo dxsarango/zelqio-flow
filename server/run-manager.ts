@@ -717,16 +717,9 @@ export class RunManager {
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
       if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
       await this.requireAuthority(parent);
-      // Every provider and model that worked on the coordination counts as an author: the coordinator and every other task
-      // of it, whatever its capability, and each one's earlier agents, not only those running now. A trimmed history cannot
-      // show them all. The review must also be bound to the commit: Zelqio had recorded it when the review task was created.
-      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && run.id !== review.id)].map(contributors);
-      const reviewers = contributors(review);
-      const authorTargets = authors.flatMap(entry => entry.targets);
       const recorded: RunReview = {
         sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
-        independent: review.reviewOf === input.sha && authors.every(entry => entry.complete) && reviewers.complete
-          && reviewers.targets.length > 0 && reviewers.targets.every(target => reviewIsIndependent(authorTargets, target)),
+        independent: reviewIndependent(parent, runs, review.id, input.sha),
       };
       await this.deps.store.update(state => {
         const next = state.runs.map(run => run.id === parent.id
@@ -1578,7 +1571,7 @@ export class RunManager {
         run = { ...run, gitPlan: prepared.plan, delivery: prepared.delivery };
         await this.save(run);
       }
-      delivery = await git.deliver(run, settingsForRun(settings, run));
+      delivery = await git.deliver(await this.withVerifiedReviews(run), settingsForRun(settings, run));
       if (run.local?.policyId) delivery = { ...delivery, retained: true };
       await this.save({ ...run, delivery });
     }
@@ -1708,6 +1701,17 @@ ${childReport(children)}` : "");
     return true;
   }
 
+  /**
+   * The delivery decision never trusts a stored independence flag alone: each recorded review is derived again against the
+   * runs as they are now (binding, every task's providers, bounded histories). Only the copy handed to Git changes.
+   */
+  private async withVerifiedReviews(run: RunRecord): Promise<RunRecord> {
+    if (!run.reviews?.length || run.parentRunId !== null) return run;
+    const runs = await this.list();
+    const parent = runs.find(entry => entry.id === run.id) ?? run;
+    return { ...run, reviews: run.reviews.map(entry => ({ ...entry, independent: entry.independent && reviewIndependent(parent, runs, entry.reviewerRunId, entry.sha) })) };
+  }
+
   private confirmResume(run: RunRecord): RunRecord {
     const current = run.current!;
     const { [current.provider]: _removed, ...remaining } = run.suspended;
@@ -1794,6 +1798,21 @@ ${childReport(children)}` : "");
 }
 
 /**
+ * Whether a review counts as independent evidence for `sha`: the review task is bound to that commit (reviewOf), and every
+ * provider and model that worked on the coordination (the coordinator and every other task, with their earlier agents)
+ * differs from every one that worked on the review. A trimmed history cannot show them all, so it never counts.
+ */
+function reviewIndependent(parent: RunRecord, runs: readonly RunRecord[], reviewId: string, sha: string): boolean {
+  const review = runs.find(run => run.id === reviewId && run.parentRunId === parent.id);
+  if (!review || review.capability !== "review" || review.reviewOf !== sha) return false;
+  const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && run.id !== review.id)].map(contributors);
+  const reviewers = contributors(review);
+  const authorTargets = authors.flatMap(entry => entry.targets);
+  return authors.every(entry => entry.complete) && reviewers.complete && reviewers.targets.length > 0
+    && reviewers.targets.every(target => reviewIsIndependent(authorTargets, target));
+}
+
+/**
  * The commit a review task is bound to: the one full commit hash its instructions name, when Zelqio had already recorded it
  * as the delivered commit of this coordination. Without one, a verdict on that task is never independent evidence.
  */
@@ -1805,13 +1824,14 @@ function reviewBinding(prompt: string, coordination: readonly RunRecord[]): { re
 }
 
 /**
- * Every provider and model that ran this run: each start and handover in its history, and its current agent. Incomplete when
+ * Every provider and model that ran this run: every history entry that names one (starts, handovers, session rebinds) and its
+ * current agent. Incomplete when
  * the history reached its bound and may have lost earlier entries.
  */
 function contributors(run: RunRecord): { targets: Array<{ provider: string; model: string }>; complete: boolean } {
   const seen = new Map<string, { provider: string; model: string }>();
   const add = (provider: string | undefined, model: string | undefined) => { if (provider && model) seen.set(JSON.stringify([provider, model]), { provider, model }); };
-  for (const entry of run.history) if (entry.kind === "started" || entry.kind === "reassigned") add(entry.provider, entry.model);
+  for (const entry of run.history) add(entry.provider, entry.model); // Starts, handovers, session rebinds: every recorded agent.
   add(run.current?.provider, run.current?.model);
   return { targets: [...seen.values()], complete: run.history.length < MAX_HISTORY };
 }

@@ -325,6 +325,39 @@ describe("delegation to native agents", () => {
         await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
       });
 
+      const verified = async (root: RunRecord) => (manager as unknown as { withVerifiedReviews(run: RunRecord): Promise<RunRecord> }).withVerifiedReviews(root);
+      const coordinator = async () => (await manager.list()).find(run => run.parentRunId === null)!;
+
+      it("does not count a coordinator's provider recorded only by a session rebind", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        const parent = await coordinator();
+        await rewrite(parent.id, run => ({ ...run, history: [...run.history, { at: START, kind: "reconciled", provider: "beta", model: "beta-model", agentId }] }));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("re-derives a recorded approval at the delivery decision: a later task on the reviewer's provider voids it", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: true });
+        expect(reviewEvidence((await verified(await coordinator())).reviews, commit)).toBe("passed");
+        const later = await manager.delegate(agentId, { title: "Later", prompt: "More work", role: "developer", capability: "implement" });
+        await rewrite(later.id, handedOver("beta", "beta-model"));
+        expect(reviewEvidence((await verified(await coordinator())).reviews, commit)).toBe("missing");
+        expect((await coordinator()).reviews).toMatchObject([{ independent: true }]); // Only the copy handed to Git changes.
+      });
+
+      it("does not trust an approval stored as independent before reviews were bound to a commit", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId, `Review commit ${commit}`, false);
+        const parent = await coordinator();
+        await rewrite(parent.id, run => ({ ...run, reviews: [{ sha: commit, reviewerRunId: reviewer.id, verdict: "approved", independent: true, at: START }] }));
+        expect(reviewEvidence((await verified(await coordinator())).reviews, commit)).toBe("missing");
+      });
+
       it("records a review by the same provider as limited, never as independent", async () => {
         const { agentId } = await root(); // only alpha is authorized: the reviewer shares the author's provider
         const { reviewer } = await finishedReview(agentId);
