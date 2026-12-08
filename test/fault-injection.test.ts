@@ -140,6 +140,46 @@ describe("run persistence faults", () => {
     await f.settle(restarted.manager, id, 0);
   });
 
+  it("settles the attempt of an adoption that stopped before saving its run, freeing its slot", async () => {
+    const f = await runFixture();
+    const { manager, attempts } = f.open();
+    let crashed: Map<string, Buffer> | undefined;
+    const confirm = attempts.confirmLaunch.bind(attempts);
+    vi.spyOn(attempts, "confirmLaunch").mockImplementationOnce(async input => {
+      const result = await confirm(input);
+      crashed = await snapshotDirectory(f.directory);
+      return result;
+    });
+    await manager.adopt({ agentId: "native-1", provider: "alpha", model: "alpha-model", cwd: f.directory, prompt: "Native work" });
+    expect(crashed).toBeDefined();
+    await restoreDirectory(f.directory, crashed!);
+
+    const restarted = f.open();
+    expect(await restarted.manager.list()).toEqual([]);
+    await restarted.manager.recoverAfterRestart();
+    const [entry] = (await restarted.attempts.read()).entries;
+    expect(entry).toMatchObject({ status: "settled", outcome: "failed", evidenceRef: "restart-orphan" });
+    await restarted.manager.recoverAfterRestart();
+    expect((await restarted.attempts.read()).entries).toEqual([entry]);
+  });
+
+  it("answers a task query without waiting for a mutation and without writing", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    await f.submit(manager);
+    const file = join(f.directory, "runs.json");
+    const before = await readFile(file, "utf8");
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const snapshot = f.port.snapshot;
+    f.port.snapshot = async id => { await blocked; return snapshot(id); };
+    const tick = manager.tick();
+    expect(await manager.children("agent-1")).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe(before);
+    release();
+    await tick;
+  });
+
   it("observes the same agent after a crash between send and confirmResume", async () => {
     const f = await runFixture();
     const { manager } = f.open();

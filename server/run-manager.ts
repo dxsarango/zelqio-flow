@@ -680,12 +680,11 @@ export class RunManager {
   }
 
   /** The delegated tasks of the coordinator that owns this agent. */
-  children(coordinatorAgentId: string): Promise<RunRecord[]> {
-    return this.exclusive(async () => {
-      const runs = await this.list();
-      const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
-      return parent ? runs.filter(run => run.parentRunId === parent.id) : [];
-    });
+  async children(coordinatorAgentId: string): Promise<RunRecord[]> {
+    // A query: it reads the stored runs, never queues behind a mutation (a tick can wait on Paseo or Git), and writes nothing.
+    const runs = await this.storedRuns();
+    const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
+    return parent ? runs.filter(run => run.parentRunId === parent.id) : [];
   }
 
   /** Stops one delegated task of this coordinator. */
@@ -796,6 +795,13 @@ export class RunManager {
         } catch (error) {
           void error;
         }
+      }
+      // An admission that stopped between recording its attempt and saving its run left an attempt for a task that does
+      // not exist. It holds no run of ours and would keep a slot forever: settle it by the same reconciliation.
+      const known = new Set((await this.list()).map(run => run.id));
+      for (const orphan of (await this.deps.attempts.read()).entries) {
+        if (orphan.status !== "ambiguous" || known.has(orphan.task)) continue;
+        await this.deps.attempts.resolveAmbiguous({ key: orphan.key, outcome: orphan.agentRef ? "failed" : "not_launched", evidenceRef: "restart-orphan" }).catch(() => undefined);
       }
     });
   }
