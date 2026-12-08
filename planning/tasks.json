@@ -2177,6 +2177,14 @@
           "date": "2026-12-06",
           "notes": "PR 181 fusionado en main como c55aa41 tras aprobación visual del propietario y textos compactos EN/ES. Actualización de la instalación habitual preparada en docs/COMPATIBILITY.md; sin aplicar.",
           "limitations": "Móvil, tema claro y ES no observados visualmente. Confirmación de cambios de configuración de Git en la UI pendiente."
+        },
+        {
+          "kind": "change",
+          "command": "PR 183 (Automatic) conservado como referencia sin fusionar; mejoras independientes extraídas desde main: #185, #186, #187, #189",
+          "result": "PARTIAL",
+          "date": "2026-12-08",
+          "notes": "La cuarta revisión de Codex sobre 8710e5f no es apta. Se extraen cuatro cambios independientes de Automatic. #185: umbral fijo verifyAfter para la recuperación de cuota; defecto real, reproducido en main con D7 y S3. #186: reservas huérfanas reconciliadas al reiniciar y consulta de tareas de solo lectura. #187: escenarios E2E aislados por daemon, PASS exige exit 0 y workspace Git en la delegación. #189: independencia de revisiones a partir de todos los proveedores que trabajaron (B4 en main). No extraíble: la retención de coordinaciones depende de coordinationId, que solo existe en #183. Pendientes de la línea Automatic: B1 (llamadas tardías de T1 tras admitir T2; cancelChild y recordReview tras abortar la señal; delegación tras reconciliar otro sessionId; autoridad de un agente archivado), retener mutaciones sin invocación acreditable y comprobar cancelación, sesión y revocación en el punto de mutación, a la espera de C01 upstream (Discussion getpaseo/paseo #12442); B2 (binding con sessionId:null que recurre al vínculo actual; reapertura tras desactivar el proveedor); B3 (dependiente en R2 sin el commit integrado en R1); B4 multirun (candidato exacto registrado); admisión concurrente T0,T2,T1 (predecesor no verificado en la transacción).",
+          "limitations": "Validado solo con proveedores sintéticos en Paseo aislado. Los candidatos no se fusionan sin revisión independiente favorable sobre su SHA exacto. #183 no se fusiona ni se elimina."
         }
       ],
       "owner": "orchestrator",
@@ -3747,6 +3755,14 @@
           "date": "2026-11-30",
           "notes": "Versiones efectivas: daemon 0.18.1, CLI 0.18.1 (reinicio 2026-11-30 02:23 UTC por la actualización del propietario), cliente de escritorio 0.18.1 e iOS 0.18.0. El propietario confirmó que Zelqio Flow aparece, el dashboard y el asistente de configuración funcionan. Preservado tras la actualización: 37 ejecuciones (34 entregadas, 2 canceladas, 1 fallida), onboarding completado, modo Smart Review, estrategia equilibrada, proveedores y 7 roles. Pruebas reales en 0.18.1: escritura con entrega Git local y retirada del worktree, y coordinador con dos hijos de rol reviewer que respondieron 42 y 18 correctamente",
           "limitations": "La validación visual de escritorio es parcial: confirmación general del propietario, sin revisión pantalla por pantalla; la espera y reanudación natural de cuota sigue sin observarse"
+        },
+        {
+          "kind": "change",
+          "command": "PR #188: base de Paseo 0.20.2 (SDK fijado, manifiesto >=0.20.2 <0.21.0); node poc/e2e/delegation.mjs D1-D7, run-isolated.mjs S1-S8 y worktree-base.mjs sobre los candidatos integrados en Paseo 0.20.2 aislado; npm run check desde instalación limpia",
+          "result": "PASS",
+          "date": "2026-12-08",
+          "notes": "SDK 0.20.2 aditivo; AgentToolContext sin cambios, así que B1 persiste. Cambio de comportamiento: desde 0.20.0 la base explícita de un worktree se resuelve primero contra la rama remota; Zelqio pasa a refs/heads/<base>, comprobado con una sonda en 0.19.3 y 0.20.2. addComposerPillItem (agentId y workspaceId) cubre casi por completo C04; no se aplica ningún cambio visual sin aprobación. permissionTier es un nivel declarado, no una lectura de permisos efectivos. Ver docs/evidence/S11-paseo-0.20.2-compatibility.md en #188.",
+          "limitations": "Proveedores sintéticos; sin Composer en pantalla. El daemon habitual sigue en una versión anterior: el propietario debe actualizarlo a 0.20.2 o posterior antes de instalar un SHA con esta base."
         }
       ],
       "owner": "orchestrator",
