@@ -731,6 +731,17 @@ export class RunManager {
     });
   }
 
+  /**
+   * The delivery decision never trusts a stored independence flag alone: each recorded review is derived again against the
+   * runs as they are now (binding, every task's providers, bounded histories). Only the copy handed to Git changes.
+   */
+  private async withVerifiedReviews(run: RunRecord): Promise<RunRecord> {
+    if (!run.reviews?.length || run.parentRunId !== null) return run;
+    const runs = await this.list();
+    const parent = runs.find(entry => entry.id === run.id) ?? run;
+    return { ...run, reviews: run.reviews.map(entry => ({ ...entry, independent: entry.independent && reviewIndependent(parent, runs, entry.reviewerRunId, entry.sha) })) };
+  }
+
   /** Looks at every active run once. Called on a timer, on agent updates and after a restart. */
   tick(): Promise<void> {
     return this.exclusive(async () => {
@@ -1699,17 +1710,6 @@ ${childReport(children)}` : "");
       ...(run.gitPlan ? { delivery: { state: "blocked" as const, reason: "checkout_taken_over", retained: true } } : {}) },
     "cancelled", { agentId: snapshot.id, note: "the user took over" }));
     return true;
-  }
-
-  /**
-   * The delivery decision never trusts a stored independence flag alone: each recorded review is derived again against the
-   * runs as they are now (binding, every task's providers, bounded histories). Only the copy handed to Git changes.
-   */
-  private async withVerifiedReviews(run: RunRecord): Promise<RunRecord> {
-    if (!run.reviews?.length || run.parentRunId !== null) return run;
-    const runs = await this.list();
-    const parent = runs.find(entry => entry.id === run.id) ?? run;
-    return { ...run, reviews: run.reviews.map(entry => ({ ...entry, independent: entry.independent && reviewIndependent(parent, runs, entry.reviewerRunId, entry.sha) })) };
   }
 
   private confirmResume(run: RunRecord): RunRecord {
