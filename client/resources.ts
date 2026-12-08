@@ -193,6 +193,8 @@ export const resources = {
         finished: "Finished",
       },
       epoch: "epoch {{epoch}}",
+      readOnly: "Read-only: Zelqio Flow does not change this session from here.",
+      open: "Open Zelqio Flow",
     },
     resources: {
       title: "Resources",
@@ -714,6 +716,8 @@ export const resources = {
         finished: "Finalizado",
       },
       epoch: "época {{epoch}}",
+      readOnly: "Solo lectura: Zelqio Flow no cambia esta sesión desde aquí.",
+      open: "Abrir Zelqio Flow",
     },
     resources: {
       title: "Recursos",
