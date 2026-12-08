@@ -95,12 +95,12 @@ it("reopens a closed session through the native reload", async () => {
   expect(reload).toHaveBeenCalledTimes(1);
 });
 
-it("cuts a worktree from the local base branch, never from its remote-tracking branch", async () => {
+it("cuts a worktree from the exact base commit, never from a branch name", async () => {
   const create = vi.fn(async () => ({ id: "ws-1", directory: "/worktrees/run-1" }));
   const api = { workspaces: { create } } as unknown as PaseoApi;
   const plan = { repository: "/repo", source: "/repo", baseRef: "main", baseSha: "a".repeat(40), branch: "zelqio/run-1" };
   expect(await paseoAgentPort(() => api).createWorktree!({ ...plan, key: "run-1" })).toEqual({ cwd: "/worktrees/run-1", workspaceId: "ws-1" });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({
-    source: expect.objectContaining({ action: "branch-off", baseBranch: "refs/heads/main", refName: "refs/heads/main", branchName: "zelqio/run-1" }),
+    source: expect.objectContaining({ action: "branch-off", baseBranch: "a".repeat(40), refName: "a".repeat(40), branchName: "zelqio/run-1" }),
   }));
 });
