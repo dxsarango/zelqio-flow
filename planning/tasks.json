@@ -2177,6 +2177,14 @@
           "date": "2026-12-06",
           "notes": "PR 181 fusionado en main como c55aa41 tras aprobación visual del propietario y textos compactos EN/ES. Actualización de la instalación habitual preparada en docs/COMPATIBILITY.md; sin aplicar.",
           "limitations": "Móvil, tema claro y ES no observados visualmente. Confirmación de cambios de configuración de Git en la UI pendiente."
+        },
+        {
+          "kind": "change",
+          "command": "PR 183 (Automatic) conservado como referencia sin fusionar ni continuar en esta iteración; cambios independientes extraídos desde main: #185 (fusionado como 22341fb), #186 (827be93), #187 (ce83b0a) y #189 (4d677e2); npm run check y CI en cada candidato final",
+          "result": "PARTIAL",
+          "date": "2026-12-08",
+          "notes": "Cada candidato crítico se fusionó tras revisión focalizada favorable de Codex sobre su SHA exacto. #185: la recuperación de cuota exige una muestra fresca y utilizable del proveedor afectado tras el umbral fijo verifyAfter; un envío fallido conserva el umbral y no se reenvía; una reanudación pendiente solo se confirma si el agente está en marcha sin un mensaje de usuario posterior; si no, una única nota de atención. #186: las consultas de tareas son de solo lectura; al reiniciar, los intentos sin evidencia quedan ambiguos y ocupando plaza (no se liquidan), incluidos los de una raíz cancelada; solo se resuelven con el resultado observado del agente o cuando Zelqio detuvo el agente actual. La reconciliación de adopciones huérfanas queda aplazada. #189: una aprobación cuenta como independiente solo si está vinculada al SHA exacto revisado (reviewOf), la historia de autores está completa y ningún proveedor revisor coincide con un autor; si no, se registra sin habilitar fusión automática. No extraíble: la retención de coordinaciones depende de coordinationId, que solo existe en #183. Sin cambios en esta iteración: B1 (mutaciones Automatic sin invocación acreditable siguen restringidas, a la espera de C01 upstream, Discussion getpaseo/paseo #12442), B2, B3, B4 multirun y la admisión concurrente T0,T2,T1.",
+          "limitations": "Validado solo con proveedores sintéticos en Paseo 0.20.2 aislado; sin validación real nueva. Un intento ambiguo ocupa plaza hasta que una persona o el resultado observado lo resuelva. #183 no se fusiona ni se elimina."
         }
       ],
       "owner": "orchestrator",
@@ -2698,6 +2706,14 @@
           "date": "2026-12-05",
           "notes": "El propietario aprobó visualmente la segunda iteración de Agents en escritorio Light, y el icono propio del Composer (PR #178).",
           "limitations": "No validado por el propietario en móvil, en tema oscuro ni con temas personalizados de Paseo; se registran como validaciones pendientes y no bloquean otro trabajo. Un tema propio de Zelqio se diseñará y aprobará por separado. Aprobación local no verificada como identidad."
+        },
+        {
+          "kind": "change",
+          "command": "PR #191 (abierto): estado de la sesión en una píldora nativa del Composer mediante addComposerPillItem (Paseo 0.20.2); npm run check y CI",
+          "result": "PARTIAL",
+          "date": "2026-12-08",
+          "notes": "En el contexto de un agente, la píldora muestra el estado real de la sesión gestionada por Zelqio (etiqueta y tono) y abre un popover de solo lectura con el detalle y un acceso a la pantalla de estado. Se oculta en sesiones no gestionadas. El control del borrador se mantiene fuera del contexto de agente. Sin rediseño de superficies aprobadas.",
+          "limitations": "No observado en un host real. Pendiente de la validación visual del propietario en escritorio y móvil, temas Light y Dark."
         }
       ],
       "owner": "orchestrator",
@@ -3747,6 +3763,14 @@
           "date": "2026-11-30",
           "notes": "Versiones efectivas: daemon 0.18.1, CLI 0.18.1 (reinicio 2026-11-30 02:23 UTC por la actualización del propietario), cliente de escritorio 0.18.1 e iOS 0.18.0. El propietario confirmó que Zelqio Flow aparece, el dashboard y el asistente de configuración funcionan. Preservado tras la actualización: 37 ejecuciones (34 entregadas, 2 canceladas, 1 fallida), onboarding completado, modo Smart Review, estrategia equilibrada, proveedores y 7 roles. Pruebas reales en 0.18.1: escritura con entrega Git local y retirada del worktree, y coordinador con dos hijos de rol reviewer que respondieron 42 y 18 correctamente",
           "limitations": "La validación visual de escritorio es parcial: confirmación general del propietario, sin revisión pantalla por pantalla; la espera y reanudación natural de cuota sigue sin observarse"
+        },
+        {
+          "kind": "change",
+          "command": "PR #188 fusionado como 5824d1a: base de Paseo 0.20.2 (SDK fijado, manifiesto >=0.20.2 <0.21.0). PR #187 fusionado como ce83b0a: arnés E2E aislado por daemon con Git aislado. node poc/e2e/worktree-base.mjs, run-isolated.mjs S1-S8 y delegation.mjs D1-D7 en Paseo 0.20.2 aislado; npm run check",
+          "result": "PASS",
+          "date": "2026-12-08",
+          "notes": "SDK 0.20.2 aditivo; AgentToolContext sin cambios, así que B1 persiste. Desde 0.20.0 un nombre de rama como base de worktree se resuelve primero contra la rama remota y la rama local puede moverse tras planificar: Zelqio fija el SHA exacto de la base (baseBranch y refName = baseSha), que Paseo acepta como base, y attach sigue rechazando un HEAD distinto de baseSha. worktree-base.mjs comprueba en 0.20.2 que el worktree nace del SHA capturado aunque la rama local avance después (PASS). Integración de los candidatos en 0.20.2 aislado: S1-S8 8/8 y D1-D7 7/7; S7 falló una vez (comprobaciones no verificadas) y no se reprodujo. Permisos: las comprobaciones de llamante de Paseo solo aplican a herramientas MCP; agents.create del SDK de plugins no las atraviesa. addComposerPillItem cubre la píldora de sesión (#191). Ver docs/evidence/S11-paseo-0.20.2-compatibility.md.",
+          "limitations": "Proveedores sintéticos; sin validación real nueva. S7 intermitente una vez. La instalación habitual no se ha actualizado en esta iteración."
         }
       ],
       "owner": "orchestrator",
