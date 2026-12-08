@@ -167,6 +167,52 @@ describe("run persistence faults", () => {
     await f.settle(restarted, id, 1);
   });
 
+  it("never resends a resume that may have been delivered before a crash, when the agent is idle again", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    f.setTime(await f.exhaust(manager));
+    const send = f.port.send.getMockImplementation()!;
+    let crashed: Map<string, Buffer> | undefined;
+    f.port.send.mockImplementationOnce(async (...args) => {
+      await send(...args);
+      // The resumed turn already finished; Paseo records the resume as the agent's latest user message.
+      Object.assign(f.agents.get("agent-1")!, { status: "idle", lastUserMessageAt: Date.UTC(2100, 0, 1) });
+      crashed = await snapshotDirectory(f.directory);
+    });
+    await manager.tick();
+    await restoreDirectory(f.directory, crashed!);
+
+    const restarted = f.open().manager;
+    await restarted.recoverAfterRestart();
+    await restarted.tick();
+    await restarted.tick();
+    const [run] = await restarted.list();
+    expect(run).toMatchObject({ id, status: "waiting_quota", attention: true, pending: { kind: "resume", key: `${id}-r1` } });
+    expect(f.port.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not confirm a recorded resume when a person started a turn before the next tick", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    f.setTime(await f.exhaust(manager));
+    let crashed: Map<string, Buffer> | undefined;
+    f.port.send.mockImplementationOnce(async () => { crashed = await snapshotDirectory(f.directory); throw new Error("stopped"); });
+    await manager.tick().catch(() => undefined);
+    await restoreDirectory(f.directory, crashed!);
+    // The resume was recorded but never sent; a person starts a turn of their own.
+    Object.assign(f.agents.get("agent-1")!, { status: "running", lastError: null, lastUserMessageAt: Date.UTC(2100, 0, 1) });
+
+    const restarted = f.open().manager;
+    await restarted.recoverAfterRestart();
+    await restarted.tick();
+    await restarted.tick();
+    const [run] = await restarted.list();
+    expect(run).toMatchObject({ id, status: "waiting_quota", attention: true, pending: { kind: "resume" } });
+    expect(run.history.filter(entry => entry.kind === "resumed")).toHaveLength(0);
+  });
+
   it("resumes a waiting run once across two consecutive restarts", async () => {
     const f = await runFixture();
     const { manager } = f.open();

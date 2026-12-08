@@ -1294,6 +1294,11 @@ export class RunManager {
         await this.stopRun(run, "local time budget reached");
         return;
       }
+      if (run.pending?.kind === "resume" && !pendingReport && this.newerUserMessage(run, snapshot)) {
+        // A newer user message may be the resume or a person's own turn: the waiting check asks a person, never confirms.
+        await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
+        return;
+      }
       const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
@@ -1316,9 +1321,9 @@ export class RunManager {
       return;
     }
     if (run.pending?.kind === "resume") {
-      // The resume was recorded but the agent is not running: send it again with the same message id.
-      await this.deps.port.send(run.current.agentId, "The usage limit was restored. Continue the task from where you stopped.", run.pending.key);
-      await this.save(this.confirmResume(run));
+      // The resume was recorded but its confirmation was not (a stop between them), and the agent is not running: it may
+      // already have received and finished it. It is never sent again; the waiting check asks a person.
+      await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
       return;
     }
     if ((snapshot.status === "idle" || canRestoreForReport) && !snapshot.lastError && !hint?.error) {
@@ -1699,16 +1704,22 @@ ${childReport(children)}` : "");
       await this.save(this.note({ ...working, status: "failed", pending: null, error: "The local model reached a limit and no authorization remains.", attention: false, stall: undefined }, "failed"));
       return;
     }
-    working = this.note({ ...working, status: "waiting_quota", resumeAt, attention: false, stall: undefined }, "waiting", {
+    working = this.note({ ...working, status: "waiting_quota", resumeAt, verifyAfter: Math.max(resumeAt, now), attention: false, stall: undefined }, "waiting", {
       provider: current.provider, model: current.model, agentId: current.agentId, note: `until ${new Date(resumeAt).toISOString()}`,
     });
     await this.save(working);
   }
 
-  private async stopForTakeover(run: RunRecord, snapshot: AgentSnapshot): Promise<boolean> {
+  /** Whether the agent received a user message after the run's baseline (the exhaustion, for older runs). */
+  private newerUserMessage(run: RunRecord, snapshot: AgentSnapshot): boolean {
     // Older runs, and native prompts sent without a message ID, may have no user timestamp at exhaustion.
     const baseline = run.userBaseline ?? run.history.findLast(event => event.kind === "exhausted")?.at ?? run.createdAt;
-    if (snapshot.lastUserMessageAt === null || snapshot.lastUserMessageAt <= baseline) return false;
+    return snapshot.lastUserMessageAt !== null && snapshot.lastUserMessageAt > baseline;
+  }
+
+  private async stopForTakeover(run: RunRecord, snapshot: AgentSnapshot): Promise<boolean> {
+    // With a resume of ours possibly delivered, a newer user message may be that resume: the waiting check decides.
+    if (run.pending?.kind === "resume" || !this.newerUserMessage(run, snapshot)) return false;
     await this.save(this.note({ ...run, status: "cancelled", resumeAt: null,
       ...(run.gitPlan ? { delivery: { state: "blocked" as const, reason: "checkout_taken_over", retained: true } } : {}) },
     "cancelled", { agentId: snapshot.id, note: "the user took over" }));
@@ -1739,39 +1750,55 @@ ${childReport(children)}` : "");
       return;
     }
     if (await this.stopForTakeover(run, snapshot)) return;
+    if (run.pending?.kind === "resume") {
+      // An earlier resume may or may not have reached the agent. A running agent with no newer user message shows it did.
+      // Anything else cannot tell (a newer user message may be the resume itself or a person taking over): it is never sent
+      // again, handed over or cancelled until a person checks it.
+      if ((snapshot.status === "running" || snapshot.status === "initializing") && !this.newerUserMessage(run, snapshot)) {
+        await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
+        return;
+      }
+      const note = "The resume could not be confirmed as delivered; it is not sent again until a person checks the agent.";
+      await this.save(run.attention && run.history.at(-1)?.note === note
+        ? { ...run, resumeAt: now + this.recheckMs }
+        : this.note({ ...run, resumeAt: now + this.recheckMs, attention: true }, "waiting", { note }));
+      return;
+    }
     if (snapshot.pendingPermissions > 0 || snapshot.status === "running" || snapshot.status === "initializing") {
       await this.save({ ...run, resumeAt: now + this.recheckMs, attention: snapshot.pendingPermissions > 0 });
       return;
     }
+    // The sample must be newer than the point fixed when the wait began: its start and the announced reset. Never newer
+    // than the next check time, nor than a later note on the same wait: those move after unverified checks, so a sample
+    // would have to land between a check's schedule and its run. A record from before this field fixes it at its first
+    // check, from its last wait entry and its current check time.
+    const verifyAfter = run.verifyAfter ?? Math.max(run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0, run.resumeAt ?? 0);
     let ctx;
     try {
       ctx = await this.context();
     } catch {
-      await this.keepWaiting(run, now + this.recheckMs); // A failed probe is unverified, never a reset.
+      await this.keepWaiting({ ...run, verifyAfter }, now + this.recheckMs); // A failed probe is unverified, never a reset.
       return;
     }
     const quota = providerQuotas(ctx.usage, now).get(current.provider);
-    // When Paseo reports on the provider, the same agent resumes only on fresh quota, observed after the wait began, that
-    // shows availability. A provider Paseo does not report on cannot be verified: it is tried once the wait is over and
-    // simply waits again if the limit is still there. With no usage snapshot at all nothing is verified.
-    const reported = quota !== undefined;
-    // A report that Paseo could not produce for this provider is not the same as no report: nothing is verified.
-    const probeFailed = !reported && (ctx.usage?.reports.some(report => report.sourceId === current.provider && report.status !== "available") ?? false);
-    const waitStart = run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0;
-    const verified = reported ? (quota.status === "fresh" && quota.observedAt !== undefined
-      && quota.observedAt >= Math.max(waitStart, run.resumeAt ?? 0) && quota.remainingPct !== null && quota.remainingPct > 0)
-      : ctx.usage?.status === "available" && !probeFailed;
-    const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
+    // The same agent resumes only on a fresh, usable sample of its own provider, observed after the threshold fixed when
+    // the wait began. A provider Paseo does not report on, a failed report or no usage snapshot verifies nothing: the
+    // run waits (or hands over to a verified alternative) and asks for a person after repeated unverified checks.
+    const verified = quota !== undefined && quota.status === "fresh" && quota.observedAt !== undefined
+      && quota.observedAt >= verifyAfter && quota.remainingPct !== null && quota.remainingPct > 0;
+    const suspended = run.suspended;
     const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
-      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
+      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, verifyAfter: undefined, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
       await this.save(marked);
       try {
         await this.deps.port.send(current.agentId, "The usage limit was restored. Continue the task from where you stopped.", key);
       } catch (error) {
-        await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
+        // The send may still have reached the agent: the resume stays pending (never sent twice) and the threshold stays the
+        // one fixed by the exhaustion.
+        await this.save(this.note({ ...marked, status: "waiting_quota", resumeAt: now + this.recheckMs, verifyAfter }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
         return;
       }
       await this.deps.exhaustion?.clear([current.provider]).catch(() => undefined);
@@ -1784,7 +1811,7 @@ ${childReport(children)}` : "");
       await this.launch(await this.prepareHandoff({ ...run, suspended, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;
     }
-    await this.keepWaiting({ ...run, suspended }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
+    await this.keepWaiting({ ...run, suspended, verifyAfter }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
   }
 
   /** Nothing verified the reset: keep waiting (never failed), and ask for a person only after repeated unverified checks. */
