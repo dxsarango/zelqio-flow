@@ -167,6 +167,30 @@ describe("run persistence faults", () => {
     await f.settle(restarted, id, 1);
   });
 
+  it("never resends a resume that may have been delivered before a crash, when the agent is idle again", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    f.setTime(await f.exhaust(manager));
+    const send = f.port.send.getMockImplementation()!;
+    let crashed: Map<string, Buffer> | undefined;
+    f.port.send.mockImplementationOnce(async (...args) => {
+      await send(...args);
+      f.agents.get("agent-1")!.status = "idle"; // The resumed turn already finished.
+      crashed = await snapshotDirectory(f.directory);
+    });
+    await manager.tick();
+    await restoreDirectory(f.directory, crashed!);
+
+    const restarted = f.open().manager;
+    await restarted.recoverAfterRestart();
+    await restarted.tick();
+    await restarted.tick();
+    const [run] = await restarted.list();
+    expect(run).toMatchObject({ id, status: "waiting_quota", attention: true, pending: { kind: "resume", key: `${id}-r1` } });
+    expect(f.port.send).toHaveBeenCalledTimes(1);
+  });
+
   it("resumes a waiting run once across two consecutive restarts", async () => {
     const f = await runFixture();
     const { manager } = f.open();

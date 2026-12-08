@@ -1316,9 +1316,9 @@ export class RunManager {
       return;
     }
     if (run.pending?.kind === "resume") {
-      // The resume was recorded but the agent is not running: send it again with the same message id.
-      await this.deps.port.send(run.current.agentId, "The usage limit was restored. Continue the task from where you stopped.", run.pending.key);
-      await this.save(this.confirmResume(run));
+      // The resume was recorded but its confirmation was not (a stop between them), and the agent is not running: it may
+      // already have received and finished it. It is never sent again; the waiting check asks a person.
+      await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
       return;
     }
     if ((snapshot.status === "idle" || canRestoreForReport) && !snapshot.lastError && !hint?.error) {
