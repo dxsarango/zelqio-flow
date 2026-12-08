@@ -87,7 +87,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
       async execute(input, { agent }) {
         try {
           const recorded = await port.recordReview(agent.id, input);
-          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent (the reviewer is not from a different provider than every author).", structuredContent: recorded };
+          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent (a provider that worked on the review also worked on the commit, or the record of who worked on them is incomplete).", structuredContent: recorded };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not record the review." };
         }

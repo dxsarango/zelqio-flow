@@ -258,6 +258,41 @@ describe("delegation to native agents", () => {
         expect(reviewEvidence(stored.reviews, other)).toBe("unknown"); // A new candidate has no evidence.
       });
 
+      // The history a run keeps of its own agents, as a handover or a long run leaves it.
+      const rewrite = (id: string, change: (run: RunRecord) => RunRecord) => new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) })
+        .update(state => ({ result: undefined, next: { ...state, runs: state.runs.map(run => (run.id === id ? change(run) : run)) } }));
+      const handedOver = (provider: string, model: string) => (run: RunRecord): RunRecord => ({
+        ...run, history: [{ at: START, kind: "started", provider, model, agentId: "earlier-agent" }, ...run.history],
+      });
+
+      it("does not count a review by a provider that worked on the commit earlier, before a handover", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId);
+        expect([author.current!.provider, reviewer.current!.provider]).toEqual(["alpha", "beta"]);
+        await rewrite(author.id, handedOver("beta", "beta-model"));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("does not count a review that a provider of the work started before it was handed over", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        await rewrite(reviewer.id, handedOver("alpha", "alpha-model"));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it.each(["author", "reviewer"] as const)("leaves a review unverified when the %s's history reached its bound", async side => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId);
+        const full = (run: RunRecord): RunRecord => ({
+          ...run, history: [...run.history, ...Array.from({ length: 200 - run.history.length }, () => ({ at: START, kind: "progress" as const }))],
+        });
+        await rewrite(side === "author" ? author.id : reviewer.id, full);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
       it("records a review by the same provider as limited, never as independent", async () => {
         const { agentId } = await root(); // only alpha is authorized: the reviewer shares the author's provider
         const { reviewer } = await finishedReview(agentId);

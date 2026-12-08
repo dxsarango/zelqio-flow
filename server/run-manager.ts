@@ -716,12 +716,15 @@ export class RunManager {
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
       if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
       await this.requireAuthority(parent);
-      const reviewer = review.current;
-      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && WRITERS.has(run.capability))]
-        .flatMap(run => (run.current ? [{ provider: run.current.provider, model: run.current.model }] : []));
+      // Every provider and model that worked on the coordination or on the review counts, not only the agents running now: a
+      // writer or a reviewer handed over to another provider keeps its earlier authors. A trimmed history cannot show them all.
+      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && WRITERS.has(run.capability))].map(contributors);
+      const reviewers = contributors(review);
+      const authorTargets = authors.flatMap(entry => entry.targets);
       const recorded: RunReview = {
         sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
-        independent: !!reviewer && reviewIsIndependent(authors, { provider: reviewer.provider, model: reviewer.model }),
+        independent: authors.every(entry => entry.complete) && reviewers.complete && reviewers.targets.length > 0
+          && reviewers.targets.every(target => reviewIsIndependent(authorTargets, target)),
       };
       await this.deps.store.update(state => {
         const next = state.runs.map(run => run.id === parent.id
@@ -1786,6 +1789,18 @@ ${childReport(children)}` : "");
       note: `The usage limit could not be verified as over after ${unverifiedChecks} checks; still waiting.`,
     }) : waiting);
   }
+}
+
+/**
+ * Every provider and model that ran this run: each start and handover in its history, and its current agent. Incomplete when
+ * the history reached its bound and may have lost earlier entries.
+ */
+function contributors(run: RunRecord): { targets: Array<{ provider: string; model: string }>; complete: boolean } {
+  const seen = new Map<string, { provider: string; model: string }>();
+  const add = (provider: string | undefined, model: string | undefined) => { if (provider && model) seen.set(`${provider} ${model}`, { provider, model }); };
+  for (const entry of run.history) if (entry.kind === "started" || entry.kind === "reassigned") add(entry.provider, entry.model);
+  add(run.current?.provider, run.current?.model);
+  return { targets: [...seen.values()], complete: run.history.length < MAX_HISTORY };
 }
 
 /** Ids of the delegated tasks whose dependencies form a cycle, judged per coordinator. Missing dependencies are handled where they are read. */
