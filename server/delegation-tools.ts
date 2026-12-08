@@ -78,7 +78,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_review",
       title: "Record a review verdict",
-      description: "After a delegated review task has finished and you read its result, record its verdict for the exact commit it was asked to review (the task's instructions must name the full commit hash). Zelqio Flow decides whether the review counts as independent from the real providers; a change to the commit makes the verdict stale.",
+      description: "After a delegated review task has finished and you read its result, record its verdict for the exact commit it was asked to review (the task's instructions must name the full commit hash). It counts as independent only when that hash was the delivered commit of one of your tasks, as listed in their delivery, before you created the review task, and the reviewer's providers did not work on this coordination. Zelqio Flow derives this; a change to the commit makes the verdict stale.",
       input: z.strictObject({
         reviewTask: reference,
         sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
@@ -87,7 +87,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
       async execute(input, { agent }) {
         try {
           const recorded = await port.recordReview(agent.id, input);
-          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent (the reviewer is not from a different provider than every author).", structuredContent: recorded };
+          return { text: recorded.independent ? "Recorded as an independent review of that commit." : "Recorded, but it does not count as independent: the review task was not assigned a commit Zelqio Flow had recorded, a provider that worked on the review also worked on the coordination, or the record of who worked on them is incomplete.", structuredContent: recorded };
         } catch (error) {
           return { isError: true, text: error instanceof Error ? error.message : "Could not record the review." };
         }

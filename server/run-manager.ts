@@ -513,6 +513,7 @@ export class RunManager {
       }
       const now = this.clock();
       const child: RunRecord = {
+        ...(capability === "review" ? reviewBinding(input.prompt, [parentRun, ...children]) : {}),
         id: `run-${randomUUID()}`, prompt: input.prompt, role, capability: input.capability ?? "implement",
         complexity: input.complexity ?? null, cwd: parentRun.gitPlan?.cwd ?? parentRun.cwd, status: "queued", current: null, attempts: 0, suspended: {},
         resumeAt: null, pending: null, handledError: null, userBaseline: null, title: clip(input.title, 120),
@@ -716,12 +717,12 @@ export class RunManager {
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sha)) throw new ZelqioError("invalid_input", "Name the full commit hash that was reviewed.");
       if (!review.prompt.includes(input.sha)) throw new ZelqioError("invalid_input", "The review task was not assigned this commit: its instructions must name it.");
       await this.requireAuthority(parent);
-      const reviewer = review.current;
-      const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && WRITERS.has(run.capability))]
-        .flatMap(run => (run.current ? [{ provider: run.current.provider, model: run.current.model }] : []));
+      // Authority checks can rebind the coordinator's session and record a new provider: judge the runs as they are now.
+      const current = await this.list();
+      const fresh = current.find(run => run.id === parent.id) ?? parent;
       const recorded: RunReview = {
         sha: input.sha, reviewerRunId: review.id, verdict: input.verdict, at: this.clock(),
-        independent: !!reviewer && reviewIsIndependent(authors, { provider: reviewer.provider, model: reviewer.model }),
+        independent: reviewIndependent(fresh, current, review.id, input.sha),
       };
       await this.deps.store.update(state => {
         const next = state.runs.map(run => run.id === parent.id
@@ -731,6 +732,17 @@ export class RunManager {
       });
       return recorded;
     });
+  }
+
+  /**
+   * The delivery decision never trusts a stored independence flag alone: each recorded review is derived again against the
+   * runs as they are now (binding, every task's providers, bounded histories). Only the copy handed to Git changes.
+   */
+  private async withVerifiedReviews(run: RunRecord): Promise<RunRecord> {
+    if (!run.reviews?.length || run.parentRunId !== null) return run;
+    const runs = await this.list();
+    const parent = runs.find(entry => entry.id === run.id) ?? run;
+    return { ...run, reviews: run.reviews.map(entry => ({ ...entry, independent: entry.independent && reviewIndependent(parent, runs, entry.reviewerRunId, entry.sha) })) };
   }
 
   /** Looks at every active run once. Called on a timer, on agent updates and after a restart. */
@@ -1573,7 +1585,7 @@ export class RunManager {
         run = { ...run, gitPlan: prepared.plan, delivery: prepared.delivery };
         await this.save(run);
       }
-      delivery = await git.deliver(run, settingsForRun(settings, run));
+      delivery = await git.deliver(await this.withVerifiedReviews(run), settingsForRun(settings, run));
       if (run.local?.policyId) delivery = { ...delivery, retained: true };
       await this.save({ ...run, delivery });
     }
@@ -1786,6 +1798,45 @@ ${childReport(children)}` : "");
       note: `The usage limit could not be verified as over after ${unverifiedChecks} checks; still waiting.`,
     }) : waiting);
   }
+}
+
+/**
+ * Whether a review counts as independent evidence for `sha`: the review task is bound to that commit (reviewOf), and every
+ * provider and model that worked on the coordination (the coordinator and every other task, with their earlier agents)
+ * differs from every one that worked on the review. A trimmed history cannot show them all, so it never counts.
+ */
+function reviewIndependent(parent: RunRecord, runs: readonly RunRecord[], reviewId: string, sha: string): boolean {
+  const review = runs.find(run => run.id === reviewId && run.parentRunId === parent.id);
+  if (!review || review.capability !== "review" || review.reviewOf !== sha) return false;
+  const authors = [parent, ...runs.filter(run => run.parentRunId === parent.id && run.id !== review.id)].map(contributors);
+  const reviewers = contributors(review);
+  const authorTargets = authors.flatMap(entry => entry.targets);
+  return authors.every(entry => entry.complete) && reviewers.complete && reviewers.targets.length > 0
+    && reviewers.targets.every(target => reviewIsIndependent(authorTargets, target));
+}
+
+/**
+ * The commit a review task is bound to: the one full commit hash its instructions name, when Zelqio had already recorded it
+ * as the delivered commit of this coordination. Without one, a verdict on that task is never independent evidence.
+ */
+function reviewBinding(prompt: string, coordination: readonly RunRecord[]): { reviewOf?: string } {
+  const named = new Set(prompt.match(/\b(?:[a-f0-9]{64}|[a-f0-9]{40})\b/g) ?? []);
+  if (named.size !== 1) return {};
+  const [sha] = named;
+  return coordination.some(run => run.delivery?.sha === sha) ? { reviewOf: sha } : {};
+}
+
+/**
+ * Every provider and model that ran this run: every history entry that names one (starts, handovers, session rebinds) and its
+ * current agent. Incomplete when
+ * the history reached its bound and may have lost earlier entries.
+ */
+function contributors(run: RunRecord): { targets: Array<{ provider: string; model: string }>; complete: boolean } {
+  const seen = new Map<string, { provider: string; model: string }>();
+  const add = (provider: string | undefined, model: string | undefined) => { if (provider && model) seen.set(JSON.stringify([provider, model]), { provider, model }); };
+  for (const entry of run.history) add(entry.provider, entry.model); // Starts, handovers, session rebinds: every recorded agent.
+  add(run.current?.provider, run.current?.model);
+  return { targets: [...seen.values()], complete: run.history.length < MAX_HISTORY };
 }
 
 /** Ids of the delegated tasks whose dependencies form a cycle, judged per coordinator. Missing dependencies are handled where they are read. */

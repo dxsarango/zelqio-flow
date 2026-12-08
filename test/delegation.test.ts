@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import { AttemptJournal } from "../server/attempt-journal";
 import { delegationTools, type ChildSummary } from "../server/delegation-tools";
@@ -237,10 +237,12 @@ describe("delegation to native agents", () => {
         settings = { ...settings, providers: { alpha: { use: "primary", funding: "subscription" }, beta: { use: "primary", funding: "subscription" } } };
         withCatalog(both);
       };
-      const finishedReview = async (agentId: string, prompt = `Review commit ${commit}`) => {
+      // By default Zelqio has recorded the commit as the author's delivery before the review task is created.
+      const finishedReview = async (agentId: string, prompt = `Review commit ${commit}`, recorded = true) => {
         const author = await manager.delegate(agentId, { title: "Work", prompt: "Do it", role: "developer", capability: "implement" });
         paseo.finish(author.current!.agentId, "done");
         await manager.tick();
+        if (recorded) await rewrite(author.id, run => ({ ...run, delivery: { state: "local", sha: commit } }));
         const reviewer = await manager.delegate(agentId, { ...review([author.id]), prompt });
         paseo.finish(reviewer.current!.agentId, "looks good");
         await manager.tick();
@@ -256,6 +258,119 @@ describe("delegation to native agents", () => {
         const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
         expect(reviewEvidence(stored.reviews, commit)).toBe("passed");
         expect(reviewEvidence(stored.reviews, other)).toBe("unknown"); // A new candidate has no evidence.
+      });
+
+      // The history a run keeps of its own agents, as a handover or a long run leaves it.
+      const rewrite = (id: string, change: (run: RunRecord) => RunRecord) => new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) })
+        .update(state => ({ result: undefined, next: { ...state, runs: state.runs.map(run => (run.id === id ? change(run) : run)) } }));
+      const handedOver = (provider: string, model: string) => (run: RunRecord): RunRecord => ({
+        ...run, history: [{ at: START, kind: "started", provider, model, agentId: "earlier-agent" }, ...run.history],
+      });
+
+      it("does not count a review by a provider that worked on the commit earlier, before a handover", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId);
+        expect([author.current!.provider, reviewer.current!.provider]).toEqual(["alpha", "beta"]);
+        await rewrite(author.id, handedOver("beta", "beta-model"));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("does not count a review that a provider of the work started before it was handed over", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        await rewrite(reviewer.id, handedOver("alpha", "alpha-model"));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it.each(["author", "reviewer"] as const)("leaves a review unverified when the %s's history reached its bound", async side => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId);
+        const full = (run: RunRecord): RunRecord => ({
+          ...run, history: [...run.history, ...Array.from({ length: 200 - run.history.length }, () => ({ at: START, kind: "progress" as const }))],
+        });
+        await rewrite(side === "author" ? author.id : reviewer.id, full);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("does not count a review of a commit Zelqio had not recorded when the review task was created", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { author, reviewer } = await finishedReview(agentId, `Review commit ${commit}`, false);
+        expect(reviewer.reviewOf).toBeUndefined();
+        await rewrite(author.id, run => ({ ...run, delivery: { state: "local", sha: commit } })); // Recorded only afterwards.
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+        const [stored] = (await manager.list()).filter(run => run.parentRunId === null);
+        expect(reviewEvidence(stored.reviews, commit)).toBe("missing");
+      });
+
+      it("binds a review task only to one recorded commit its instructions name", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        expect(reviewer.reviewOf).toBe(commit);
+        const two = await manager.delegate(agentId, { ...review([]), prompt: `Review ${commit} against ${other}` });
+        expect(two.reviewOf).toBeUndefined();
+      });
+
+      it("counts every task of the coordination as an author, not only the writers", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        expect(reviewer.current!.provider).toBe("beta");
+        const analysis = await manager.delegate(agentId, { title: "Analysis", prompt: "Look into it", role: "reviewer", capability: "review" });
+        await rewrite(analysis.id, handedOver("beta", "beta-model"));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      const verified = async (root: RunRecord) => (manager as unknown as { withVerifiedReviews(run: RunRecord): Promise<RunRecord> }).withVerifiedReviews(root);
+      const coordinator = async () => (await manager.list()).find(run => run.parentRunId === null)!;
+
+      it("does not count a coordinator's provider recorded only by a session rebind", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        const parent = await coordinator();
+        await rewrite(parent.id, run => ({ ...run, history: [...run.history, { at: START, kind: "reconciled", provider: "beta", model: "beta-model", agentId }] }));
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("judges a review after the authority check, which can rebind the coordinator to the reviewer's provider", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        const parent = await coordinator();
+        const internals = manager as unknown as { requireAuthority(run: RunRecord): Promise<RunRecord> };
+        const original = internals.requireAuthority.bind(manager);
+        vi.spyOn(internals, "requireAuthority").mockImplementationOnce(async run => {
+          const checked = await original(run);
+          await rewrite(parent.id, entry => ({ ...entry, history: [...entry.history, { at: START, kind: "reconciled", provider: "beta", model: "beta-model", agentId }] }));
+          return checked;
+        });
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: false });
+      });
+
+      it("re-derives a recorded approval at the delivery decision: a later task on the reviewer's provider voids it", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId);
+        await expect(manager.recordReview(agentId, { reviewTask: reviewer.id, sha: commit, verdict: "approved" })).resolves.toMatchObject({ independent: true });
+        expect(reviewEvidence((await verified(await coordinator())).reviews, commit)).toBe("passed");
+        const later = await manager.delegate(agentId, { title: "Later", prompt: "More work", role: "developer", capability: "implement" });
+        await rewrite(later.id, handedOver("beta", "beta-model"));
+        expect(reviewEvidence((await verified(await coordinator())).reviews, commit)).toBe("missing");
+        expect((await coordinator()).reviews).toMatchObject([{ independent: true }]); // Only the copy handed to Git changes.
+      });
+
+      it("does not trust an approval stored as independent before reviews were bound to a commit", async () => {
+        bothAuthorized();
+        const { agentId } = await root();
+        const { reviewer } = await finishedReview(agentId, `Review commit ${commit}`, false);
+        const parent = await coordinator();
+        await rewrite(parent.id, run => ({ ...run, reviews: [{ sha: commit, reviewerRunId: reviewer.id, verdict: "approved", independent: true, at: START }] }));
+        expect(reviewEvidence((await verified(await coordinator())).reviews, commit)).toBe("missing");
       });
 
       it("records a review by the same provider as limited, never as independent", async () => {

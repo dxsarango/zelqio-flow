@@ -172,6 +172,8 @@ export const runRecord = z.strictObject({
   dependsOn: z.array(reference).max(10).default([]),
   /** Idempotency key the coordinator gave when delegating; the same key returns this run instead of creating another. */
   delegationKey: reference.optional(),
+  /** A review task: the delivered commit of its coordination it was assigned, fixed by the server when it was created. */
+  reviewOf: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
   /** The coordinator was told that its delegated tasks finished. */
   reported: z.boolean().default(false),
   /** Canonical key of the project the run belongs to (see `normalizeProjectKey`). Absent on older runs. */
