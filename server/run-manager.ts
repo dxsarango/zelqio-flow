@@ -681,7 +681,8 @@ export class RunManager {
 
   /** The delegated tasks of the coordinator that owns this agent. */
   async children(coordinatorAgentId: string): Promise<RunRecord[]> {
-    // A query: it reads the stored runs, never queues behind a mutation (a tick can wait on Paseo or Git), and writes nothing.
+    // A query: it reads the stored runs outside the manager's mutation queue (a tick can wait on Paseo or Git) and writes
+    // nothing. The store still orders it after a file write already in progress.
     const runs = await this.storedRuns();
     const parent = runs.find(run => run.current?.agentId === coordinatorAgentId && run.parentRunId === null);
     return parent ? runs.filter(run => run.parentRunId === parent.id) : [];
@@ -787,11 +788,9 @@ export class RunManager {
         }
         if (run.status !== "running" && run.status !== "waiting_quota") continue;
         try {
+          // The attempt of an active run stays ambiguous: its agent may still be working. It is resolved by the outcome the
+          // run observes next (settleAttempt), never by the restart itself.
           if (await this.relaunchUnconfirmed(run) === "ended") continue;
-          const entry = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
-          if (entry?.status === "ambiguous") {
-            await this.deps.attempts.resolveAmbiguous({ key: entry.key, outcome: entry.agentRef ? "failed" : "not_launched", evidenceRef: "restart-reconciled" }).catch(() => undefined);
-          }
         } catch (error) {
           void error;
         }
@@ -859,7 +858,7 @@ export class RunManager {
     }, "cancelled", { note });
     await this.save(next);
     if (run.attempts > 0) {
-      await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "cancelled" }).catch(() => undefined);
+      await this.settleAttempt(run, "failed", "cancelled");
     }
     await this.advanceDelivery(next);
     return (await this.find(run.id)) ?? next;
@@ -1343,7 +1342,7 @@ export class RunManager {
         return;
       }
       const reply = clip(full, MAX_REPLY);
-      await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "succeeded", evidenceRef: "agent-idle" }).catch(() => undefined);
+      await this.settleAttempt(run, "succeeded", "agent-idle");
       const outcome = await this.assessOutcome(run, reportedChildren ?? children);
       const delivered = this.note({ ...run, outcome, status: "delivered", result: reply ?? "The agent finished without a final message.",
         attention: false, stall: undefined, pending: null, ...(run.gitPlan || run.adopted ? { userBaseline: snapshot.lastUserMessageAt } : {}) }, "delivered", { agentId: run.current.agentId });
@@ -1355,7 +1354,7 @@ export class RunManager {
     if (redactSecrets(message) === run.handledError) return;
     const signal = classifyFailure(message, this.clock(), hint?.error?.code);
     if (signal.kind === "other") {
-      await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "agent-error" }).catch(() => undefined);
+      await this.settleAttempt(run, "failed", "agent-error");
       await this.save(this.note({ ...run, status: "failed", error: clip(redactSecrets(message), 300), handledError: redactSecrets(message), attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
     }
@@ -1646,7 +1645,7 @@ export class RunManager {
     const prompt = handoffPrompt(run, activity, "its agent is no longer available") + (children.length ? `
 
 ${childReport(children)}` : "");
-    await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "agent_lost" }).catch(() => undefined);
+    await this.settleAttempt(run, "failed", "agent_lost");
     const prepared = await this.prepareHandoff({ ...run, handledError: null, attention: false, stall: undefined, resumeAt: null }, prompt, target, "agent_lost");
     await this.launch(prepared, null);
     return true;
@@ -1654,7 +1653,7 @@ ${childReport(children)}` : "");
 
   /** A local-only run lost its agent or its limit: its authorization was used, so it ends here. Never a retry on local. */
   private async failRestricted(run: RunRecord): Promise<boolean> {
-    await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "local-restricted" }).catch(() => undefined);
+    await this.settleAttempt(run, "failed", "local-restricted");
     await this.save(this.note({ ...run, status: "failed", pending: null, resumeAt: null, attention: false, stall: undefined, error: LOCAL_RESTRICTED }, "failed", { agentId: run.current?.agentId }));
     return true;
   }
@@ -1687,7 +1686,7 @@ ${childReport(children)}` : "");
     let working = this.note({ ...run, suspended, handledError: redactSecrets(message) }, "exhausted", {
       provider: current.provider, model: current.model, agentId: current.agentId, ...(fromReply ? { note: "from the last reply" } : {}),
     });
-    await this.deps.attempts.settle({ key: `${run.id}-a${run.attempts}`, outcome: "failed", evidenceRef: "quota" }).catch(() => undefined);
+    await this.settleAttempt(run, "failed", "quota");
 
     if (run.attempts < this.maxAttempts) {
       const decision = await this.choose(working, ctx, { continuity: current, suspended });
@@ -1723,6 +1722,13 @@ ${childReport(children)}` : "");
       ...(run.gitPlan ? { delivery: { state: "blocked" as const, reason: "checkout_taken_over", retained: true } } : {}) },
     "cancelled", { agentId: snapshot.id, note: "the user took over" }));
     return true;
+  }
+
+  /** Settles the run's current attempt on observed evidence; after a restart the attempt is ambiguous and is resolved the same way. */
+  private async settleAttempt(run: RunRecord, outcome: "succeeded" | "failed", evidenceRef: string): Promise<void> {
+    const key = `${run.id}-a${run.attempts}`;
+    const settled = await this.deps.attempts.settle({ key, outcome, evidenceRef }).catch(() => ({ status: "blocked" as const }));
+    if (settled.status === "blocked") await this.deps.attempts.resolveAmbiguous({ key, outcome, evidenceRef }).catch(() => undefined);
   }
 
   private confirmResume(run: RunRecord): RunRecord {

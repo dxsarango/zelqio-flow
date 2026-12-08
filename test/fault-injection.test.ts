@@ -163,6 +163,17 @@ describe("run persistence faults", () => {
     expect((await restarted.attempts.read()).entries).toEqual([entry]);
   });
 
+  it("keeps a running task's attempt ambiguous at restart and settles it on the outcome it observes next", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    const restarted = f.open();
+    await restarted.manager.recoverAfterRestart();
+    expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous", agentRef: "agent-1" }]);
+    await f.settle(restarted.manager, id, 0);
+    expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "settled", outcome: "succeeded", evidenceRef: "agent-idle" }]);
+  });
+
   it("answers a task query without waiting for a mutation and without writing", async () => {
     const f = await runFixture();
     const { manager } = f.open();
