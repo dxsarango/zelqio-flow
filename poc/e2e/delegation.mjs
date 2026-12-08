@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -118,7 +117,8 @@ try {
   probe.initialize();
   // The workspace must be able to host work, as a real project's is: a Git repository with one commit. Without it every
   // delegated task fails its environment preflight with `not_a_git_checkout`.
-  const workspace = (...args) => execFileSync(git, ["-C", probe.cwd, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { windowsHide: true });
+  // Every Git call runs with the daemon's isolated profile (probe.git): no user or system configuration.
+  const workspace = (...args) => probe.git(probe.cwd, ...args);
   workspace("init", "-q");
   writeFileSync(join(probe.cwd, "README.md"), "fixture\n");
   workspace("add", "README.md");
@@ -140,7 +140,7 @@ try {
         // product refuses that as claimed_by_other), and sharing it made this scenario race against the main root.
         const own = join(probe.cwd, "..", "d1-native");
         mkdirSync(own, { recursive: true });
-        const ownGit = (...args) => execFileSync(git, ["-C", own, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { windowsHide: true });
+        const ownGit = (...args) => probe.git(own, ...args);
         ownGit("init", "-q");
         writeFileSync(join(own, "README.md"), "fixture\n");
         ownGit("add", "README.md");
