@@ -81,7 +81,7 @@ Zelqio Flow no promete continuidad multiproveedor universal, ausencia garantizad
 
 ## Requisitos
 
-- **Paseo** `>=0.17.4 <0.20.0`, el rango declarado en `paseo-plugin.json`. Consulta la [compatibilidad](docs/COMPATIBILITY.md) para las versiones verificadas y la política de actualización.
+- **Paseo** `>=0.20.2 <0.21.0`, el rango declarado en `paseo-plugin.json`. Consulta la [compatibilidad](docs/COMPATIBILITY.md) para las versiones verificadas y la política de actualización.
 - **Node.js 24** para desarrollo y comprobaciones.
 - **Git** para los flujos de entrega. `gh` solo es necesario para los flujos de pull request y revisión de GitHub.
 - **Windows** es la plataforma de runtime validada hasta ahora. La CI ejecuta typecheck, lint y pruebas unitarias en Linux, Windows y macOS, pero eso no valida por sí solo el runtime del producto en todas las plataformas.

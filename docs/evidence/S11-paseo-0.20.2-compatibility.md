@@ -1,0 +1,100 @@
+# Compatibilidad con Paseo 0.20.2 (nueva base)
+
+Estado: candidato. El daemon habitual del propietario no se ha actualizado.
+
+## Cambios del SDK (0.19.3 → 0.20.2)
+
+Comparación de los `.d.ts` publicados de `@getpaseo/plugin`, `@getpaseo/client` y `@getpaseo/protocol`. Los cambios son aditivos: no se eliminan exportaciones ni cambian firmas de lo que usa el plugin (hooks de agente, `paseo.agents`, `paseo.workspaces`, `paseo.providers.listUsage`, herramientas de agente, RPC y componentes de cliente). `tsc`, `eslint` y la suite completa pasan con el SDK 0.20.2 fijado.
+
+### Novedades del cliente de plugins
+
+- **`addComposerPillItem` y `<ComposerPill>`:**
+  - una pill encima del Composer de cada pestaña de agente visible;
+  - el componente y su popover reciben `workspaceId` y `agentId`.
+- **`<AgentChat>`:** la conversación de un agente embebida en una superficie del plugin, con su Composer o sin él.
+- **`<HtmlFrame>`:** HTML aislado con CSP propia.
+- **Acciones y atajos de teclado:**
+  - `addAction` y `addKeybinding`, con `useActionScope` y `useActionHandler`;
+  - el usuario puede cambiar los atajos en Ajustes; Paseo avisa de colisiones;
+  - el Command Center puede mostrar filas de acciones.
+- **Paneles:** `params` validados con Zod, `identity` para reutilizar pestañas, `tab.setTitle`, `openScreen` y `minWidth`.
+
+### Servidor y protocolo
+
+- **Modos de proveedor:** cada modo puede declarar `permissionTier` (`planning` < `safe` < `moderate` < `dangerous`) e `isUnattended`. El nivel lo declara el proveedor y Paseo lo usa para comprobar el techo de modo de las herramientas MCP.
+- **Uso:** una fuente de uso puede entregar su informe ya durante el descubrimiento. Se añade `isWrapperLaunch`.
+- **Checkout:** el estado de un checkout añade `defaultBaseRef` y `baseRefBranch`.
+- **Daemon:** contraseña configurable en caliente (`DaemonHelloRejectedError`) y compresión de tramas.
+
+### Herramientas de agente sin cambios
+
+`AgentToolContext` sigue siendo `{agent, paseo, signal}`: ninguna llamada a una herramienta lleva identidad de turno ni de invocación. La limitación B1 de Automatic persiste; su propuesta upstream sigue su propio seguimiento (C01).
+
+## Cambios de comportamiento del daemon que afectan a Zelqio
+
+Fuente: notas de 0.20.0, 0.20.1 y 0.20.2 (`gh release view v0.20.x -R getpaseo/paseo`), contrastadas con sondas en un daemon aislado.
+
+### Base de los worktrees (#12128): corregido en Zelqio
+
+En 0.20.x, `branch-off` con `baseBranch: "main"` corta el worktree desde `origin/main` aunque la base sea explícita. `refs/heads/main` corta desde la rama local.
+
+Medición con `poc/e2e/worktree-base.mjs`, en un repositorio cuya `main` local va un commit por delante de `origin/main` y viceversa:
+
+| Versión | `main` | sin base | `refs/heads/main` |
+|---|---|---|---|
+| 0.19.3 | local | local | — |
+| 0.20.2 | **remota** | remota | local |
+
+- **Efecto sin corrección:** el plan de Zelqio fija como base la rama local en `baseSha`, y `attach` exige que el worktree empiece exactamente ahí. Con commits locales sin publicar, cada tarea de escritura se habría bloqueado con `isolation_unverified`. El fallo es cerrado, sin pérdida de datos, pero detiene el trabajo.
+- **Corrección:** `server/paseo-agent-port.ts` crea los worktrees con `refs/heads/<baseRef>`, y una prueba unitaria fija ese contrato.
+- **Por qué no lo veían los escenarios:** los repositorios del arnés no tienen remoto. Por eso la sonda nueva forma parte del procedimiento.
+
+### Resto de cambios del daemon
+
+- **Seguridad de las herramientas MCP (#11862) y creación entre proveedores (#12446):**
+  - Paseo comprueba el linaje del llamante, aplica techos de modo entre proveedores y reserva las etiquetas `paseo.*` en sus propias herramientas de agente.
+  - 0.20.2 vuelve a permitir que un agente en modo supervisado cree agentes de otro proveedor; la autoescalada sigue bloqueada.
+  - Zelqio crea sus agentes desde el servidor del plugin (`paseo.agents.create`), no a través de esas herramientas, así que su delegación no cambia. Lo comprueban D1–D7.
+  - Un agente nativo que use las herramientas de Paseo para crear otros agentes queda sujeto a esos techos.
+- **Uso de Oh My Pi (#12231) y `list_profiles` con cuota (#12112):**
+  - Los proveedores Oh My Pi ya tienen fuente de uso propia, así que su cuota se puede verificar como la del resto en lugar de quedar «sin informe».
+  - `list_profiles` es una herramienta de agente; Zelqio no la usa.
+- **Claude Code ≥ 2.1.326 (#11911):** obligatorio para las sesiones de Claude Code con MCP, que es por donde llegan las herramientas de Zelqio. Es un requisito del entorno del propietario, no del plugin.
+- **Recarga de plugins (#11938):** la reapertura de sesiones se aplaza hasta que termina el trabajo en segundo plano, lo que facilita actualizar la instalación habitual.
+
+## Limitaciones anteriores: qué resuelven los contratos nuevos
+
+| Limitación | Estado en 0.20.2 |
+|---|---|
+| Identidad de turno e invocación en las herramientas (B1, C01) | Sin cambios. Sigue pendiente upstream. |
+| Lectura de los permisos efectivos de un agente | No resuelta. `permissionTier` declara el nivel de cada modo, pero no da el sandbox, la red ni las aprobaciones efectivas de un agente. Sirve como dato declarado, no como prueba de equivalencia; no habilita un relevo nativo entre proveedores. |
+| `resumeOnStartup` global y sin veto | Sin cambios. |
+| Control en la fila principal del Composer y `agent.id` (C04) | **Cubierta casi por completo**, ver abajo. |
+
+### Composer y C04
+
+C04 pedía dos cosas: una colocación principal para el control de Zelqio en el Composer y la identidad del agente en ese control. `addComposerPillItem` las cubre:
+
+- la pill se monta encima del Composer de cada pestaña de agente visible, sin enumerar agentes;
+- recibe `agentId` y `workspaceId`, con un popover anclado en escritorio y una hoja en móvil.
+
+Esto permitiría mostrar el indicador de estado de la sesión (`session.state`, PR #181) por agente, en lugar del control agrupado en el modal Features.
+
+- **Necesidad restante de C04:** limitada a lo que la pill no ofrezca, por ejemplo prioridad u orden entre pills. Debe evaluarlo quien lleva C04.
+- **Sin cambios visuales en este trabajo:** mover el indicador a una pill requiere aprobación visual del propietario.
+- **`<AgentChat>`** podría mostrar la conversación de un trabajador dentro de Flow. Tampoco se ha adoptado.
+
+## Validación
+
+Entorno: daemon aislado de Paseo 0.20.2 en el sandbox de pruebas, con proveedores sintéticos. El daemon habitual se preservó: el mismo proceso escuchaba en su puerto antes y después de cada ejecución.
+
+- `tsc`, `eslint` y `vitest run` con `@getpaseo/plugin` 0.20.2.
+- `poc/e2e/run.mjs` S1–S8, un daemon por escenario: 8/8 PASS con el código de main.
+- `poc/e2e/worktree-base.mjs`: PASS. Medición anterior en 0.19.3 como referencia.
+- `poc/e2e/delegation.mjs` D1–D7 con el arnés corregido (PR de aislamiento E2E): ver el registro del PR. Con el arnés de main, D1 falla con `not_a_git_checkout` porque su espacio de trabajo no es un repositorio Git. Es un defecto del arnés anterior a esta versión, corregido en ese PR.
+
+Solo se ha validado con proveedores sintéticos. Falta comprobar con proveedores reales y con el Composer en pantalla.
+
+## Instalación habitual
+
+El manifiesto pasa a `>=0.20.2 <0.21.0`. Antes de instalar un SHA con esta base, el propietario actualiza el daemon habitual a 0.20.2 o posterior dentro de la serie. Si no, Paseo rechaza el plugin. Este trabajo no actualiza el daemon.
