@@ -780,7 +780,9 @@ export class RunManager {
       for (const run of await this.list()) {
         if (TERMINAL.has(run.status)) {
           const stale = (await this.deps.attempts.read()).entries.find(item => item.key === `${run.id}-a${run.attempts}`);
-          if (stale?.status === "ambiguous") {
+          // A cancelled root leaves its native agent running (Zelqio never stopped it): its ambiguous attempt stays.
+          const agentMayRun = run.status === "cancelled" && !run.parentRunId && !run.local?.policyId;
+          if (stale?.status === "ambiguous" && !agentMayRun) {
             await this.deps.attempts.resolveAmbiguous({ key: stale.key, outcome: stale.agentRef ? "failed" : "not_launched", evidenceRef: "restart-reconciled" }).catch(() => undefined);
           }
           await this.advanceDelivery(run).catch(() => undefined);

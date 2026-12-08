@@ -183,6 +183,9 @@ describe("run persistence faults", () => {
     await restarted.manager.cancel(id);
     expect(await restarted.manager.list()).toMatchObject([{ id, status: "cancelled" }]);
     expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous" }]);
+    const again = f.open(); // A second restart while the native agent still runs.
+    await again.manager.recoverAfterRestart();
+    expect((await again.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous" }]);
   });
 
   it("answers a task query without waiting for a mutation and without writing", async () => {
