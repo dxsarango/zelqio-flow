@@ -849,16 +849,17 @@ export class RunManager {
       throw new ZelqioError("disabled", "The native local launch must be reconciled before releasing its slot.");
     }
     // Keep its slot and writer reservation until the native session acknowledges the stop.
-    if ((run.parentRunId || run.local?.policyId) && run.current && run.status === "running") {
-      await this.deps.port.stop(run.current.agentId);
-    }
+    const stopped = !!((run.parentRunId || run.local?.policyId) && run.current && run.status === "running");
+    if (stopped) await this.deps.port.stop(run.current!.agentId);
     const unconfirmedPlacement = run.gitPlan && run.pending?.kind === "create";
     const next = this.note({ ...run, status: "cancelled", resumeAt: null, pending: null, attention: false, stall: undefined,
       ...(unconfirmedPlacement ? { delivery: { state: "blocked" as const, reason: "operation_uncertain", retained: true } } : {}),
     }, "cancelled", { note });
     await this.save(next);
     if (run.attempts > 0) {
-      await this.settleAttempt(run, "failed", "cancelled");
+      // A root's native agent keeps running after its run is cancelled: an ambiguous attempt (after a restart) is resolved
+      // only when Zelqio stopped the agent itself.
+      await this.settleAttempt(run, "failed", "cancelled", stopped);
     }
     await this.advanceDelivery(next);
     return (await this.find(run.id)) ?? next;
@@ -1725,10 +1726,10 @@ ${childReport(children)}` : "");
   }
 
   /** Settles the run's current attempt on observed evidence; after a restart the attempt is ambiguous and is resolved the same way. */
-  private async settleAttempt(run: RunRecord, outcome: "succeeded" | "failed", evidenceRef: string): Promise<void> {
+  private async settleAttempt(run: RunRecord, outcome: "succeeded" | "failed", evidenceRef: string, resolvesAmbiguity = true): Promise<void> {
     const key = `${run.id}-a${run.attempts}`;
     const settled = await this.deps.attempts.settle({ key, outcome, evidenceRef }).catch(() => ({ status: "blocked" as const }));
-    if (settled.status === "blocked") await this.deps.attempts.resolveAmbiguous({ key, outcome, evidenceRef }).catch(() => undefined);
+    if (settled.status === "blocked" && resolvesAmbiguity) await this.deps.attempts.resolveAmbiguous({ key, outcome, evidenceRef }).catch(() => undefined);
   }
 
   private confirmResume(run: RunRecord): RunRecord {

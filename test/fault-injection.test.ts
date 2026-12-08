@@ -174,6 +174,17 @@ describe("run persistence faults", () => {
     expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "settled", outcome: "succeeded", evidenceRef: "agent-idle" }]);
   });
 
+  it("keeps a root's ambiguous attempt when the run is cancelled after a restart: its native agent keeps running", async () => {
+    const f = await runFixture();
+    const { manager } = f.open();
+    const { id } = await f.submit(manager);
+    const restarted = f.open();
+    await restarted.manager.recoverAfterRestart();
+    await restarted.manager.cancel(id);
+    expect(await restarted.manager.list()).toMatchObject([{ id, status: "cancelled" }]);
+    expect((await restarted.attempts.read()).entries).toMatchObject([{ key: `${id}-a1`, status: "ambiguous" }]);
+  });
+
   it("answers a task query without waiting for a mutation and without writing", async () => {
     const f = await runFixture();
     const { manager } = f.open();
