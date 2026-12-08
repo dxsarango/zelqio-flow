@@ -65,7 +65,18 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-- Instalada: `2b3a4a3` (HEAD del checkout `zelqio-flow-live`, limpio). Objetivo preparado: `c55aa41` (main tras el PR #181). El SHA instalado es ascendiente de main (`git merge-base --is-ancestor 2b3a4a3 origin/main`, comprobado). Datos: `shared/runs.ts`, `shared/settings.ts` y `server/store.ts` no cambian entre ambos SHA; el almacén `runs` sigue en la versión 1 y el 5 de diciembre `~/.zelqio-flow/runs.json` tenía 108 runs, 0 con `reviews` y 0 activos (`queued`, `running`, `waiting_quota`). Cambios que llegan: indicador de solo lectura del estado de la sesión en el Composer (RPC `session.state`), detalle de Git y entrega en el inspector, y traza de la decisión del router en el historial de cada run nuevo (nota ≤ 300 caracteres, ya permitida por el esquema).
-- Aplicar, desde una conversación que no sea coordinadora de un turno activo y comprobando otra vez que no haya runs activos: `git -C C:\dev\zelqio-flow-live fetch origin`, `git -C C:\dev\zelqio-flow-live merge-base --is-ancestor 2b3a4a3 c55aa41`, `git -C C:\dev\zelqio-flow-live checkout --detach c55aa41` y `paseo plugin reload zelqio-flow`. Antes, copiar `~/.zelqio-flow/runs.json` y `runs.json.bak`. Rollback: `git -C C:\dev\zelqio-flow-live checkout --detach 2b3a4a3` y `paseo plugin reload zelqio-flow`; los datos son compatibles en ambos sentidos porque el esquema almacenado no cambia.
-- Si main avanza antes de aplicar, repetir la comprobación de ascendencia con el SHA nuevo y anotarlo aquí.
-- Desde la base 0.20.2, el plugin declara `>=0.20.2 <0.21.0`: el propietario actualiza primero el daemon habitual a 0.20.2 o posterior dentro de la serie (hoy usa una versión anterior) y solo después instala un SHA con esta base. El daemon habitual no se actualiza desde este trabajo.
+- Instalada: `c55aa41` (HEAD desacoplado del checkout `zelqio-flow-live`, limpio), que declara `>=0.17.4 <0.20.0`. El daemon habitual ya está en 0.20.2 (actualizado por el propietario), fuera de ese rango. Objetivo preparado: `827be93` (main tras #185–#189), que declara `>=0.20.2 <0.21.0`. `c55aa41` es ascendiente de `827be93` (`git merge-base --is-ancestor`, comprobado). Solo cambian dependencias de desarrollo (`@getpaseo/plugin` 0.20.2): no hace falta reinstalar.
+- Datos: el almacén `runs` sigue en la versión 1. El 8 de diciembre `~/.zelqio-flow/runs.json` tenía 109 runs y 0 activos (`queued`, `running`, `waiting_quota`). `runRecord` añade dos campos opcionales: `reviewOf` y `verifyAfter`. La actualización lee los runs existentes sin cambios.
+- Cambios que llegan:
+  - worktrees desde el SHA exacto de la base;
+  - recuperación de cuota con muestra fresca, umbral fijo y sin reenvíos;
+  - intentos ambiguos conservados al reiniciar;
+  - consultas de tareas de solo lectura;
+  - aprobaciones independientes solo si están vinculadas al SHA exacto revisado.
+- Aplicar sin turnos activos en el daemon habitual, comprobando otra vez que no haya runs activos y copiando antes `~/.zelqio-flow/runs.json` y `runs.json.bak`:
+  - `git -C C:\dev\zelqio-flow-live fetch origin`
+  - `git -C C:\dev\zelqio-flow-live merge-base --is-ancestor c55aa41 827be93`
+  - `git -C C:\dev\zelqio-flow-live checkout --detach 827be93`
+  - `paseo plugin reload zelqio-flow`
+- Rollback: `checkout --detach c55aa41` y recargar. **No es compatible hacia atrás si hay runs nuevos.** `runRecord` es estricto, así que un run guardado con `reviewOf` o `verifyAfter` invalida el documento para `c55aa41`, que lo trataría como corrupto (restaura `.bak` o vuelve a valores por defecto conservando la copia corrupta). Antes de volver atrás, restaurar la copia de `runs.json` tomada antes de actualizar; los runs creados después se pierden de la vista. Además, `c55aa41` declara `<0.20.0`, así que volver atrás con el daemon en 0.20.2 vuelve a quedar fuera de rango.
+- Si main avanza antes de aplicar, repetir la comprobación de ascendencia y de esquema con el SHA nuevo y anotarlo aquí. El daemon habitual no se actualiza ni se recarga desde una conversación con trabajo activo.
