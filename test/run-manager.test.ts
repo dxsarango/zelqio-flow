@@ -82,7 +82,7 @@ describe("run manager: real orchestration loop over native agents", () => {
   let settings: ZelqioSettings;
   let catalog: ProviderCatalogData;
 
-  const build = (extra: { maxConcurrent?: number; maxAttempts?: number; stallMs?: number; roles?: import("../shared/roles").RolesConfig; exhaustion?: ProviderExhaustion } = {}) => new RunManager({
+  const build = (extra: { recheckMs?: number; maxConcurrent?: number; maxAttempts?: number; stallMs?: number; roles?: import("../shared/roles").RolesConfig; exhaustion?: ProviderExhaustion } = {}) => new RunManager({
     port: paseo,
     store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
     attempts: new AttemptJournal(directory, () => now),
@@ -92,7 +92,7 @@ describe("run manager: real orchestration loop over native agents", () => {
     readSettings: async () => settings,
     readRoles: async () => extra.roles ?? {},
     clock: () => now,
-    recheckMs: 5 * 60_000,
+    recheckMs: extra.recheckMs ?? 5 * 60_000,
     maxConcurrent: extra.maxConcurrent,
     maxAttempts: extra.maxAttempts,
     stallMs: extra.stallMs,
@@ -296,6 +296,89 @@ describe("run manager: real orchestration loop over native agents", () => {
       await manager.tick();
       expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1 });
       expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    // Every unverified check moved the next check time, and the sample had to be newer than that moving time, so a sample
+    // taken after the reset but before the next scheduled check could never verify the wait.
+    it("resumes on a sample taken after the reset even when it is older than the next scheduled check", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      const reset = waiting.resumeAt!;
+      expect(waiting.verifyAfter).toBe(reset);
+      now = reset + 1;
+      usage = null;
+      await manager.tick();
+      const [unverified] = await manager.list();
+      expect(unverified).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1, verifyAfter: reset });
+      // Paseo refreshed after the reset, but before the check scheduled next: it is still a sample after the reset.
+      const sampled = reset + 60_000;
+      expect(sampled).toBeLessThan(unverified.resumeAt!);
+      now = unverified.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, sampled)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(1);
+    });
+
+    // The note that asks a person to look (after 6 unverified checks) is not a new wait, and must not move the threshold.
+    it("still accepts a sample taken after the reset once a person has been asked to look", async () => {
+      use("alpha", "primary");
+      // A short check interval puts six unverified checks within the sample's freshness.
+      const manager = build({ recheckMs: 500 });
+      let run = await wait(manager);
+      const reset = run.verifyAfter!;
+      now = reset + 1;
+      const sampled = now;
+      for (let check = 1; check <= 6; check++) {
+        now = Math.max(now, run.resumeAt!) + 1;
+        await manager.tick();
+        [run] = await manager.list();
+      }
+      expect(run).toMatchObject({ status: "waiting_quota", attention: true, unverifiedChecks: 6, verifyAfter: reset });
+      expect(run.history.at(-1)!.at).toBeGreaterThan(sampled);
+      now = run.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, sampled)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "running" });
+    });
+
+    it("keeps the threshold while the usage probe fails, and still rejects a sample older than it", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      const reset = waiting.verifyAfter!;
+      now = waiting.resumeAt! + 1;
+      probeFails = true;
+      await manager.tick();
+      const [failed] = await manager.list();
+      expect(failed).toMatchObject({ status: "waiting_quota", unverifiedChecks: 1, verifyAfter: reset });
+      probeFails = false;
+      now = failed.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, reset - 1)] };
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota", unverifiedChecks: 2, verifyAfter: reset });
+      expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+    });
+
+    it("fixes the threshold of a wait recorded before it had one at its current check time", async () => {
+      use("alpha", "primary");
+      const manager = build();
+      const waiting = await wait(manager);
+      const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+      await store.update(state => ({ result: undefined, next: { ...state, runs: state.runs.map(run => ({ ...run, verifyAfter: undefined })) } }));
+      const fixed = waiting.resumeAt!;
+      now = fixed + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, fixed - 1)] };
+      await manager.tick();
+      const [unverified] = await manager.list();
+      expect(unverified).toMatchObject({ status: "waiting_quota", verifyAfter: fixed });
+      now = unverified.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, fixed + 60_000)] };
+      await manager.tick();
+      const [resumed] = await manager.list();
+      expect(resumed.status).toBe("running");
+      expect(resumed.verifyAfter).toBeUndefined();
     });
 
     it("backs off the checks once a person has been asked to look", async () => {

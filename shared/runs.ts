@@ -202,6 +202,11 @@ export const runRecord = z.strictObject({
   }).nullable().default(null),
   /** Consecutive checks after a wait in which Paseo did not verify that the provider's limit is over. */
   unverifiedChecks: z.number().int().min(0).optional(),
+  /**
+   * The point a quota sample must be newer than to verify that a wait is over: the later of the wait's start and the
+   * announced reset (plus its margin). Fixed for the whole wait; the next check time (resumeAt) moves after every unverified check.
+   */
+  verifyAfter: epoch.optional(),
   /** Consecutive ambiguous failures of the agent creation under one attempt key. Bounded, so a recoverable run cannot loop forever. */
   createFailures: z.strictObject({ key: reference, count: z.number().int().min(1) }).optional(),
   attention: z.boolean(),

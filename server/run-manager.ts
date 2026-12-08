@@ -1699,7 +1699,7 @@ ${childReport(children)}` : "");
       await this.save(this.note({ ...working, status: "failed", pending: null, error: "The local model reached a limit and no authorization remains.", attention: false, stall: undefined }, "failed"));
       return;
     }
-    working = this.note({ ...working, status: "waiting_quota", resumeAt, attention: false, stall: undefined }, "waiting", {
+    working = this.note({ ...working, status: "waiting_quota", resumeAt, verifyAfter: Math.max(resumeAt, now), attention: false, stall: undefined }, "waiting", {
       provider: current.provider, model: current.model, agentId: current.agentId, note: `until ${new Date(resumeAt).toISOString()}`,
     });
     await this.save(working);
@@ -1743,11 +1743,16 @@ ${childReport(children)}` : "");
       await this.save({ ...run, resumeAt: now + this.recheckMs, attention: snapshot.pendingPermissions > 0 });
       return;
     }
+    // The sample must be newer than the point fixed when the wait began: its start and the announced reset. Never newer
+    // than the next check time, nor than a later note on the same wait: those move after unverified checks, so a sample
+    // would have to land between a check's schedule and its run. A record from before this field fixes it at its first
+    // check, from its last wait entry and its current check time.
+    const verifyAfter = run.verifyAfter ?? Math.max(run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0, run.resumeAt ?? 0);
     let ctx;
     try {
       ctx = await this.context();
     } catch {
-      await this.keepWaiting(run, now + this.recheckMs); // A failed probe is unverified, never a reset.
+      await this.keepWaiting({ ...run, verifyAfter }, now + this.recheckMs); // A failed probe is unverified, never a reset.
       return;
     }
     const quota = providerQuotas(ctx.usage, now).get(current.provider);
@@ -1757,21 +1762,20 @@ ${childReport(children)}` : "");
     const reported = quota !== undefined;
     // A report that Paseo could not produce for this provider is not the same as no report: nothing is verified.
     const probeFailed = !reported && (ctx.usage?.reports.some(report => report.sourceId === current.provider && report.status !== "available") ?? false);
-    const waitStart = run.history.findLast(entry => entry.kind === "waiting")?.at ?? 0;
     const verified = reported ? (quota.status === "fresh" && quota.observedAt !== undefined
-      && quota.observedAt >= Math.max(waitStart, run.resumeAt ?? 0) && quota.remainingPct !== null && quota.remainingPct > 0)
+      && quota.observedAt >= verifyAfter && quota.remainingPct !== null && quota.remainingPct > 0)
       : ctx.usage?.status === "available" && !probeFailed;
     const suspended = reported ? run.suspended : Object.fromEntries(Object.entries(run.suspended).filter(([provider]) => provider !== current.provider));
     const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
-      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
+      const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, verifyAfter: undefined, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
       await this.save(marked);
       try {
         await this.deps.port.send(current.agentId, "The usage limit was restored. Continue the task from where you stopped.", key);
       } catch (error) {
-        await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
+        await this.save(this.note({ ...marked, status: "waiting_quota", pending: null, resumeAt: now + this.recheckMs, verifyAfter: now }, "waiting", { note: clip(redactSecrets(error instanceof Error ? error.message : "resume failed"), 120) ?? undefined }));
         return;
       }
       await this.deps.exhaustion?.clear([current.provider]).catch(() => undefined);
@@ -1784,7 +1788,7 @@ ${childReport(children)}` : "");
       await this.launch(await this.prepareHandoff({ ...run, suspended, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;
     }
-    await this.keepWaiting({ ...run, suspended }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
+    await this.keepWaiting({ ...run, suspended, verifyAfter }, Math.max(now + this.recheckMs, quota?.resetsAt ?? 0));
   }
 
   /** Nothing verified the reset: keep waiting (never failed), and ask for a person only after repeated unverified checks. */
