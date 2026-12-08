@@ -1294,6 +1294,11 @@ export class RunManager {
         await this.stopRun(run, "local time budget reached");
         return;
       }
+      if (run.pending?.kind === "resume" && !pendingReport && this.newerUserMessage(run, snapshot)) {
+        // A newer user message may be the resume or a person's own turn: the waiting check asks a person, never confirms.
+        await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
+        return;
+      }
       const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
