@@ -13,6 +13,7 @@ import { dateFormatter } from "./format";
 import { Button, Line, Panel, RunRow, Tabs, type Colors } from "./flow-ui";
 import { RunInspector } from "./run-inspector";
 import { attentionMessage, needsAttention } from "./run-attention";
+import { listedForAttention } from "./overview-view";
 import { groupRuns, periods, runViews, visibleGroups, type RunFilters } from "./runs-view";
 import { RunsSection } from "./status";
 import { messages } from "./translations";
@@ -68,6 +69,8 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   const projectName = (key: string | null) => known.find(item => item.key === key)?.name || key?.split("/").filter(Boolean).at(-1) || null;
   const count = (view: typeof runViews[number]) => visibleGroups(groups, { ...filters, view, status: "", search: "", period: "all" }, now).length;
   const list = visibleGroups(groups, filters, now);
+  const pending = runs.filter(run => run.status !== "cancelled" && needsAttention(run)).length;
+  const failedBefore = runs.filter(run => run.status === "failed" && !needsAttention(run) && listedForAttention(run, now)).length;
   const available = measured || width;
   const mode = available ? layoutFor(available) : "intermediate";
   const wide = mode === "wide";
@@ -102,7 +105,11 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
       <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
         {first.total === 0 ? t("runList.emptyNone") : filtered ? t("runList.noMatch") : t(filters.view === "active" ? "runList.emptyActive" : "runList.emptyHistory")}</Text>
       {first.total === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runs.empty")}</Text> : null}
-      {first.total > 0 && !filtered && filters.view === "active" ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyActiveHint", { count: count("history") })}</Text> : null}
+      {first.total > 0 && !filtered && filters.view === "active" ? <>
+        {pending > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyPending", { count: pending })}</Text> : null}
+        {failedBefore > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyFailed", { count: failedBefore })}</Text> : null}
+        <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyActiveHint", { count: count("history") })}</Text>
+      </> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {filtered ? <Button colors={colors} label={t("runList.clearFilters")} onPress={() => set({ status: "", search: "", period: "all" })} /> : null}
         {!filtered && filters.view === "active" && count("history") > 0 ? <Button colors={colors} label={t("runList.view.history")} onPress={() => set({ view: "history" })} /> : null}
