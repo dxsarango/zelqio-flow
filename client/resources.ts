@@ -247,7 +247,7 @@ export const resources = {
     },
     linkedSessions: {
       title: "Active conversations without a run",
-      hint: "Native Paseo activity in conversations Zelqio routed. Not an authorized run; no coordination is applied to these turns.",
+      hint: "Native Paseo activity in conversations started with Automatic on. Not an authorized run; no coordination is applied to these turns.",
       working: "Working",
       permission: "Needs permission",
       unconfirmed: "Zelqio authority unconfirmed",
@@ -985,7 +985,7 @@ export const resources = {
     },
     linkedSessions: {
       title: "Conversaciones activas sin ejecución",
-      hint: "Actividad nativa de Paseo en conversaciones que Zelqio enrutó. No es una ejecución autorizada; a estos turnos no se les aplica coordinación.",
+      hint: "Actividad nativa de Paseo en conversaciones iniciadas con Automatic activado. No es una ejecución autorizada; a estos turnos no se les aplica coordinación.",
       working: "Trabajando",
       permission: "Necesita permiso",
       unconfirmed: "Autoridad de Zelqio sin confirmar",

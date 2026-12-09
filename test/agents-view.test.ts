@@ -34,6 +34,12 @@ function large(): RunSummary[] {
 }
 
 describe("Agents v1.1 view", () => {
+  it("keeps an earlier unresolved failure in the default Active filter", () => {
+    const views = projectViews([run("old", { status: "failed", attention: true, updatedAt: now - 8 * day })], undefined, now);
+    expect(views[0]!.coordinations[0]!).toMatchObject({ attention: false, past: true });
+    expect(visibleCoordinations(views[0]!, "active", "", now)).toHaveLength(1);
+  });
+
   it("groups runs by project and coordination, most recent first, keeping every run once", () => {
     const views = projectViews(large(), undefined);
     expect(views.map(view => view.key)).toEqual(["/repo/a", "/repo/b"]);

@@ -23,7 +23,8 @@ export function LinkedSessionsPanel({ colors, project }: { colors: Colors; proje
   });
   const dates = dateFormatter(locale, "short");
   const sessions = (query.data?.sessions ?? []).filter(item => !project || item.projectKey === project);
-  if (sessions.length === 0) return null;
+  const partial = query.data && !query.data.complete;
+  if (sessions.length === 0) return partial ? <Text style={{ color: colors.foregroundMuted, fontSize: 11, marginBottom: 12 }}>{t("linkedSessions.partial")}</Text> : null;
   return <Panel colors={colors} title={t("linkedSessions.title")} aside={<Tag text={String(sessions.length)} colors={colors} />}>
     <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingHorizontal: 12, paddingTop: 8 }}>{t("linkedSessions.hint")}</Text>
     {sessions.map((item, index) => <View key={item.agentId} style={{ borderTopWidth: index ? 1 : 0, borderColor: colors.border, paddingHorizontal: 12, paddingVertical: 8, gap: 2 }}>

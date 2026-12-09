@@ -25,6 +25,8 @@ export interface Coordination {
   live: boolean;
   /** Some run needs a person (attention or stalled). */
   attention: boolean;
+  /** Some finished run was flagged long ago and has no recorded resolution. Kept in the default view. */
+  past: boolean;
   /** Latest recorded update of any of its runs. */
   updatedAt: number;
 }
@@ -61,6 +63,7 @@ export function coordinationsOf(topology: Topology, updated: ReadonlyMap<string,
       root: current.root, ids: current.ids,
       live: nodes.some(node => isLive(node.status)),
       attention: nodes.some(node => node.attention || node.stalled),
+      past: nodes.some(node => node.past),
       updatedAt: Math.max(...current.ids.map(id => updated.get(id) ?? 0)),
     });
   };
@@ -84,7 +87,7 @@ function matches(node: TopologyNode, needle: string): boolean {
 export function visibleCoordinations(view: ProjectView, filter: AgentFilter, search: string, now: number): Coordination[] {
   const needle = search.trim().toLowerCase();
   return view.coordinations.filter(item => {
-    if (filter === "active" && !item.live && !item.attention) return false;
+    if (filter === "active" && !item.live && !item.attention && !item.past) return false;
     if (filter === "recent" && item.updatedAt < now - recentWindowMs) return false;
     return !needle || item.ids.some(id => matches(view.topology.nodes.get(id)!, needle));
   });

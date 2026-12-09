@@ -81,13 +81,13 @@ export function OverviewScreen({ colors, compact, project, setProject, openRun, 
         runs.isError ? t("flow.cached") : null,
         page.total > page.items.length ? t("flow.older", { count: page.items.length, total: page.total }) : null,
       ].filter(Boolean).join(" · ")}</Text>
-      {empty ? <Panel colors={colors} title={t("overview.emptyTitle")}>
+      {empty ? <><LinkedSessionsPanel colors={colors} project={project} /><Panel colors={colors} title={t("overview.emptyTitle")}>
         <Line colors={colors}>{t("runs.empty")}</Line>
         <View style={{ padding: 12, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
           <Button colors={colors} label={t("flow.resources")} onPress={openResources} />
           <Button colors={colors} label={t("flow.settings")} onPress={openSettings} />
         </View>
-      </Panel> : <>
+      </Panel></> : <>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
           <Stat colors={colors} label={t("overview.stat.attention")} value={data.counts.attention} hint={t("overview.stat.attentionHint")} onPress={openRuns} />
           <Stat colors={colors} label={t("overview.stat.running")} value={data.counts.running} />

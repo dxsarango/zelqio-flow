@@ -17,6 +17,11 @@ describe("buildLinkedSessions", () => {
     expect(session).toMatchObject({ agentId: "agent-1", linkage: "after_finished_run", authority: "unconfirmed", projectKey: "c:/dev/pigxel", model: "opencode/deepseek-v4.1-flash-free" });
     expect(session!.lastRun).toEqual({ id: "run-1", status: "delivered", updatedAt: 1000, deliveryState: "manual" });
   });
+  it("reports an incomplete list when more than the cap match", () => {
+    const many = Array.from({ length: 51 }, (_, index) => agent({ id: `m${index}` }));
+    const data = buildLinkedSessions(many, [], 3000);
+    expect([data.sessions.length, data.complete]).toEqual([50, false]);
+  });
   it("lists a linked conversation that was never adopted", () => {
     expect(buildLinkedSessions([agent()], [], 3000).sessions[0]).toMatchObject({ linkage: "no_run", lastRun: null });
   });

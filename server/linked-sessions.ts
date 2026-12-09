@@ -63,5 +63,5 @@ export function buildLinkedSessions(agents: readonly NativeAgentView[], runs: re
     });
   }
   sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { generatedAt: now, sessions: sessions.slice(0, 50), complete };
+  return { generatedAt: now, sessions: sessions.slice(0, 50), complete: complete && sessions.length <= 50 };
 }
