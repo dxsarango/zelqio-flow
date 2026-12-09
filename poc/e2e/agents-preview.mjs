@@ -72,6 +72,24 @@ try {
         }));
       }
     }
+    // Runs that show the inspector's richer states: a merged delivery with evidence, a result to review, a wait and a stopped delivery.
+    const sha = value => value.repeat(40).slice(0, 40);
+    const at = now - 2 * hour;
+    runs.push(
+      run("rich-merged", { title: "Add the health endpoint", projectKey: projects[0], createdAt: at, updatedAt: at + hour,
+        result: ["Added GET /health returning the build revision.", "Updated the route table and two tests.", "All required checks passed on the pull request."].join("\n"),
+        delivery: { state: "merged", sha: sha("a"), prUrl: "https://github.com/example/zelqio-flow/pull/412", reason: "Merged after required checks passed" },
+        gitPlan: undefined, history: [{ at, kind: "queued" }, { at, kind: "started" }, { at: at + hour / 2, kind: "progress", note: "Tests written" }, { at: at + hour, kind: "delivered" }] }),
+      run("rich-review", { title: "Rewrite the export job", projectKey: projects[1], createdAt: at, updatedAt: at + hour,
+        outcome: { state: "needs_review", notes: ["The job changes the CSV column order", "No test covers the new order"] },
+        result: "Rewrote the export job to stream rows. Column order changed.",
+        delivery: { state: "review", sha: sha("b"), reason: "Review requested before publishing" } }),
+      run("rich-wait", { title: "Generate the API reference", projectKey: projects[2], status: "waiting_quota", createdAt: now - hour, updatedAt: now - 600_000,
+        resumeAt: now + 2 * hour, attempts: 2, result: null, reported: false, outcome: null,
+        history: [{ at: now - hour, kind: "queued" }, { at: now - hour, kind: "started" }, { at: now - 900_000, kind: "exhausted", provider: "fixture-a" }, { at: now - 600_000, kind: "waiting", note: "Waiting for the limit to reset" }] }),
+      run("rich-blocked", { title: "Update the deploy script", projectKey: projects[0], createdAt: at, updatedAt: at + hour, attention: true,
+        delivery: { state: "blocked", sha: sha("c"), reason: "sensitive_content" } }),
+    );
     // One live coordination: a coordinator and a task served by fixture agents that keep running.
     const make = async (title, hold) => (await api.agents.create({
       config: { provider: "fixture-a/fixture-a-model", title }, cwd: probe.cwd, prompt: `Synthetic live ${title} [[hold:${hold}]]`,
