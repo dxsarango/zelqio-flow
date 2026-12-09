@@ -35,6 +35,12 @@ export class ProviderExhaustion {
     });
   }
 
+  /** The same reading without dropping anything from the file, for a caller that must only read. */
+  async peek(): Promise<Record<string, number>> {
+    const current = await this.store.snapshot();
+    return Object.fromEntries(current.records.filter(item => expiresAt(item) > this.clock()).map(item => [item.providerId, item.observedAt]));
+  }
+
   /** Remembers (or refreshes) a limit. `resetsAt` is epoch ms, when the provider said so. */
   remember(providerId: string, resetsAt?: number): Promise<void> {
     const now = this.clock();

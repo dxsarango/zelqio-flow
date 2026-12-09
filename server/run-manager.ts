@@ -60,11 +60,11 @@ export interface AgentSnapshot {
 /** What stands for the session of an agent whose provider has reported none. */
 export const standInSession = (agentId: string) => `agent:${agentId}`;
 
-/** How often and for how long a launch waits for its coordinator's provider session: 250 ms, one minute. */
+/** How often and for how long a launch waits for its coordinator's provider session: 250 ms, at most 30 s. */
 const SESSION_BIND_PAUSE_MS = 250;
-const SESSION_BIND_ATTEMPTS = 240;
+const SESSION_BIND_ATTEMPTS = 120;
 /** The longest an authority check waits for the launch of its own agent. */
-const SESSION_WAIT_MS = 20_000;
+const SESSION_WAIT_MS = 35_000;
 
 /** Consecutive ambiguous create failures under one attempt key after which the run is failed. */
 export const MAX_AMBIGUOUS_CREATES = 3;
@@ -237,10 +237,8 @@ export function routeNote(decision: { selected?: unknown; ranked?: unknown[]; ex
  */
 export class RunManager {
   private readonly clock: () => number;
-  /** Launched coordinators whose provider session is still being recorded, by agent. */
-  private readonly binding = new Map<string, Promise<void>>();
   /** The coordinator launch in progress: its agent may call a tool before the launch has stored it. */
-  private launching: Promise<void> | undefined;
+  private launching: { runId: string; done: Promise<void> } | undefined;
   private readonly maxConcurrent: number;
   private readonly maxAttempts: number;
   private readonly defaultWaitMs: number;
@@ -664,44 +662,38 @@ export class RunManager {
   }
 
   /**
-   * Records the session of a coordinator this launch just created, so that its first authority check can be confirmed
-   * without waiting for the next tick. A provider reports the session as its first turn opens. The stand-in id is never
-   * recorded here, because the real one would then read as a session change; the tick still covers such a provider.
+   * Records the session of the coordinator being launched, so that its first authority check can be confirmed without
+   * waiting for the next tick. A provider reports the session as its first turn opens. The stand-in id is never recorded
+   * here, because the real one would then read as a session change: an agent that is no longer starting or working and
+   * still reports none will not report one.
    */
-  private bindSession(run: RunRecord): void {
+  private async bindSession(run: RunRecord): Promise<void> {
     const agentId = run.current!.agentId;
-    const bind = async () => {
-      for (let attempt = 0; attempt < SESSION_BIND_ATTEMPTS; attempt += 1) {
-        const snapshot = await this.deps.port.snapshot(agentId);
-        if (!snapshot?.sessionId || snapshot.archived || snapshot.status === "closed") return;
-        if (snapshot.sessionId !== standInSession(agentId)) {
-          // Queued like every other write, so no operation in progress saves an older copy of the run over the binding.
-          await this.exclusive(async () => {
-            const latest = await this.find(run.id);
-            if (latest?.current?.agentId === agentId) await this.rebindRoot(latest, snapshot);
-          });
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, SESSION_BIND_PAUSE_MS));
+    for (let attempt = 0; attempt < SESSION_BIND_ATTEMPTS; attempt += 1) {
+      const snapshot = await this.deps.port.snapshot(agentId);
+      if (!snapshot?.sessionId || snapshot.archived || snapshot.status === "closed") return;
+      if (snapshot.sessionId !== standInSession(agentId)) {
+        await this.rebindRoot(run, snapshot);
+        return;
       }
-    };
-    // A failed read is not a failed launch: the next tick reconciles the run.
-    this.binding.set(agentId, bind().catch(() => undefined).finally(() => { this.binding.delete(agentId); }));
+      if (snapshot.status !== "initializing" && snapshot.status !== "running") return;
+      await new Promise(resolve => setTimeout(resolve, SESSION_BIND_PAUSE_MS));
+    }
   }
 
   /**
-   * Resolves once the launch of this agent has stored the session it was recording, waiting a bounded time and never for
-   * another agent's launch. It only waits: the binding belongs to the launch, never to whoever asks.
+   * Resolves once the launch of this agent has recorded its session, waiting a bounded time and never for another
+   * operation. It only waits: the binding belongs to the launch, never to whoever asks.
    */
   async sessionBound(agentId: string): Promise<void> {
-    const ready = async () => {
-      // Not stored yet: the launch in progress may be the one creating it.
-      if (!(await this.storedRuns()).some(run => run.parentRunId === null && run.current?.agentId === agentId)) await this.launching;
-      await this.binding.get(agentId);
-    };
+    const launching = this.launching;
+    if (!launching) return;
+    const own = (await this.storedRuns()).find(run => run.parentRunId === null && run.current?.agentId === agentId);
+    // Stored and either bound or not the one being launched: there is nothing of its own to wait for.
+    if (own && (own.current?.sessionId || own.id !== launching.runId)) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<void>(resolve => { timer = setTimeout(resolve, this.deps.sessionWaitMs ?? SESSION_WAIT_MS); });
-    await Promise.race([ready(), limit]).finally(() => clearTimeout(timer));
+    await Promise.race([launching.done, limit]).finally(() => clearTimeout(timer));
   }
 
   private async rebindRoot<T extends RunRecord>(run: T, snapshot: AgentSnapshot | null): Promise<T> {
@@ -1019,7 +1011,7 @@ export class RunManager {
   private async rememberedLimits(usage: UsageSnapshot | null, readOnly: boolean): Promise<Record<string, number>> {
     if (!this.deps.exhaustion) return {};
     try {
-      const active = await this.deps.exhaustion.active();
+      const active = await (readOnly ? this.deps.exhaustion.peek() : this.deps.exhaustion.active());
       const quotas = providerQuotas(usage, this.clock());
       const recovered = Object.keys(active).filter(id => {
         const quota = quotas.get(id);
@@ -1263,7 +1255,7 @@ export class RunManager {
         : !run.local && working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(providerModes) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
-      if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = new Promise(resolve => { launched = resolve; });
+      if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = { runId: working.id, done: new Promise(resolve => { launched = resolve; }) };
       const agentInput: CreateAgentInput = {
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
         workspaceId: working.gitPlan?.workspaceId,
@@ -1320,7 +1312,9 @@ export class RunManager {
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id, note: routeNote(decision, grant) });
       await this.save(working);
-      if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.bindSession(working);
+      // Part of the launch, which holds the queue: nothing can save an older copy over it or delay it. A failed read is not
+      // a failed launch, and the periodic reconciliation still covers the run.
+      if (launched) await this.bindSession(working).catch(() => undefined);
     } catch (error) {
       const failures = working.createFailures?.key === key ? working.createFailures.count + 1 : 1;
       if (run.local?.policyId && phase === "agent") {
@@ -1339,6 +1333,7 @@ export class RunManager {
         error: working.gitPlan ? "Could not create the agent in its verified worktree." :
           clip(redactSecrets(error instanceof Error ? error.message : "Could not create the agent."), 300) }, "failed"));
     } finally {
+      if (launched) this.launching = undefined;
       launched?.();
     }
     return true;

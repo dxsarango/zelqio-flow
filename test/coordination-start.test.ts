@@ -59,7 +59,7 @@ describe("starting a managed coordination", () => {
     deliver: async () => ({ state: "no_changes" as const, sha: SHA }),
     retire: async () => false,
   } as unknown as GitDelivery;
-  const exhaustion = { active: vi.fn(async (): Promise<Record<string, number>> => ({})), clear: vi.fn(async () => undefined), mark: vi.fn(async () => undefined) };
+  const exhaustion = { active: vi.fn(async (): Promise<Record<string, number>> => ({})), peek: vi.fn(async (): Promise<Record<string, number>> => ({})), clear: vi.fn(async () => undefined), mark: vi.fn(async () => undefined) };
   const build = (overrides: { sessionWaitMs?: number } = {}) => new RunManager({
     ...overrides,
     port,
@@ -79,6 +79,8 @@ describe("starting a managed coordination", () => {
     repository = true;
     blocked = false;
     exhaustion.active.mockResolvedValue({});
+    exhaustion.active.mockClear();
+    exhaustion.peek.mockResolvedValue({});
     exhaustion.clear.mockClear();
   });
   afterEach(() => rm(directory, { recursive: true, force: true }));
@@ -145,8 +147,8 @@ describe("starting a managed coordination", () => {
     expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "blocked" });
   });
 
-  it("never clears a remembered provider limit while previewing", async () => {
-    exhaustion.active.mockResolvedValue({ alpha: 0 });
+  it("never clears or prunes a remembered provider limit while previewing", async () => {
+    exhaustion.peek.mockResolvedValue({ alpha: 0 });
     const preview = await new RunManager({
       port,
       store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
@@ -157,6 +159,8 @@ describe("starting a managed coordination", () => {
     }).previewCoordinator(WORK);
     expect(preview.coordinator).toMatchObject({ provider: "alpha" });
     expect(exhaustion.clear).not.toHaveBeenCalled();
+    // `active` drops expired records from the file.
+    expect(exhaustion.active).not.toHaveBeenCalled();
   });
 
   it("records the coordinator's session as part of the launch, without waiting for a tick", async () => {
@@ -166,11 +170,10 @@ describe("starting a managed coordination", () => {
     expect((await manager.authority(run.current!.agentId)).verdict).toEqual({ status: "authoritative", epoch: 1 });
   });
 
-  it("waits for the real session and never records the stand-in id", async () => {
+  it("has recorded the real session, never the stand-in id, by the time the launch ends", async () => {
     port.sessions = ["agent:agent-1", "agent:agent-1", "thread-9"];
     const manager = build();
     const run = await manager.submit(request);
-    await manager.sessionBound("agent-1");
     expect((await manager.list()).find(entry => entry.id === run.id)!.current!.sessionId).toBe("thread-9");
   });
 
@@ -201,21 +204,17 @@ describe("starting a managed coordination", () => {
     await second;
   });
 
-  it("writes the session between the manager's own operations, never during one", async () => {
-    port.sessions = ["agent:agent-1"];
+  it("records the session before any operation queued after the launch, however long that operation takes", async () => {
+    port.sessions = ["agent:agent-1", "thread-9"];
     const manager = build();
-    const run = await manager.submit(request);
-    const stored = async () => (await manager.list()).find(entry => entry.id === run.id)!.current!.sessionId;
+    const submitting = manager.submit(request);
     let release = () => {};
     const busy = manager.maintain(() => new Promise<void>(resolve => { release = resolve; }));
-    port.sessions = ["thread-9"];
-    // Longer than one poll: the provider has published the session and the operation is still running.
-    await new Promise(resolve => setTimeout(resolve, 700));
-    expect(await stored()).toBeUndefined();
+    await submitting;
+    await manager.sessionBound("agent-1");
+    expect((await manager.authority("agent-1")).verdict).toEqual({ status: "authoritative", epoch: 1 });
     release();
     await busy;
-    await manager.sessionBound("agent-1");
-    expect(await stored()).toBe("thread-9");
   });
 
   it("refuses a request key reused for another kind of work", async () => {
