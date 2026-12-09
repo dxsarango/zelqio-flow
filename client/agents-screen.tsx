@@ -254,9 +254,9 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   const focus = found?.coordination ?? visible.find(entry => entry.list.length)?.list[0];
   const focusView = found?.view ?? visible.find(entry => entry.list.length)?.view;
   // A selection outside the current filter does not narrow the summary to an empty project.
-  const summaryList = visible.find(entry => entry.view === focusView && entry.list.length)?.list ?? visible.find(entry => entry.list.length)?.list ?? [];
+  const summaryEntry = visible.find(entry => entry.view === focusView && entry.list.length) ?? visible.find(entry => entry.list.length);
   const graphTopology = graphMode === "summary"
-    ? summaryTopology(runs, summaryList, activity.data)
+    ? summaryTopology(runs, summaryEntry?.list ?? [], activity.data)
     : focus ? focusTopology(runs, focus, activity.data) : null;
   const empty = shownCount === 0 ? (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16, gap: 8 }}>
@@ -282,7 +282,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
               {tabButton(t("agentScreen.graphMode.summary"), graphMode === "summary", () => setGraphMode("summary"))}
             </View>
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}>
-              {graphMode === "focus" && focus ? label(focus.root) : t("agentScreen.summaryOf", { count: graphTopology.nodes.size, name: projectName(focusView?.key ?? null) })}</Text>
+              {graphMode === "focus" && focus ? label(focus.root) : t("agentScreen.summaryOf", { count: graphTopology.nodes.size, name: projectName((summaryEntry?.view ?? focusView)?.key ?? null) })}</Text>
           </View>
           <Graph topology={graphTopology} colors={colors} selected={selected} select={id => { select(id); if (graphMode === "summary") setGraphMode("focus"); }} label={label} />
         </View>
@@ -316,6 +316,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
         </View>
         <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
           {[t("agentScreen.snapshot", { date: dates.format(new Date(first.generatedAt)) }), t("agentScreen.loaded", { count: runs.length, total: first.total })].join(" · ")}</Text>
+        {query.isRefetchError ? <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.refreshFailed")}</Text> : null}
         {activity.isError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.activityUnavailable")}</Text> : null}
         <View style={{ flexDirection: panel ? "row" : "column", alignItems: panel ? "flex-start" : "stretch", gap: 16 }}>
           {body}
