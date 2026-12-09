@@ -374,11 +374,13 @@ function UtilizationView({ project, setProject, selection, changeSelection, colo
       <View style={{ padding: 12 }}><Button label={t("resources.retry")} onPress={() => void runs.refetch()} colors={colors} /></View></Panel> : null}
     {runs.data ? <>
       <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 12, marginBottom: 8 }}>{[
-        t("resourceView.coverage", { count: summary.runs, loaded: loaded.length, total }),
+        t("resourceView.coverage", { count: summary.runs, loaded: merged.length, total: Math.max(head.data?.total ?? total, merged.length) }),
         more || isFetchingNextPage ? t("resourceView.reading") : null,
         truncated ? t("resourceView.truncated", { count: loaded.length }) : null,
         t("resourceView.observedAt", { at: dates.format(new Date(now)) }),
       ].filter(Boolean).join(" · ")}</Text>
+      {head.isError ? <Panel colors={colors}><Line colors={colors}>{t("resourceView.headUnavailable")}</Line>
+        <View style={{ padding: 12 }}><Button label={t("resources.retry")} onPress={() => void head.refetch()} disabled={head.isFetching} colors={colors} /></View></Panel> : null}
       {summary.runs === 0 && !more ? <Panel colors={colors}><Line colors={colors}>{t("resourceView.noRuns")}</Line></Panel> : <>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
           <Tile label={t("resourceView.tile.runs")} value={summary.runs} colors={colors}
