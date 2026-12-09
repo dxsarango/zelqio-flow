@@ -36,6 +36,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   const read = useRpc(runsPageRpc);
   const readProjects = useRpc(projectsListRpc);
   const [operations, setOperations] = useState(false);
+  const [measured, setMeasured] = useState(0);
   const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [shown, setShown] = useState<ReadonlyMap<string, number>>(new Map());
   const query = useInfiniteQuery({
@@ -67,7 +68,8 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   const projectName = (key: string | null) => known.find(item => item.key === key)?.name || key?.split("/").filter(Boolean).at(-1) || null;
   const count = (view: typeof runViews[number]) => visibleGroups(groups, { ...filters, view, status: "", search: "", period: "all" }, now).length;
   const list = visibleGroups(groups, filters, now);
-  const mode = width ? layoutFor(width) : "intermediate";
+  const available = measured || width;
+  const mode = available ? layoutFor(available) : "intermediate";
   const wide = mode === "wide";
   const detailOnly = !wide && runId !== null;
   const set = (patch: Partial<RunFilters>) => setFilters({ ...filters, ...patch });
@@ -112,7 +114,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
       close={wide ? undefined : () => setRunId(null)} />
     : <Panel colors={colors}><Line colors={colors} muted>{t("runList.select")}</Line></Panel>;
   if (detailOnly) return inspector;
-  return <View style={{ gap: 8 }}>
+  return <View style={{ gap: 8 }} onLayout={event => setMeasured(event.nativeEvent.layout.width)}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", borderBottomWidth: 1, borderColor: colors.border }}>
       <Tabs items={runViews} value={filters.view} colors={colors} label={item => `${t(`runList.view.${item}`)} (${count(item)})`} onChange={view => set({ view })} />
       {filters.view === "history" ? <Tabs items={periods} value={filters.period} colors={colors} label={item => t(`runList.period.${item}`)} onChange={period => set({ period })} /> : null}
