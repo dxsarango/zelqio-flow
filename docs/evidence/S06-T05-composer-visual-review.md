@@ -46,3 +46,27 @@ El propietario aprobó visualmente el indicador (icono, ubicación, desplegable 
 | Borrador con orquestación desactivada | Zelqio · Off | Zelqio · Desactivado |
 
 «Vinculada» y «sin confirmar» comparten etiqueta compacta; el desplegable conserva su explicación distinta.
+
+## Píldora del Composer (PR #191, Paseo 0.20.2)
+
+En una conversación, el indicador pasa de la fila de controles a una píldora nativa sobre el Composer (`addComposerPillItem`). El control de conversaciones nuevas sigue en la fila de controles (Features).
+
+- **Aprobado por el propietario:** diseño visual de la píldora y variante compacta con solo el icono de Zelqio y el estado. Paseo limita la píldora a 160 px y `Zelqio · <estado>` se truncaba. Se conservan posición, tamaños, colores, popover, solo lectura y ocultación en conversaciones no gestionadas.
+- **Ajuste posterior pedido por el propietario:**
+  - Los motivos técnicos de autoridad se muestran como descripciones traducidas (EN/ES).
+  - El identificador original se conserva debajo para diagnóstico (`Code: no_session_binding` / `Código: no_session_binding`).
+  - Un código que el cliente no conoce se muestra tal cual.
+  - Los nueve motivos de `server/coordinator-authority.ts` están ligados por tipo a la lista del cliente.
+- **Observado** en Chrome sin interfaz sobre un daemon 0.20.2 aislado con proveedores fixture:
+  - los siete estados en escritorio oscuro;
+  - popover en tema claro y oscuro, en inglés y español;
+  - ventana estrecha de 390 px, donde el popover pasa a hoja inferior;
+  - navegación del botón a la pantalla de Zelqio Flow;
+  - píldora oculta en la conversación no gestionada;
+  - control del borrador sin cambios.
+- **Observado en aislamiento:** tras recargar el plugin, un run activo pasó a `unverified/no_session_binding` y la píldora mostró «Sin confirmar». Es comportamiento del runtime; no se investiga en este cambio.
+
+### Pendiente, no validado
+
+- Dispositivo móvil real (iOS/Android) y la app de escritorio real con la píldora.
+- Temas personalizados de Paseo.

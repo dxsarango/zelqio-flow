@@ -38,6 +38,7 @@ function SessionDetail({ agentId, theme, close, openScreen }: PluginComposerPill
     <View style={{ gap: 8, padding: 12, maxWidth: 360 }}>
       <Text accessibilityRole="header" style={{ color: toneColor(view.tone, colors), fontSize: 14, fontWeight: "600" }}>{view.label}</Text>
       {view.detail.map(line => <Text key={line} style={{ color: colors.foreground, fontSize: 13 }}>{line}</Text>)}
+      {view.code ? <Text selectable style={{ color: colors.foregroundMuted, fontSize: 11 }}>{view.code}</Text> : null}
       <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("session.readOnly")}</Text>
       <Pressable accessibilityRole="button" onPress={() => { close(); openScreen({ screenId: "status" }); }}
         style={{ alignSelf: "flex-start", minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 6 }}>

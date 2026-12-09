@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resources } from "../client/resources";
-import { sessionStateKeys } from "../client/session-view";
+import { knownReasons, reasonKey, sessionStateKeys, type KnownReason } from "../client/session-view";
+import type { AuthorityVerdict } from "../server/coordinator-authority";
 import { deriveSessionState, type SessionState } from "../shared/session-state";
 import type { RunStatus } from "../shared/runs";
 
@@ -57,5 +58,24 @@ describe("composer session pill state", () => {
       expect(typeof resolve(language, "readOnly")).toBe("string");
       expect(typeof resolve(language, "open")).toBe("string");
     }
+  });
+
+  it("describes every authority reason the server reports in English and Spanish, and leaves unknown codes as they are", () => {
+    // Fails the typecheck when the server adds or removes a reason without updating the client list.
+    type ServerReason = Extract<AuthorityVerdict, { reason: string }>["reason"];
+    const same: [KnownReason] extends [ServerReason] ? ([ServerReason] extends [KnownReason] ? true : false) : false = true;
+    expect(same).toBe(true);
+    expect(new Set(knownReasons).size).toBe(knownReasons.length);
+    for (const language of ["en", "es"] as const) {
+      for (const reason of knownReasons) {
+        const text = resolve(language, `reasons.${reason}`);
+        expect(typeof text).toBe("string");
+        expect(text).not.toContain("_");
+      }
+      expect(resolve(language, "reasonCode")).toContain("{{code}}");
+    }
+    expect(reasonKey("no_session_binding")).toBe("no_session_binding");
+    expect(reasonKey("something_new")).toBeNull();
+    expect(reasonKey(null)).toBeNull();
   });
 });

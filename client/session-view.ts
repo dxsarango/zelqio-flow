@@ -50,3 +50,15 @@ export function sessionStateKeys(input: {
     case "linked": return { shown, label: "linked", short: "short.unconfirmed", tone: toneOf[state.authority] };
   }
 }
+
+/** The authority reasons the server reports (server/coordinator-authority.ts), each with a translated description. */
+export const knownReasons = [
+  "no_lease", "invalid_lease", "lease_expired", "no_session_binding", "other_agent", "newer_epoch",
+  "provider_switched", "model_switched", "session_replaced",
+] as const;
+export type KnownReason = typeof knownReasons[number];
+
+/** A reason with a description, or null: an unknown code is shown as it is rather than guessed. */
+export function reasonKey(reason: string | null): KnownReason | null {
+  return reason !== null && (knownReasons as readonly string[]).includes(reason) ? reason as KnownReason : null;
+}

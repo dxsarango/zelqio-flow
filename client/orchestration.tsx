@@ -7,7 +7,7 @@ import { Text } from "react-native";
 import { draftOrchestration, draftPreference, orchestrationMetadataPatch, type DraftOrchestration } from "../shared/orchestration";
 import { unwrapResult } from "../shared/rpc";
 import { managedRunId, sessionStateRpc, type SessionState } from "../shared/session-state";
-import { sessionStateKeys, type SessionTone } from "./session-view";
+import { reasonKey, sessionStateKeys, type SessionTone } from "./session-view";
 import { zelqioMark } from "./brand";
 import { messages } from "./translations";
 
@@ -30,6 +30,8 @@ export interface SessionView {
   short: string;
   tone: SessionTone;
   detail: string[];
+  /** The technical reason code, kept for diagnosis. */
+  code: string | null;
 }
 
 export function useSessionView(metadata: Readonly<Record<string, unknown>>): SessionView {
@@ -53,9 +55,13 @@ export function useSessionView(metadata: Readonly<Record<string, unknown>>): Ses
   const detail = [
     state?.provider && state.model ? `${state.provider} · ${state.model}` : state?.model ?? null,
     state?.epoch !== null && state?.epoch !== undefined ? t("session.epoch", { epoch: String(state.epoch) }) : null,
-    state?.reason ?? null,
   ].filter((entry): entry is string => !!entry);
-  return { shown: keys.shown, label, short, tone: keys.tone, detail };
+  // A known reason reads as a translated description and keeps its code for diagnosis; an unknown one shows the code.
+  const reason = state?.reason ?? null;
+  const known = reasonKey(reason);
+  if (known) detail.push(t(`session.reasons.${known}`));
+  const code = reason === null ? null : known ? t("session.reasonCode", { code: reason }) : reason;
+  return { shown: keys.shown, label, short, tone: keys.tone, detail, code };
 }
 
 export function toneColor(tone: SessionTone, colors: PluginComposerItemProps["theme"]["colors"]): string {
