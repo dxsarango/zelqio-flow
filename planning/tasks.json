@@ -2768,6 +2768,15 @@
           "date": "2026-12-09",
           "notes": "Diagnóstico confirmado: el run adoptado terminó con el primer turno y los turnos posteriores no tienen run (sin admisión por turno; los terminales no se reabren). Nuevo RPC flow.sessions de solo lectura muestra conversaciones Automatic trabajando sin run, con autoridad sin confirmar. Alertas separadas en pendientes y anteriores (más de 7 días, resolución no registrada), visibles y sin marcar como resueltas. Delivered unificado entre cabecera y proyecto. Una revisión independiente NO APTA (panel oculto sin runs, lista incompleta sin aviso, alerta antigua fuera de Activas, texto de enrutamiento) corregida y re-revisada: APTA en 10443c7. Detalle en docs/evidence/S08-T04-linked-sessions-alerts.md.",
           "limitations": "Sin captura en un host real. La admisión por turno y el sellado de autoridad dependen de #183 / PASEO-C01. El reconocimiento manual de alertas no se implementa: requeriría escribir en el registro del run."
+        },
+        {
+          "kind": "manual",
+          "command": "Validación del propietario en uso real (Pigxel) de la corrección #200",
+          "result": "PASS",
+          "sha": "74febc4fcbe13f988c36be2a894fc6cc555cc6a6",
+          "date": "2026-12-09",
+          "notes": "Automatic eligió DeepSeek; terminó el primer run; el propietario envió tareas en la misma conversación y cambió a mano a GPT-Terra. La conversación apareció en el panel de sesiones activas de Overview, Runs y Agents y desapareció al terminar el trabajo. No requiere otra iteración visual.",
+          "limitations": "Validado en un escenario real; sin captura archivada."
         }
       ],
       "owner": "orchestrator",
@@ -3825,6 +3834,15 @@
           "date": "2026-12-08",
           "notes": "SDK 0.20.2 aditivo; AgentToolContext sin cambios, así que B1 persiste. Desde 0.20.0 un nombre de rama como base de worktree se resuelve primero contra la rama remota y la rama local puede moverse tras planificar: Zelqio fija el SHA exacto de la base (baseBranch y refName = baseSha), que Paseo acepta como base, y attach sigue rechazando un HEAD distinto de baseSha. worktree-base.mjs comprueba en 0.20.2 que el worktree nace del SHA capturado aunque la rama local avance después (PASS). Integración de los candidatos en 0.20.2 aislado: S1-S8 8/8 y D1-D7 7/7; S7 falló una vez (comprobaciones no verificadas) y no se reprodujo. Permisos: las comprobaciones de llamante de Paseo solo aplican a herramientas MCP; agents.create del SDK de plugins no las atraviesa. addComposerPillItem cubre la píldora de sesión (#191). Ver docs/evidence/S11-paseo-0.20.2-compatibility.md.",
           "limitations": "Proveedores sintéticos; sin validación real nueva. S7 intermitente una vez. La instalación habitual no se ha actualizado en esta iteración."
+        },
+        {
+          "kind": "change",
+          "command": "Lectura del estado real y revisión de código/evidencias de S05, S06, S07 y S11 para fijar el camino de coordinación supervisada; docs/evidence/S11-T08-supervised-coordination.md",
+          "result": "PASS",
+          "sha": "",
+          "date": "2026-12-09",
+          "notes": "Camino soportado con interfaz: Automatic al crear, coordinación dentro del primer turno (run raíz vivo con autoridad). La conversación de desarrollo actual está vinculada con autoridad no verificada (lease vencido, run terminal) y no delegó nunca mediante Zelqio. runs.submit no tiene interfaz. El routing nativo trata toda raíz Automatic como developer (gratuito); el coordinador fuerte se elige a mano. Enrutado económico ya configurado: revisión, QA y documentación primero en modelos gratuitos.",
+          "limitations": "Sin validación real en 0.20.2 de delegación ni de revisión independiente (sintética en 0.20.2, real en 0.18.1). Sin coordinación en turnos posteriores: depende de PASEO-C01 / #183 (congelado). Escenario real pendiente de ejecución por el propietario."
         }
       ],
       "owner": "orchestrator",
