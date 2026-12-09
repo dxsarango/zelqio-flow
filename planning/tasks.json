@@ -2732,11 +2732,29 @@
           "date": "2026-12-08",
           "notes": "El propietario validó visualmente y aprobó Agents y Resources v1.1, y comprobó los ocho checks remotos favorables sobre los SHA revisados. Las siguientes iteraciones se decidirán tras usarlos con datos reales; sin más ajustes visuales en esta iteración.",
           "limitations": "Validación sobre datos sintéticos aislados; pendiente el uso con datos reales en la instalación habitual. Aprobación local no verificada como identidad."
+        },
+        {
+          "kind": "change",
+          "command": "PR #195 (Overview y Runs v1.1), revisión v1.1 del handoff S08-T04; typecheck, lint y 1215 tests con 4 workers, y CI en el SHA revisado",
+          "result": "PASS",
+          "sha": "13c95d464ee52d9e3d0a9b053fdfdacb5c1fb165",
+          "date": "2026-12-09",
+          "notes": "Overview: situación general y atención operativa (atención, en curso, en espera con hora de reanudación, resultados recientes, resumen por proyecto, accesos a Runs, Agents y Resources y estado vacío útil); conteos excluyentes sobre las 100 ejecuciones más recientes, indicado en pantalla; un fallo de lectura nunca se presenta como «todo en orden». Runs: vistas Activas e Historial, periodo, búsqueda, filtros de proyecto y estado, coordinaciones agrupadas, paginación progresiva e inspector contextual (resultado, eventos, agentes, entrega con evidencia y enlace seguro a la PR) con el motivo de fallos y esperas; las acciones de ejecución existentes siguen accesibles; sin acciones nuevas ni cambios de runtime. Los avisos de seguimiento pendiente y de fallos pasados se distinguen en el estado vacío de Activas. Primera revisión independiente NO APTA en 8911ef9 por tres bloqueos (lectura de lista que ocultaba el inspector y las acciones, carrera al cargar anteriores, datos obsoletos del inspector sin aviso); corregidos y re-revisados: APTA en 13c95d4. test/store.test.ts falló una vez en una ejecución paralela completa y pasó 29/29 tres veces en aislado, sin cambios en server/: sensible a la carga, no una regresión. Evidencia: docs/evidence/S08-T04-overview-runs-v1-1.md.",
+          "limitations": "Resultados en texto plano sin renderizador Markdown; Overview lee solo las 100 ejecuciones más recientes; búsqueda, periodo y agrupación actúan sobre lo cargado; las páginas cargadas se conservan en memoria durante la sesión; un ciclo de padres puede separar un descendiente; tras un primer fallo de lista, el reintento oculta el inspector hasta que termina (pendiente). Observado en daemon Paseo 0.20.2 aislado con proveedores de prueba (3 proyectos, 176 ejecuciones, estado vacío); no validado en dispositivos móviles reales ni con datos reales."
+        },
+        {
+          "kind": "approval",
+          "command": "Revisión visual del propietario de Overview y Runs v1.1 sobre las capturas presentadas",
+          "result": "PASS",
+          "sha": "13c95d464ee52d9e3d0a9b053fdfdacb5c1fb165",
+          "date": "2026-12-09",
+          "notes": "El propietario aprobó visualmente Overview y Runs v1.1 conforme a las capturas, conservando distribución, densidad, agrupaciones, filtros e inspector, y pidió comprobar solo la coherencia entre Needs attention y el mensaje de Activas vacío (corregida). Las siguientes mejoras se decidirán con el uso real.",
+          "limitations": "Validación sobre datos sintéticos aislados; pendiente el uso con datos reales en la instalación habitual. Aprobación local no verificada como identidad."
         }
       ],
       "owner": "orchestrator",
-      "branch": "feat/resources-v1-1",
-      "pr": 193,
+      "branch": "feat/overview-v1-1",
+      "pr": 195,
       "blockers": []
     },
     {
