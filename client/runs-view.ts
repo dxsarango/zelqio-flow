@@ -1,5 +1,5 @@
 import type { RunSummary } from "../shared/run-views";
-import { isOpen, needsAttention } from "./run-attention";
+import { attentionClass, isOpen } from "./run-attention";
 
 export const runViews = ["active", "history"] as const;
 export type RunView = typeof runViews[number];
@@ -24,7 +24,7 @@ export interface RunGroup {
 const newest = (a: RunSummary, b: RunSummary) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1);
 
 /** Groups delegated runs under their coordinator. A run whose parent is not loaded stands as its own root: nothing is invented. */
-export function groupRuns(runs: readonly RunSummary[]): RunGroup[] {
+export function groupRuns(runs: readonly RunSummary[], now: number): RunGroup[] {
   const ids = new Set(runs.map(run => run.id));
   const children = new Map<string, RunSummary[]>();
   const roots: RunSummary[] = [];
@@ -49,8 +49,8 @@ export function groupRuns(runs: readonly RunSummary[]): RunGroup[] {
     groups.push({
       root, members,
       updatedAt: Math.max(...members.map(item => item.run.updatedAt)),
-      active: members.some(item => isOpen(item.run) || (item.run.status !== "delivered" && item.run.status !== "cancelled" && needsAttention(item.run))),
-      attention: members.some(item => needsAttention(item.run)),
+      active: members.some(item => isOpen(item.run) || (item.run.status !== "delivered" && attentionClass(item.run, now) === "pending")),
+      attention: members.some(item => attentionClass(item.run, now) === "pending"),
     });
   }
   return groups.sort((a, b) => b.updatedAt - a.updatedAt || (a.root.id < b.root.id ? -1 : 1));

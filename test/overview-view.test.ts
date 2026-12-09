@@ -22,11 +22,27 @@ describe("overview", () => {
       run("h", { status: "delivered" }),
       run("i", { status: "cancelled" }),
     ], now);
-    expect(data.counts).toEqual({ attention: 3, running: 1, waiting: 1, queued: 1, delivered: 1 });
+    expect(data.counts).toEqual({ attention: 3, running: 1, waiting: 1, queued: 1, delivered: 2, past: 1 });
     expect(data.attention.map(item => item.id)).toEqual(["e", "a", "g"]);
-    expect(data.recent.map(item => item.id).sort()).toEqual(["f", "h", "i"]);
-    const total = data.counts.attention + data.counts.running + data.counts.waiting + data.counts.queued + data.recent.length;
+    expect(data.past.map(item => item.id)).toEqual(["f"]);
+    expect(data.recent.map(item => item.id).sort()).toEqual(["h", "i"]);
+    const total = data.counts.attention + data.counts.running + data.counts.waiting + data.counts.queued + data.past.length + data.recent.length;
     expect(total).toBe(9);
+  });
+
+  it("counts a delivery with a follow-up flag as delivered in the header and in its project", () => {
+    const review = { state: "manual", reason: "Manual delivery from the main checkout", sha: null, prUrl: null, iteration: null, fix: null, approval: null } as const;
+    const data = summarizeOverview([run("a", { status: "delivered", attention: true, delivery: review })], now);
+    expect(data.counts.delivered).toBe(1);
+    expect(data.projects[0]!.delivered).toBe(1);
+  });
+
+  it("keeps an old failure visible as an earlier result instead of hiding or resolving it", () => {
+    const data = summarizeOverview([run("old", { status: "failed", attention: true, updatedAt: now - 10 * day }), run("new", { status: "failed", attention: true })], now);
+    expect(data.attention.map(item => item.id)).toEqual(["new"]);
+    expect(data.past.map(item => item.id)).toEqual(["old"]);
+    expect(data.counts.delivered).toBe(0);
+    expect(data.projects[0]!.attention).toBe(1);
   });
 
   it("summarizes projects with the busiest first", () => {

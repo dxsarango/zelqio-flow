@@ -1,5 +1,6 @@
 import type { ActivityData } from "../shared/activity";
 import type { RunSummary } from "../shared/run-views";
+import { attentionClass } from "./run-attention";
 
 type ActivityRun = ActivityData["runs"][number];
 
@@ -22,6 +23,8 @@ export interface TopologyNode {
   model: string | null;
   agentId: string | null;
   attention: boolean;
+  /** A finished run flagged long ago with no recorded resolution: kept visible, but not a pending intervention. */
+  past: boolean;
   stalled: boolean;
   lastEvent: ActivityRun["lastEvent"];
   /** Whether activity data was found for this run. Without it the flags above are not known. */
@@ -36,13 +39,14 @@ export interface Topology {
   depth: ReadonlyMap<string, number>;
 }
 
-export function buildTopology(runs: readonly RunSummary[], activity: ActivityData | undefined): Topology {
+export function buildTopology(runs: readonly RunSummary[], activity: ActivityData | undefined, now?: number): Topology {
   const known = new Set(runs.map(run => run.id));
   const seen = new Map((activity?.runs ?? []).map(run => [run.id, run]));
   const nodes = new Map<string, TopologyNode>();
   for (const run of runs) {
     const observed = seen.get(run.id);
     const parentId = run.parentRunId && run.parentRunId !== run.id ? run.parentRunId : null;
+    const past = now !== undefined && attentionClass(run, now) === "past";
     const dependsOn = (observed?.dependsOn ?? []).filter(id => id !== run.id);
     nodes.set(run.id, {
       id: run.id, title: run.title, role: run.role, status: run.status, parentId: parentId && known.has(parentId) ? parentId : null,
@@ -50,7 +54,7 @@ export function buildTopology(runs: readonly RunSummary[], activity: ActivityDat
       dependsOn: dependsOn.filter(id => known.has(id)), dependsOnMissing: dependsOn.filter(id => !known.has(id)),
       attempts: run.attempts, reassignments: run.history.reassigned ?? 0,
       provider: run.current?.provider ?? null, model: run.current?.model ?? null, agentId: run.current?.agentId ?? null,
-      attention: observed?.attention ?? run.attention, stalled: observed?.stalled ?? run.stalled,
+      attention: !past && (observed?.attention ?? run.attention), past, stalled: observed?.stalled ?? run.stalled,
       lastEvent: observed?.lastEvent ?? null, observed: observed !== undefined,
     });
   }

@@ -27,4 +27,23 @@ export function attentionMessage(run: RunSummary) {
   return run.outcome?.state === "needs_review" ? "flow.outcomeReview" : "flow.actionNeeded";
 }
 
+export const recentWindowMs = 7 * 86_400_000;
+export const isTerminal = (run: Pick<RunSummary, "status">) => run.status === "delivered" || run.status === "failed" || run.status === "cancelled";
+
+/**
+ * `pending`: a person has something to do now: open work that needs a look, or a finished run whose follow-up is recent.
+ * `past`: an older finished run that ended in failure or with a follow-up. Zelqio keeps no record that it was resolved, so it
+ * stays visible and counted, but it is not presented as a pending intervention. Nothing is hidden or marked resolved.
+ */
+export type AttentionClass = "pending" | "past";
+
+export function attentionClass(run: RunSummary, now: number): AttentionClass | null {
+  if (run.status === "cancelled") return null;
+  if (!(needsAttention(run) || run.status === "failed")) return null;
+  if (!isTerminal(run)) return "pending";
+  return run.updatedAt >= now - recentWindowMs ? "pending" : "past";
+}
+
+export const deliveredRecently = (run: RunSummary, now: number) => run.status === "delivered" && run.updatedAt >= now - recentWindowMs;
+
 export const isOpen = (run: RunSummary) => run.status === "running" || run.status === "waiting_quota" || run.status === "queued";

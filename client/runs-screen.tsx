@@ -10,10 +10,10 @@ import { unwrapResult } from "../shared/rpc";
 import { runStatus } from "../shared/runs";
 import { layoutFor } from "./agent-topology";
 import { dateFormatter } from "./format";
+import { LinkedSessionsPanel } from "./linked-sessions-panel";
 import { Button, Line, Panel, RunRow, Tabs, type Colors } from "./flow-ui";
 import { RunInspector } from "./run-inspector";
-import { attentionMessage, needsAttention } from "./run-attention";
-import { listedForAttention } from "./overview-view";
+import { attentionClass, attentionMessage, needsAttention } from "./run-attention";
 import { groupRuns, periods, runViews, visibleGroups, type RunFilters } from "./runs-view";
 import { RunsSection } from "./status";
 import { messages } from "./translations";
@@ -50,7 +50,8 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   });
   const projects = useQuery({ queryKey: ["zelqio.flow.projects"], queryFn: async () => unwrapResult(await readProjects({})), retry: false });
   const runs = useMemo(() => query.data?.pages.flatMap(page => page.items) ?? [], [query.data]);
-  const groups = useMemo(() => groupRuns(runs), [runs]);
+  const generatedAt = query.data?.pages[0]?.generatedAt ?? 0;
+  const groups = useMemo(() => groupRuns(runs, generatedAt), [runs, generatedAt]);
   const titles = useMemo(() => new Map(runs.map(run => [run.id, run.title || `${run.role} · ${run.id.slice(0, 8)}`])), [runs]);
   const dates = dateFormatter(locale, "short");
   const available = measured || width;
@@ -80,16 +81,17 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   const projectName = (key: string | null) => known.find(item => item.key === key)?.name || key?.split("/").filter(Boolean).at(-1) || null;
   const count = (view: typeof runViews[number]) => visibleGroups(groups, { ...filters, view, status: "", search: "", period: "all" }, now).length;
   const list = visibleGroups(groups, filters, now);
-  const pending = runs.filter(run => run.status !== "cancelled" && needsAttention(run)).length;
-  const failedBefore = runs.filter(run => run.status === "failed" && !needsAttention(run) && listedForAttention(run, now)).length;
+  const pending = runs.filter(run => attentionClass(run, now) === "pending").length;
+  const pastCount = runs.filter(run => attentionClass(run, now) === "past").length;
   const detailOnly = !wide && runId !== null;
   const set = (patch: Partial<RunFilters>) => setFilters({ ...filters, ...patch });
   const limit = shown.get(filters.view) ?? pageOfGroups;
   const filtered = filters.search.trim() !== "" || filters.status !== "" || (filters.view === "history" && filters.period !== "all");
   const note = (run: typeof runs[number]) => {
     if (run.status === "waiting_quota" && run.resumeAt) return t("runs.waitingUntil", { at: dates.format(new Date(run.resumeAt)) });
-    if (run.status !== "delivered" && run.status !== "cancelled" && needsAttention(run)) return t(attentionMessage(run));
-    if (run.status === "delivered" && needsAttention(run)) return t(attentionMessage(run));
+    const kind = attentionClass(run, now);
+    if (kind === "past") return t("runList.past");
+    if (kind === "pending" && needsAttention(run)) return t(attentionMessage(run));
     return undefined;
   };
   const rows = list.slice(0, limit).map(group => {
@@ -115,7 +117,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
       {first.total === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runs.empty")}</Text> : null}
       {first.total > 0 && !filtered && filters.view === "active" ? <>
         {pending > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyPending", { count: pending })}</Text> : null}
-        {failedBefore > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyFailed", { count: failedBefore })}</Text> : null}
+        {pastCount > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyPast", { count: pastCount })}</Text> : null}
         <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyActiveHint", { count: count("history") })}</Text>
         {query.hasNextPage ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyMore")}</Text> : null}
       </> : null}
@@ -127,6 +129,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   ) : null;
   if (detailOnly) return inspector;
   return <View style={{ gap: 8 }} onLayout={event => setMeasured(event.nativeEvent.layout.width)}>
+    <LinkedSessionsPanel colors={colors} project={project} />
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", borderBottomWidth: 1, borderColor: colors.border }}>
       <Tabs items={runViews} value={filters.view} colors={colors} label={item => `${t(`runList.view.${item}`)} (${count(item)})`} onChange={view => set({ view })} />
       {filters.view === "history" ? <Tabs items={periods} value={filters.period} colors={colors} label={item => t(`runList.period.${item}`)} onChange={period => set({ period })} /> : null}

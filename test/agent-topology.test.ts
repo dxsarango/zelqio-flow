@@ -28,6 +28,16 @@ function expectClear(graph: Graph) {
 }
 
 describe("agent topology", () => {
+  it("keeps an old finished failure as an earlier result without presenting it as pending", () => {
+    const now = 20 * 86_400_000;
+    const old = run("old", { status: "failed", attention: true, updatedAt: now - 10 * 86_400_000 });
+    const recent = run("recent", { status: "failed", attention: true, updatedAt: now - 1000 });
+    const topology = buildTopology([old, recent], undefined, now);
+    expect([topology.nodes.get("old")!.attention, topology.nodes.get("old")!.past]).toEqual([false, true]);
+    expect([topology.nodes.get("recent")!.attention, topology.nodes.get("recent")!.past]).toEqual([true, false]);
+    expect(buildTopology([old], undefined).nodes.get("old")!.attention).toBe(true);
+  });
+
   const runs = [run("root"), run("a", { parentRunId: "root" }), run("b", { parentRunId: "root", history: { reassigned: 2 }, attempts: 3 }), run("c", { parentRunId: "a" })];
   const activity = act([{ id: "root" }, { id: "a" }, { id: "b", dependsOn: ["a"], stalled: true }, { id: "c", dependsOn: ["gone"] }]);
 
