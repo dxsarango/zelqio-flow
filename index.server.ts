@@ -32,6 +32,8 @@ import { deliveriesDecideRpc, localRunsDecideRpc, localRunsProposeRpc, runsCance
 import { projectsListRpc, stateDeleteRpc, stateExportRpc, statePurgeRpc } from "./shared/local-state";
 import { statusRpc } from "./shared/status";
 import { powerCancelSuspendRpc, powerStateRpc, type PowerState } from "./shared/power";
+import { linkedSessionsRpc } from "./shared/linked-sessions";
+import { buildLinkedSessions, type NativeAgentView } from "./server/linked-sessions";
 import { usageListRpc } from "./shared/usage";
 import { routingPreviewRpc } from "./shared/routing-preview";
 import { modelFundingOf } from "./shared/settings";
@@ -267,6 +269,34 @@ export default function contribute(server: PluginServerContext) {
   // Read-only and side-effect free: the composer indicator must not tick, reconcile or advance a lease just by being open.
   handleZelqio(server, sessionStateRpc, input => runs.sessionState(input.runId));
   const readFlowRuns = async () => (await runStore.snapshot()).runs;
+  // Read-only view of native conversations that carry the Automatic intent and are working without a live run. It starts no
+  // runtime, adopts nothing and writes nothing: the same snapshot freshness as the other Flow reads.
+  handleZelqio(server, linkedSessionsRpc, async (_input, { paseo }) => {
+    const agents: NativeAgentView[] = [];
+    let complete = true;
+    try {
+      let cursor: string | undefined;
+      for (let page = 0; page < 3; page += 1) {
+        const result = await paseo.agents.list({ filter: { includeBackground: false }, page: { limit: 100, cursor } });
+        for (const { agent } of result.entries) {
+          const stamp = (value: unknown) => typeof value === "string" ? Date.parse(value) || null : null;
+          agents.push({
+            id: agent.id, status: String(agent.status), cwd: agent.cwd ?? "", title: typeof agent.title === "string" ? agent.title : null,
+            provider: typeof agent.provider === "string" ? agent.provider : null, model: typeof agent.model === "string" ? agent.model : null,
+            updatedAt: stamp(agent.updatedAt), turnStartedAt: stamp(agent.activeTurn?.startedAt), pendingPermissions: agent.pendingPermissions?.length ?? 0,
+            archived: Boolean(agent.archivedAt), parentAgentId: agent.labels?.["paseo.parent-agent-id"] ?? null,
+            metadata: agent.metadata ?? {},
+          });
+        }
+        if (!result.pageInfo.hasMore) break;
+        cursor = result.pageInfo.nextCursor ?? undefined;
+        if (!cursor || page === 2) { complete = false; break; }
+      }
+    } catch {
+      complete = false;
+    }
+    return buildLinkedSessions(agents, await readFlowRuns(), Date.now(), complete);
+  });
   handleZelqio(server, flowConnectionRpc, async () => ({ connected: runtimeConnected }));
   handleZelqio(server, flowConnectRpc, async (_input, { paseo }) => {
     await fresh(paseo);

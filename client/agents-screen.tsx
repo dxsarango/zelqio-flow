@@ -7,6 +7,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { dateFormatter } from "./format";
+import { LinkedSessionsPanel } from "./linked-sessions-panel";
 import {
   fitNodeWidth, graphColumns, layoutFor, layoutGraph, pathSegments, relationsOf, statusTone, treeRows,
   type Tone, type Topology, type TopologyNode, type TreeRow,
@@ -98,7 +99,8 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   });
   const projects = useQuery({ queryKey: ["zelqio.flow.projects"], queryFn: async () => unwrapResult(await readProjects({})), retry: false });
   const runs = useMemo(() => query.data?.pages.flatMap(page => page.items) ?? [], [query.data]);
-  const views = useMemo(() => projectViews(runs, activity.data), [runs, activity.data]);
+  const snapshotAt = query.data?.pages[0]?.generatedAt;
+  const views = useMemo(() => projectViews(runs, activity.data, snapshotAt), [runs, activity.data, snapshotAt]);
   if (query.isPending) return <SettingsSection title=""><SettingsRow label={t("state.loading")} /></SettingsSection>;
   if (query.isError && !query.data) return <SettingsSection title=""><SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /></SettingsSection>;
   if (!query.data) return null;
@@ -129,6 +131,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
     const out: Array<{ text: string; tone: Tone }> = [];
     if (item.stalled) out.push({ text: t("agentScreen.flag.stalled"), tone: "waiting" });
     if (item.attention) out.push({ text: t("agentScreen.flag.attention"), tone: "danger" });
+    if (item.past) out.push({ text: t("agentScreen.flag.past"), tone: "neutral" });
     if (item.attempts > 1) out.push({ text: t("agentScreen.flag.retried"), tone: "neutral" });
     if (item.parentMissing) out.push({ text: t("agentScreen.parentUnavailable"), tone: "neutral" });
     return out;
@@ -256,8 +259,8 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   // A selection outside the current filter does not narrow the summary to an empty project.
   const summaryEntry = visible.find(entry => entry.view === focusView && entry.list.length) ?? visible.find(entry => entry.list.length);
   const graphTopology = graphMode === "summary"
-    ? summaryTopology(runs, summaryEntry?.list ?? [], activity.data)
-    : focus ? focusTopology(runs, focus, activity.data) : null;
+    ? summaryTopology(runs, summaryEntry?.list ?? [], activity.data, now)
+    : focus ? focusTopology(runs, focus, activity.data, now) : null;
   const empty = shownCount === 0 ? (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16, gap: 8 }}>
       <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
@@ -317,6 +320,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
         <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
           {[t("agentScreen.snapshot", { date: dates.format(new Date(first.generatedAt)) }), t("agentScreen.loaded", { count: runs.length, total: first.total })].join(" · ")}</Text>
         {query.isRefetchError ? <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.refreshFailed")}</Text> : null}
+        <LinkedSessionsPanel colors={colors} project={project} />
         {activity.isError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.activityUnavailable")}</Text> : null}
         <View style={{ flexDirection: panel ? "row" : "column", alignItems: panel ? "flex-start" : "stretch", gap: 16 }}>
           {body}

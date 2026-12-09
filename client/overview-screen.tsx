@@ -8,6 +8,7 @@ import { unwrapResult } from "../shared/rpc";
 import type { RunSummary } from "../shared/run-views";
 import { dateFormatter } from "./format";
 import { Button, Line, Panel, RunRow, Stat, Tag, type Colors } from "./flow-ui";
+import { LinkedSessionsPanel } from "./linked-sessions-panel";
 import { summarizeOverview } from "./overview-view";
 import { attentionMessage } from "./run-attention";
 import { useZelqioSettings } from "./settings-common";
@@ -97,9 +98,14 @@ export function OverviewScreen({ colors, compact, project, setProject, openRun, 
         <View style={{ flexDirection: compact ? "column" : "row", gap: 12, alignItems: "flex-start" }}>
           <View style={{ flex: 1, minWidth: 0, alignSelf: "stretch" }}>
             {section(t("flow.attention"), data.attention, run => t(attentionMessage(run) === "flow.actionNeeded" && run.status === "failed" ? "overview.failed" : attentionMessage(run)), runs.isError ? t("overview.stateUnknown") : t("overview.noAttention"))}
+            <LinkedSessionsPanel colors={colors} project={project} />
             {section(t("flow.current"), data.running, () => undefined)}
             {section(t("overview.waiting"), data.waiting, waitNote, t("overview.noWaiting"))}
             {section(t("overview.recent"), data.recent, () => undefined)}
+            {data.past.length ? <>
+              {section(t("overview.past"), data.past, () => t("runList.past"))}
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11, marginTop: -8, marginBottom: 12 }}>{t("overview.pastHint")}</Text>
+            </> : null}
           </View>
           <View style={compact ? { alignSelf: "stretch" } : { width: 300 }}>
             <Panel title={t("overview.projects")} colors={colors}>

@@ -36,7 +36,7 @@ export interface ProjectView {
 }
 
 /** Groups the loaded runs by project and, within each project, by coordination, most recently updated first. */
-export function projectViews(runs: readonly RunSummary[], activity: ActivityData | undefined): ProjectView[] {
+export function projectViews(runs: readonly RunSummary[], activity: ActivityData | undefined, now?: number): ProjectView[] {
   const byProject = new Map<string | null, RunSummary[]>();
   for (const run of runs) {
     const group = byProject.get(run.projectKey) ?? [];
@@ -45,7 +45,7 @@ export function projectViews(runs: readonly RunSummary[], activity: ActivityData
   }
   const updated = new Map(runs.map(run => [run.id, run.updatedAt]));
   const views = [...byProject].map(([key, group]) => {
-    const topology = buildTopology(group, activity);
+    const topology = buildTopology(group, activity, now);
     return { key, topology, coordinations: coordinationsOf(topology, updated) };
   });
   return views.sort((a, b) => (b.coordinations[0]?.updatedAt ?? 0) - (a.coordinations[0]?.updatedAt ?? 0));
@@ -117,15 +117,15 @@ export function displayName(node: Pick<TopologyNode, "title" | "id" | "role">): 
 }
 
 /** The graph centred on one coordination: only its runs, so a long history is never drawn at once. */
-export function focusTopology(runs: readonly RunSummary[], coordination: Coordination, activity: ActivityData | undefined): Topology {
+export function focusTopology(runs: readonly RunSummary[], coordination: Coordination, activity: ActivityData | undefined, now?: number): Topology {
   const ids = new Set(coordination.ids);
-  return buildTopology(runs.filter(run => ids.has(run.id)), activity);
+  return buildTopology(runs.filter(run => ids.has(run.id)), activity, now);
 }
 
 /** The project summary: one node per coordination root, with the dependencies recorded between roots. */
-export function summaryTopology(runs: readonly RunSummary[], coordinations: readonly Coordination[], activity: ActivityData | undefined): Topology {
+export function summaryTopology(runs: readonly RunSummary[], coordinations: readonly Coordination[], activity: ActivityData | undefined, now?: number): Topology {
   const roots = new Set(coordinations.slice(0, summaryLimit).map(item => item.root.id));
-  return buildTopology(runs.filter(run => roots.has(run.id)).map(run => ({ ...run, parentRunId: null })), activity);
+  return buildTopology(runs.filter(run => roots.has(run.id)).map(run => ({ ...run, parentRunId: null })), activity, now);
 }
 
 /** The coordination that holds a run. */
