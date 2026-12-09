@@ -121,4 +121,13 @@ describe("agent topology", () => {
     const graph = layoutGraph(buildTopology([], undefined));
     expect(graph).toEqual({ nodes: [], edges: [], width: 0, height: 0 });
   });
+
+  it("lays out runs without any recorded relation as a grid that fits the width", () => {
+    const topology = buildTopology(["a", "b", "c", "d", "e"].map(id => run(id)), undefined);
+    const graph = layoutGraph(topology, { nodeWidth: 200, available: 700 });
+    expect(graph.edges).toEqual([]);
+    expect(new Set(graph.nodes.map(node => node.row)).size).toBe(3); // two 200 px nodes per 700 px row
+    expect(graph.width).toBeLessThanOrEqual(700);
+    expect(layoutGraph(topology).nodes.every(node => node.x === 0)).toBe(true);
+  });
 });
