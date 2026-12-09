@@ -34,6 +34,23 @@ it("exposes a closed agent's persistence without treating it as archived", async
   expect(await port.snapshot("agent-1")).toMatchObject({ status: "closed", restorable: true, archived: false });
 });
 
+it.each([
+  ["a coordination tool call", [{ item: { type: "tool_call", name: "mcp__paseo__zelqio_authority" } }], true],
+  ["a timeline without one", [{ item: { type: "assistant_message", text: "done" } }, { item: { type: "tool_call", name: "Bash" } }], false],
+  ["an empty read", [], null],
+  ["a full window without one, which may have pushed an early call out", Array.from({ length: 200 }, () => ({ item: { type: "tool_call", name: "Read" } })), null],
+  ["a full window that still holds one", [{ item: { type: "tool_call", name: "zelqio_delegate" } }, ...Array.from({ length: 199 }, () => ({ item: { type: "tool_call", name: "Read" } }))], true],
+])("reports whether the timeline shows %s", async (_label, entries, expected) => {
+  const refetch = vi.fn(async () => ({ entries }));
+  const api = { agents: { ref: () => ({ timeline: { refetch } }) } } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => api).usedTools?.("agent-1")).toBe(expected);
+});
+
+it("cannot tell from a timeline that cannot be read", async () => {
+  const api = { agents: { ref: () => ({ timeline: { refetch: vi.fn(async () => { throw new Error("down"); }) } }) } } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => api).usedTools?.("agent-1")).toBeNull();
+});
+
 it("stops the live turn without reopening an idle or closed session", async () => {
   const refresh = vi.fn()
     .mockResolvedValueOnce({ agent: { status: "idle", activeTurn: { turnId: "live" } } })

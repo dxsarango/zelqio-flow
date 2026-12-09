@@ -149,6 +149,21 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       return [...last].filter(([, status]) => status === "failed").map(([name]) => name.replace(/^mcp__[^_]*__/, ""));
     },
 
+    async usedTools(agentId) {
+      try {
+        const limit = 200;
+        const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit });
+        const items = entriesOf(page).map(entry => entry.item);
+        const used = items.some(item => item?.type === "tool_call" && typeof item.name === "string" && /zelqio_/.test(item.name));
+        // A call is proof. Its absence is only proof when the read holds the whole history: an empty read says nothing, and a
+        // full window may have pushed an early call out.
+        if (used) return true;
+        return items.length === 0 || items.length >= limit ? null : false;
+      } catch {
+        return null;
+      }
+    },
+
     async firstUserMessage(agentId) {
       const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
       const first = entriesOf(page).map(entry => entry.item).find(item => item?.type === "user_message" && item.text);
