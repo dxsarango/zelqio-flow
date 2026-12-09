@@ -2759,6 +2759,15 @@
           "date": "2026-12-09",
           "notes": "Runs: el reintento tras un fallo de la primera lectura mantiene el inspector y las acciones de ejecución. Settings → General muestra el estado de solo lectura de la prevención de suspensión leído de power.state (contrato existente): opción guardada, retención solicitada y activa, disponibilidad de suspensión y solicitud con su motivo. Una retención solicitada pero no activa se presenta como sin protección y un estado ilegible como desconocido: solo una retención activa con la opción activada afirma que el equipo se mantiene despierto. Sin operaciones nuevas sobre el equipo, sin suspensión real y sin cambios en políticas. Se muestra solo dentro del shell de Flow, que ya ha iniciado el runtime, porque power.state espera a la inicialización. Dos revisiones independientes NO APTAS (estado en caché tras un fallo de lectura; arranque del runtime desde Ajustes independientes) corregidas y re-revisadas: APTA en 7b08fa9. La actualización de la instalación habitual de bb834ac a 4f8c7e9 queda preparada en docs/COMPATIBILITY.md: mismo manifiesto, dependencias, contratos y almacén; del código del plugin solo cambia client/.",
           "limitations": "Los estados «sin protección» y «desconocido» se cubren con pruebas unitarias, no con captura en un host real. Pendiente de aplicar por el propietario sin turnos activos. La previsualización de limpieza de Privacidad se aplaza."
+        },
+        {
+          "kind": "change",
+          "command": "PR #200 (conversaciones vinculadas de solo lectura y alertas históricas tras el primer uso real); typecheck, lint, suite completa y CI en tres sistemas",
+          "result": "PASS",
+          "sha": "74febc4fcbe13f988c36be2a894fc6cc555cc6a6",
+          "date": "2026-12-09",
+          "notes": "Diagnóstico confirmado: el run adoptado terminó con el primer turno y los turnos posteriores no tienen run (sin admisión por turno; los terminales no se reabren). Nuevo RPC flow.sessions de solo lectura muestra conversaciones Automatic trabajando sin run, con autoridad sin confirmar. Alertas separadas en pendientes y anteriores (más de 7 días, resolución no registrada), visibles y sin marcar como resueltas. Delivered unificado entre cabecera y proyecto. Una revisión independiente NO APTA (panel oculto sin runs, lista incompleta sin aviso, alerta antigua fuera de Activas, texto de enrutamiento) corregida y re-revisada: APTA en 10443c7. Detalle en docs/evidence/S08-T04-linked-sessions-alerts.md.",
+          "limitations": "Sin captura en un host real. La admisión por turno y el sellado de autoridad dependen de #183 / PASEO-C01. El reconocimiento manual de alertas no se implementa: requeriría escribir en el registro del run."
         }
       ],
       "owner": "orchestrator",
