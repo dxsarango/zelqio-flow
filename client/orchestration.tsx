@@ -1,38 +1,40 @@
 import type { PluginComposer, PluginComposerItemProps } from "@getpaseo/plugin/client";
-import type { PluginIconProps } from "@getpaseo/plugin";
 import { useComposer, useRpc, useSettings, useTranslation } from "@getpaseo/plugin/client";
-import { Action, Icon, Select, Toggle } from "@getpaseo/plugin/client/ui";
+import { Action, Toggle } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Text } from "react-native";
 import { draftOrchestration, draftPreference, orchestrationMetadataPatch, type DraftOrchestration } from "../shared/orchestration";
 import { unwrapResult } from "../shared/rpc";
-import { managedRunId, sessionStateRpc, type SessionAuthority, type SessionState } from "../shared/session-state";
+import { managedRunId, sessionStateRpc, type SessionState } from "../shared/session-state";
+import { reasonKey, sessionStateKeys, type SessionTone } from "./session-view";
 import { zelqioMark } from "./brand";
 import { messages } from "./translations";
 
-type Tone = "muted" | "success" | "warning" | "danger";
-
-const toneOf: Record<SessionAuthority, Tone> = {
-  authoritative: "success",
-  unverified: "warning",
-  reconcile: "warning",
-  revoked: "danger",
-  none: "muted",
-};
-
 /**
- * The composer item is a write control only where it configures a new agent. Inside a running agent it is a compact,
- * read-only indicator: it shows what Zelqio observes (run + authority) and offers no toggle, because enabling or
- * disabling coordination on an existing session has not been verified against the host's contracts and permissions.
+ * The composer item is a write control only where it configures a new agent. Inside a running agent Zelqio shows a
+ * read-only pill above the composer instead (client/session-pill.tsx): enabling or disabling coordination on an
+ * existing session has not been verified against the host's contracts and permissions.
  */
 export function DraftOrchestrationControl({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
-  if (composer.context === "agent") return <AgentSessionStatus theme={theme} metadata={composer.agent.metadata} />;
+  if (composer.context === "agent") return null;
   return <DraftControl theme={theme} composer={composer} />;
 }
 
-function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProps["theme"]; metadata: Readonly<Record<string, unknown>> }) {
+/** What Zelqio observes of a running agent's session, from its own metadata and the read-only session.state RPC. */
+export interface SessionView {
+  /** False when Zelqio neither manages the session nor was asked to: there is nothing to show. */
+  shown: boolean;
+  label: string;
+  short: string;
+  tone: SessionTone;
+  detail: string[];
+  /** The technical reason code, kept for diagnosis. */
+  code: string | null;
+}
+
+export function useSessionView(metadata: Readonly<Record<string, unknown>>): SessionView {
   const { t } = useTranslation(messages);
   const runId = managedRunId(metadata);
   const intent = draftOrchestration(metadata);
@@ -47,43 +49,25 @@ function AgentSessionStatus({ theme, metadata }: { theme: PluginComposerItemProp
   });
 
   const state: SessionState | null = runId === null ? null : query.data ?? null;
-  let label = t("session.unmanaged");
-  let short = t("session.short.unmanaged");
-  let tone: Tone = "muted";
-  if (runId !== null && query.isError) {
-    label = t("session.unknown"); short = t("session.short.unknown"); tone = "warning";
-  } else if (runId !== null && state === null) {
-    label = t("session.checking"); short = t("session.short.checking");
-  } else if (runId === null && intent === "automatic") {
-    label = t("session.linkedUnstamped"); short = t("session.short.unconfirmed"); tone = "warning";
-  } else if (state !== null) {
-    switch (state.status) {
-      case "active": label = t("session.active"); short = t("session.short.active"); tone = toneOf[state.authority]; break;
-      case "waiting_quota": label = t("session.waitingQuota"); short = t("session.short.waitingQuota"); tone = "warning"; break;
-      case "finished": label = t("session.finished"); short = t("session.short.finished"); break;
-      case "linked": label = t("session.linked"); short = t("session.short.unconfirmed"); tone = toneOf[state.authority]; break;
-    }
-  }
-  const color = tone === "muted" ? theme.colors.foregroundMuted
-    : tone === "success" ? theme.colors.statusSuccess
-      : tone === "warning" ? theme.colors.statusWarning : theme.colors.statusDanger;
-  const icon = useMemo(() => function ToneIcon({ size }: PluginIconProps) { return <Icon icon={zelqioMark} size={size} color={color} />; }, [color]);
+  const keys = sessionStateKeys({ runId, intent, state, failed: query.isError });
+  const label = t(`session.${keys.label}`);
+  const short = t(`session.${keys.short}`);
   const detail = [
-    state?.model ?? null,
+    state?.provider && state.model ? `${state.provider} · ${state.model}` : state?.model ?? null,
     state?.epoch !== null && state?.epoch !== undefined ? t("session.epoch", { epoch: String(state.epoch) }) : null,
-    state?.reason ?? null,
-  ].filter(Boolean).join(" · ");
-  // A native Select keeps the state compact in the composer's own control row and moves the detail into its list.
-  // It offers a single option equal to the current value, so it is read-only: nothing here writes.
-  return (
-    <Select
-      title={`Zelqio · ${short}`}
-      icon={icon}
-      value="state"
-      options={[{ value: "state", label, ...(detail ? { description: detail } : {}) }]}
-      onValueChange={() => undefined}
-    />
-  );
+  ].filter((entry): entry is string => !!entry);
+  // A known reason reads as a translated description and keeps its code for diagnosis; an unknown one shows the code.
+  const reason = state?.reason ?? null;
+  const known = reasonKey(reason);
+  if (known) detail.push(t(`session.reasons.${known}`));
+  const code = reason === null ? null : known ? t("session.reasonCode", { code: reason }) : reason;
+  return { shown: keys.shown, label, short, tone: keys.tone, detail, code };
+}
+
+export function toneColor(tone: SessionTone, colors: PluginComposerItemProps["theme"]["colors"]): string {
+  return tone === "muted" ? colors.foregroundMuted
+    : tone === "success" ? colors.statusSuccess
+      : tone === "warning" ? colors.statusWarning : colors.statusDanger;
 }
 
 function DraftControl({ theme, composer }: { theme: PluginComposerItemProps["theme"]; composer: PluginComposer }) {

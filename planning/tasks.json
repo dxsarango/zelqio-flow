@@ -2709,11 +2709,11 @@
         },
         {
           "kind": "change",
-          "command": "PR #191 (abierto): estado de la sesión en una píldora nativa del Composer mediante addComposerPillItem (Paseo 0.20.2); npm run check y CI",
-          "result": "PARTIAL",
+          "command": "PR #191: estado de la sesión en una píldora nativa del Composer mediante addComposerPillItem (Paseo 0.20.2); npm run check, CI y revisión visual del propietario en un daemon 0.20.2 aislado",
+          "result": "PASS",
           "date": "2026-12-08",
-          "notes": "En el contexto de un agente, la píldora muestra el estado real de la sesión gestionada por Zelqio (etiqueta y tono) y abre un popover de solo lectura con el detalle y un acceso a la pantalla de estado. Se oculta en sesiones no gestionadas. El control del borrador se mantiene fuera del contexto de agente. Sin rediseño de superficies aprobadas.",
-          "limitations": "No observado en un host real. Pendiente de la validación visual del propietario en escritorio y móvil, temas Light y Dark."
+          "notes": "El propietario aprobó el diseño visual de la píldora y la variante compacta (icono de Zelqio y estado; Paseo limita la píldora a 160 px). Solo lectura, oculta en conversaciones no gestionadas; el control de conversaciones nuevas sigue en Features. Ajuste pedido: motivos de autoridad como descripciones traducidas EN/ES con el código original para diagnóstico. Comprobado en Chrome sin interfaz: temas claro y oscuro, EN y ES, ventana estrecha. Ver docs/evidence/S06-T05-composer-visual-review.md.",
+          "limitations": "Pendiente, no validado: dispositivo móvil real, app de escritorio real y temas personalizados de Paseo."
         }
       ],
       "owner": "orchestrator",
