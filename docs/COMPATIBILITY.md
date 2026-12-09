@@ -65,18 +65,16 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-- Instalada: `c55aa41` (HEAD desacoplado del checkout `zelqio-flow-live`, limpio), que declara `>=0.17.4 <0.20.0`. El daemon habitual ya está en 0.20.2 (actualizado por el propietario), fuera de ese rango. Objetivo preparado: `827be93` (main tras #185–#189), que declara `>=0.20.2 <0.21.0`. `c55aa41` es ascendiente de `827be93` (`git merge-base --is-ancestor`, comprobado). Solo cambian dependencias de desarrollo (`@getpaseo/plugin` 0.20.2): no hace falta reinstalar.
-- Datos: el almacén `runs` sigue en la versión 1. El 8 de diciembre `~/.zelqio-flow/runs.json` tenía 109 runs y 0 activos (`queued`, `running`, `waiting_quota`). `runRecord` añade dos campos opcionales: `reviewOf` y `verifyAfter`. La actualización lee los runs existentes sin cambios.
+- Instalada: `827be93` (HEAD desacoplado del checkout `zelqio-flow-live`, limpio), que declara `>=0.20.2 <0.21.0`. Objetivo preparado: `bb834ac` (main tras #190, #192 y #193), mismo rango y mismo manifiesto. `827be93` es ascendiente de `bb834ac` (`git merge-base --is-ancestor`, comprobado).
+- Sin cambios en dependencias, manifiesto, esquema de runs, almacén ni retención entre ambos SHA: solo cambian la interfaz (Agents, Resources) y la proyección en memoria de los informes de cuota (`server/usage.ts`, `shared/usage.ts`). No hace falta reinstalar.
 - Cambios que llegan:
-  - worktrees desde el SHA exacto de la base;
-  - recuperación de cuota con muestra fresca, umbral fijo y sin reenvíos;
-  - intentos ambiguos conservados al reiniciar;
-  - consultas de tareas de solo lectura;
-  - aprobaciones independientes solo si están vinculadas al SHA exacto revisado.
-- Aplicar sin turnos activos en el daemon habitual, comprobando otra vez que no haya runs activos y copiando antes `~/.zelqio-flow/runs.json` y `runs.json.bak`:
+  - Agents v1.1: jerarquía por proyecto y coordinación, filtros, búsqueda, historial plegado y paginado, inspector persistente y grafo centrado;
+  - Resources v1.1: pestañas Proveedores, Capacidad y Utilización, proveedores agrupados por función y utilización basada en ejecuciones;
+  - los informes de cuota ya no se muestran todos desactualizados cuando una sola fuente es antigua.
+- Aplicar sin turnos activos en el daemon habitual, comprobando antes que no haya runs activos (`queued`, `running`, `waiting_quota`) y copiando `~/.zelqio-flow/runs.json` y `runs.json.bak`:
   - `git -C C:\dev\zelqio-flow-live fetch origin`
-  - `git -C C:\dev\zelqio-flow-live merge-base --is-ancestor c55aa41 827be93`
-  - `git -C C:\dev\zelqio-flow-live checkout --detach 827be93`
+  - `git -C C:\dev\zelqio-flow-live merge-base --is-ancestor 827be93 bb834ac`
+  - `git -C C:\dev\zelqio-flow-live checkout --detach bb834ac`
   - `paseo plugin reload zelqio-flow`
-- Rollback: `checkout --detach c55aa41` y recargar. **No es compatible hacia atrás si hay runs nuevos.** `runRecord` es estricto, así que un run guardado con `reviewOf` o `verifyAfter` invalida el documento para `c55aa41`, que lo trataría como corrupto (restaura `.bak` o vuelve a valores por defecto conservando la copia corrupta). Antes de volver atrás, restaurar la copia de `runs.json` tomada antes de actualizar; los runs creados después se pierden de la vista. Además, `c55aa41` declara `<0.20.0`, así que volver atrás con el daemon en 0.20.2 vuelve a quedar fuera de rango.
+- Rollback: `checkout --detach 827be93` y recargar. Es compatible hacia atrás: ningún dato persistido cambia de formato.
 - Si main avanza antes de aplicar, repetir la comprobación de ascendencia y de esquema con el SHA nuevo y anotarlo aquí. El daemon habitual no se actualiza ni se recarga desde una conversación con trabajo activo.

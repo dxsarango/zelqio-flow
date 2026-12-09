@@ -50,6 +50,8 @@ La autorización temporal de revisión diferida terminó al regresar el propieta
 
 El propietario validó las siete superficies con datos reales el 4 de diciembre de 2026 en la instalación habitual de Paseo, SHA `8af2603ed93eaff7396a12c5faf67166330b9259`. S08-T04 sigue en curso para completar el handoff y validar la segunda iteración. Los cambios visuales sustanciales requieren aprobación previa de la propuesta. La recuperación automática en frío del PR #156 conserva su bloqueo independiente.
 
+El 8 de diciembre de 2026 el propietario aprobó visualmente Agents y Resources v1.1 ([PR #192](https://github.com/dxsarango/zelqio-flow/pull/192), [PR #193](https://github.com/dxsarango/zelqio-flow/pull/193)) en un daemon aislado, SHA `bb834acbe7b58c081227fc79f80131ad89ae42ff`. Utilization mide ejecuciones gestionadas, intentos, reasignaciones, recuperaciones y reparto por proveedor, modelo, rol y financiación declarada. Tokens y costes quedan como no disponibles porque Paseo 0.20.2 no ofrece una fuente atribuible. Las siguientes iteraciones se decidirán tras usarlos con datos reales. El PR #191 sigue en pausa y el #183 congelado.
+
 - Mostrar indicadores visuales de cuotas y agrupar proveedores y ventanas de consumo en una vista compacta. Distinguir proveedores principales, auxiliares y desactivados. Mantener plegados por defecto los proveedores no disponibles y los detalles técnicos.
 - Mejorar jerarquía, espaciado y aprovechamiento del espacio. Unificar la navegación del setup y el dashboard.
 - Mantener estable el tamaño del compositor al activar Automática. Evaluar un menú contextual compacto para elegir el estado, explicar su alcance y recordar preferencias.

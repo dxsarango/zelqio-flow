@@ -15,7 +15,7 @@ Evolution of the S08-T04 handoff approved by the owner (Agents and Resources v1.
 - Utilization: run-based metrics with period (24 h, 7 days, 30 days) and project filters, explicit denominators and
   coverage, and an observed / estimated / unavailable mark on every figure.
 
-No retention, policy, routing or consumption setting changes.
+No retention, policy or consumption setting changes. Routing changes only as described under the quota reports below.
 
 ## Usage contracts in Paseo 0.20.2
 
@@ -42,7 +42,9 @@ of the usage reports (`COMPAT(providerUsageList)` in the client SDK). In that pr
 Zelqio applied the top-level time to every report, so one old report made every source look out of date. Zelqio now
 uses that time only when it belongs to a single report. With several reports it is a lower bound: while recent, every
 report is current ("read at or after"); once old, each report's age is unknown and the percentages are shown as "age not
-verifiable". `stale` and `unknown` are both "not fresh" for routing, so routing decisions do not change. A used
+verifiable". `stale` and `unknown` are both "not fresh" for routing. The one routing change is more conservative: a window with a valid remaining
+percentage whose reset has passed is classified as `reset` even without an observation time, so it excludes the provider until a new
+report arrives (before, a missing time made it `unknown`). A used
 percentage is shown when reported and never converted into a remaining one.
 
 The native `usage.list_reports` request carries per-report times and `forceRefresh`, but the plugin API does not expose it.
