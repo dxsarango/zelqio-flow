@@ -55,11 +55,13 @@ describe("Agents v1.1 view", () => {
 
   it("keeps history collapsed by default and opens live work; a toggle wins", () => {
     const [a] = projectViews(large(), undefined);
-    const none = new Set<string>();
+    const none = new Map<string, boolean>();
     expect(isExpanded(a.topology, "root-1", none)).toBe(false);
     expect(isExpanded(a.topology, "live", none)).toBe(true);
-    expect(isExpanded(a.topology, "root-1", new Set(["root-1"]))).toBe(true);
-    expect(isExpanded(a.topology, "live", new Set(["live"]))).toBe(false);
+    expect(isExpanded(a.topology, "root-1", new Map([["root-1", true]]))).toBe(true);
+    // A collapsed live branch stays collapsed after its work ends and the default turns to collapsed.
+    expect(isExpanded(a.topology, "live", new Map([["live", false]]))).toBe(false);
+    expect(isExpanded(a.topology, "root-1", new Map([["root-1", false]]))).toBe(false);
     const rows = treeRows(a.topology, id => isExpanded(a.topology, id, none));
     expect(rows.filter(row => row.root === "root-1").map(row => row.node.id)).toEqual(["root-1"]);
     expect(rows.filter(row => row.root === "live").map(row => row.node.id)).toEqual(["live", "live-task"]);

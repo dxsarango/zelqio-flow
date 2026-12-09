@@ -91,12 +91,11 @@ export function visibleCoordinations(view: ProjectView, filter: AgentFilter, sea
 }
 
 /**
- * Whether a run's branch is open. History stays collapsed by default: only live or attention-needing branches open on their own,
- * and the user's toggle wins either way.
+ * Whether a run's branch is open. History stays collapsed by default: only live or attention-needing branches open on their own.
+ * The user's choice is the state they chose, not an inversion of the default, so it holds when the default changes.
  */
-export function isExpanded(topology: Topology, id: string, toggled: ReadonlySet<string>): boolean {
-  const open = branchNeedsLook(topology, id);
-  return toggled.has(id) ? !open : open;
+export function isExpanded(topology: Topology, id: string, chosen: ReadonlyMap<string, boolean>): boolean {
+  return chosen.get(id) ?? branchNeedsLook(topology, id);
 }
 
 function branchNeedsLook(topology: Topology, id: string, seen = new Set<string>()): boolean {

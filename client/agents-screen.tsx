@@ -69,7 +69,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   const readActivity = useRpc(activityGetRpc);
   const readProjects = useRpc(projectsListRpc);
   const window = useWindowDimensions();
-  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
+  const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [hiddenProjects, setHiddenProjects] = useState<ReadonlySet<string>>(new Set());
   const [pages, setPages] = useState<ReadonlyMap<string, number>>(new Map());
   const [selected, setSelected] = useState<string | null>(null);
@@ -100,7 +100,8 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   const runs = useMemo(() => query.data?.pages.flatMap(page => page.items) ?? [], [query.data]);
   const views = useMemo(() => projectViews(runs, activity.data), [runs, activity.data]);
   if (query.isPending) return <SettingsSection title=""><SettingsRow label={t("state.loading")} /></SettingsSection>;
-  if (query.isError) return <SettingsSection title=""><SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /></SettingsSection>;
+  if (query.isError && !query.data) return <SettingsSection title=""><SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /></SettingsSection>;
+  if (!query.data) return null;
   const first = query.data.pages[0]!;
   const now = first.generatedAt;
   const dates = dateFormatter(locale, "short");
@@ -202,7 +203,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
         {Array.from({ length: Math.min(row.depth, 6) }, (_, level) => <View key={level} style={{ width: 16, borderStartWidth: 1, borderStartColor: colors.border, marginStart: level === 0 ? 7 : 0 }} />)}
         {row.expandable
           ? <Pressable accessibilityRole="button" accessibilityLabel={t(row.expanded ? "agentScreen.collapse" : "agentScreen.expand", { name: label(item) })} hitSlop={8}
-            accessibilityState={{ expanded: row.expanded }} onPress={() => setToggled(current => flip(current, item.id))} style={{ width: 24, alignItems: "center", justifyContent: "center" }}>
+            accessibilityState={{ expanded: row.expanded }} onPress={() => setChosen(current => new Map(current).set(item.id, !row.expanded))} style={{ width: 24, alignItems: "center", justifyContent: "center" }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{row.expanded ? "▾" : "▸"}</Text>
           </Pressable>
           : <View style={{ width: 24 }} />}
@@ -229,8 +230,10 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
     const id = view.key ?? "";
     const hidden = hiddenProjects.has(id);
     const limit = pages.get(id) ?? pageOfCoordinations;
-    const roots = new Set(list.slice(0, limit).map(item => item.root.id));
-    const rows = hidden ? [] : treeRows(view.topology, item => isExpanded(view.topology, item, toggled)).filter(row => roots.has(row.root));
+    // Coordinations keep the recency order of the list, not the topology order; rows of one coordination keep their tree order.
+    const rank = new Map(list.slice(0, limit).map((item, index) => [item.root.id, index]));
+    const rows = hidden ? [] : treeRows(view.topology, item => isExpanded(view.topology, item, chosen))
+      .filter(row => rank.has(row.root)).sort((a, b) => rank.get(a.root)! - rank.get(b.root)!);
     const live = list.filter(item => item.live).length;
     return (
       <View key={id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: "hidden", backgroundColor: colors.surface0 }}>
@@ -250,8 +253,10 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   };
   const focus = found?.coordination ?? visible.find(entry => entry.list.length)?.list[0];
   const focusView = found?.view ?? visible.find(entry => entry.list.length)?.view;
+  // A selection outside the current filter does not narrow the summary to an empty project.
+  const summaryList = visible.find(entry => entry.view === focusView && entry.list.length)?.list ?? visible.find(entry => entry.list.length)?.list ?? [];
   const graphTopology = graphMode === "summary"
-    ? summaryTopology(runs, visible.find(entry => entry.view === focusView)?.list ?? [], activity.data)
+    ? summaryTopology(runs, summaryList, activity.data)
     : focus ? focusTopology(runs, focus, activity.data) : null;
   const empty = shownCount === 0 ? (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16, gap: 8 }}>
@@ -316,8 +321,9 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
           {body}
           {panel ? <View style={{ width: panelWidth }}>{inspector}</View> : null}
         </View>
-        {query.hasNextPage ? <View style={{ flexDirection: "row" }}>
-          <Button colors={colors} label={t("agentScreen.loadOlder")} disabled={query.isFetchingNextPage} onPress={() => void query.fetchNextPage()} />
+        {query.hasNextPage ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Button colors={colors} label={t(query.isFetchNextPageError ? "resources.retry" : "agentScreen.loadOlder")} disabled={query.isFetchingNextPage} onPress={() => void query.fetchNextPage()} />
+          {query.isFetchNextPageError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.olderUnavailable")}</Text> : null}
         </View> : null}
       </>}
     </View>
