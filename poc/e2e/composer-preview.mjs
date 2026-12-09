@@ -7,7 +7,7 @@ import { isolate } from "./isolation.mjs";
 // Visual-review environment for the Composer session indicator: an isolated daemon with synthetic fixture conversations,
 // one per state the indicator can show. Fixture providers only: nothing external is consumed. The daemon stays up; stop it
 // with `paseo daemon stop --home <home>`. Writes the title -> agent id map to <home>/composer-preview.json.
-const [, , sandbox, runId, git, version = "0.20.2"] = process.argv;
+const [, , sandbox, runId, git, version = "0.20.3"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/composer-preview.mjs <sandbox> <run-id> <git.exe> [version]");
 const probe = isolate(sandbox, runId, git, version, { delegation: false, fixtureTools: false });
 const repository = fileURLToPath(new URL("../../", import.meta.url));

@@ -81,7 +81,7 @@ Zelqio Flow does not promise universal multi-provider continuity, guaranteed abs
 
 ## Requirements
 
-- **Paseo** `>=0.20.2 <0.21.0`, the range declared in `paseo-plugin.json`. See [compatibility](docs/COMPATIBILITY.md) for the verified versions and the upgrade policy.
+- **Paseo** `>=0.20.3 <0.21.0`, the range declared in `paseo-plugin.json`. See [compatibility](docs/COMPATIBILITY.md) for the verified versions and the upgrade policy.
 - **Node.js 24** for development and checks.
 - **Git** for delivery workflows. `gh` is required only for GitHub pull request and review flows.
 - **Windows** is the runtime platform validated so far. CI runs typecheck, lint, and unit tests on Linux, Windows, and macOS, but that does not by itself validate product runtime on every platform.
