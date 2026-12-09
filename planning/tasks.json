@@ -2750,11 +2750,20 @@
           "date": "2026-12-09",
           "notes": "El propietario aprobó visualmente Overview y Runs v1.1 conforme a las capturas, conservando distribución, densidad, agrupaciones, filtros e inspector, y pidió comprobar solo la coherencia entre Needs attention y el mensaje de Activas vacío (corregida). Las siguientes mejoras se decidirán con el uso real.",
           "limitations": "Validación sobre datos sintéticos aislados; pendiente el uso con datos reales en la instalación habitual. Aprobación local no verificada como identidad."
+        },
+        {
+          "kind": "change",
+          "command": "PR #197 y #198 (seguimiento de Runs y estado de suspensión en Settings); typecheck, lint y 1221 tests con 4 workers, y CI en los SHA revisados",
+          "result": "PASS",
+          "sha": "4f8c7e9a4735a8f9cb5913a8ec915605a59e535b",
+          "date": "2026-12-09",
+          "notes": "Runs: el reintento tras un fallo de la primera lectura mantiene el inspector y las acciones de ejecución. Settings → General muestra el estado de solo lectura de la prevención de suspensión leído de power.state (contrato existente): opción guardada, retención solicitada y activa, disponibilidad de suspensión y solicitud con su motivo. Una retención solicitada pero no activa se presenta como sin protección y un estado ilegible como desconocido: solo una retención activa con la opción activada afirma que el equipo se mantiene despierto. Sin operaciones nuevas sobre el equipo, sin suspensión real y sin cambios en políticas. Se muestra solo dentro del shell de Flow, que ya ha iniciado el runtime, porque power.state espera a la inicialización. Dos revisiones independientes NO APTAS (estado en caché tras un fallo de lectura; arranque del runtime desde Ajustes independientes) corregidas y re-revisadas: APTA en 7b08fa9. La actualización de la instalación habitual de bb834ac a 4f8c7e9 queda preparada en docs/COMPATIBILITY.md: mismo manifiesto, dependencias, contratos y almacén; del código del plugin solo cambia client/.",
+          "limitations": "Los estados «sin protección» y «desconocido» se cubren con pruebas unitarias, no con captura en un host real. Pendiente de aplicar por el propietario sin turnos activos. La previsualización de limpieza de Privacidad se aplaza."
         }
       ],
       "owner": "orchestrator",
-      "branch": "feat/overview-v1-1",
-      "pr": 195,
+      "branch": "feat/power-state-read",
+      "pr": 198,
       "blockers": []
     },
     {
