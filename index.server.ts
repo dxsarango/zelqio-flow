@@ -240,17 +240,21 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     return runs.submit(input);
   });
-  // Read-only: projects Paseo has open and what `runs.submit` would use for a coordinator there. It starts no runtime.
+  // Read-only: projects Paseo has open and what `runs.submit` would use for a coordinator there. It starts no runtime and never calls `remember`: that
+  // would let the periodic maintenance run for a request that only reads.
   handleZelqio(server, coordinationOptionsRpc, async (input, { paseo }) => {
-    remember(paseo);
     const projects = coordinationProjects(await paseo.workspaces.list().then(result => result.entries, () => {
       throw new ZelqioError("unavailable", "Paseo could not list its projects.");
     }));
     const found = input.projectKey ? projects.find(project => project.key === normalizeProjectKey(input.projectKey!)) : undefined;
     if (input.projectKey && !found) throw new ZelqioError("not_found", "Paseo has no open project with that key.");
+    const preview = found ? await runs.previewCoordinator(found.cwd, {
+      readCatalog: async () => readCatalog(paseoSnapshotSource(paseo)),
+      readUsage: () => usage.read(() => paseo.providers.listUsage()).catch(() => null),
+    }) : null;
     return {
       projects: projects.map(({ key, name }) => ({ key, name })),
-      selected: found ? { key: found.key, cwd: found.cwd, preview: await runs.previewCoordinator(found.cwd) } : null,
+      selected: found && preview ? { key: found.key, cwd: found.cwd, preview } : null,
     };
   });
   // Per-task decisions remain separate from the standing policy and accept no caller-supplied approver.

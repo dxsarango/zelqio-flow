@@ -24,9 +24,12 @@ class Port implements AgentPort {
   fail = false;
   /** Sessions the provider reports on each read, in order; the last one stays. */
   sessions: string[] = [];
+  /** Runs while the creating request is still open, as an agent whose first turn has already begun would. */
+  opening?: (agentId: string) => Promise<void> | void;
   async create(input: CreateAgentInput) {
     if (this.fail) throw Object.assign(new Error("create failed"), { name: "DaemonRpcError" });
     this.created.push(input);
+    await this.opening?.(`agent-${this.created.length}`);
     return { id: `agent-${this.created.length}` };
   }
   async snapshot(id: string): Promise<AgentSnapshot> {
@@ -57,7 +60,8 @@ describe("starting a managed coordination", () => {
     retire: async () => false,
   } as unknown as GitDelivery;
   const exhaustion = { active: vi.fn(async (): Promise<Record<string, number>> => ({})), clear: vi.fn(async () => undefined), mark: vi.fn(async () => undefined) };
-  const build = () => new RunManager({
+  const build = (overrides: { sessionWaitMs?: number } = {}) => new RunManager({
+    ...overrides,
     port,
     store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
     attempts: new AttemptJournal(directory),
@@ -170,12 +174,64 @@ describe("starting a managed coordination", () => {
     expect((await manager.list()).find(entry => entry.id === run.id)!.current!.sessionId).toBe("thread-9");
   });
 
-  it("answers an early check only after the launch in progress has recorded the session", async () => {
+  it("answers a check that arrives while the creating request is still open", async () => {
     const manager = build();
-    const submitting = manager.submit(request);
-    // The agent exists and may call its tools before the creating request returns.
+    let check: Promise<unknown> | undefined;
+    port.opening = agentId => { check = manager.sessionBound(agentId).then(() => manager.authority(agentId)); };
+    await manager.submit(request);
+    expect(await check).toMatchObject({ verdict: { status: "authoritative", epoch: 1 } });
+  });
+
+  it("never blocks a check for good when the creating request waits for that check", async () => {
+    const manager = build({ sessionWaitMs: 100 });
+    port.opening = agentId => manager.sessionBound(agentId);
+    expect((await manager.submit(request)).status).toBe("running");
+  });
+
+  it("does not make a bound coordinator wait for another launch", async () => {
+    const manager = build();
+    const first = await manager.submit(request);
+    await manager.sessionBound(first.current!.agentId);
+    let release = () => {};
+    port.opening = () => new Promise<void>(resolve => { release = resolve; });
+    const second = manager.submit({ ...request, prompt: "Another goal.", key: "nc-2" });
+    await vi.waitFor(() => expect(port.created).toHaveLength(2));
+    await manager.sessionBound(first.current!.agentId);
+    release();
+    await second;
+  });
+
+  it("writes the session between the manager's own operations, never during one", async () => {
+    port.sessions = ["agent:agent-1"];
+    const manager = build();
+    const run = await manager.submit(request);
+    const stored = async () => (await manager.list()).find(entry => entry.id === run.id)!.current!.sessionId;
+    let release = () => {};
+    const busy = manager.maintain(() => new Promise<void>(resolve => { release = resolve; }));
+    port.sessions = ["thread-9"];
+    // Longer than one poll: the provider has published the session and the operation is still running.
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(await stored()).toBeUndefined();
+    release();
+    await busy;
     await manager.sessionBound("agent-1");
-    expect((await manager.authority("agent-1")).verdict).toEqual({ status: "authoritative", epoch: 1 });
-    await submitting;
+    expect(await stored()).toBe("thread-9");
+  });
+
+  it("refuses a request key reused for another kind of work", async () => {
+    const manager = build();
+    await manager.submit(request);
+    for (const change of [{ role: "developer" }, { capability: "implement" as const }, { strategy: "economy" as const }]) {
+      await expect(manager.submit({ ...request, ...change })).rejects.toMatchObject({ code: "invalid_input" });
+    }
+  });
+
+  it("previews with the sources of the request that asks, not the ones launches use", async () => {
+    settings = { ...defaultSettings(), providers: { gamma: { use: "primary", funding: "subscription" } } };
+    const preview = await build().previewCoordinator(WORK, {
+      readCatalog: async () => ({ generatedAt: "2026-12-09T00:00:00.000Z", providers: [provider("gamma")] }),
+      readUsage: async () => null,
+    });
+    expect(preview.coordinator).toMatchObject({ provider: "gamma" });
   });
 });

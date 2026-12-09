@@ -63,6 +63,8 @@ export const standInSession = (agentId: string) => `agent:${agentId}`;
 /** How often and for how long a launch waits for its coordinator's provider session: 250 ms, one minute. */
 const SESSION_BIND_PAUSE_MS = 250;
 const SESSION_BIND_ATTEMPTS = 240;
+/** The longest an authority check waits for the launch of its own agent. */
+const SESSION_WAIT_MS = 20_000;
 
 /** Consecutive ambiguous create failures under one attempt key after which the run is failed. */
 export const MAX_AMBIGUOUS_CREATES = 3;
@@ -156,6 +158,7 @@ export interface RunManagerDeps {
   /** The user's role edits and custom roles. Built-in roles apply when absent. */
   readRoles?(): Promise<RolesConfig>;
   clock?: () => number;
+  sessionWaitMs?: number;
   /** Runs that may be active at once. The rest wait in the queue. */
   maxConcurrent?: number;
   /** Agents one run may use before it stops reassigning. */
@@ -236,6 +239,8 @@ export class RunManager {
   private readonly clock: () => number;
   /** Launched coordinators whose provider session is still being recorded, by agent. */
   private readonly binding = new Map<string, Promise<void>>();
+  /** The coordinator launch in progress: its agent may call a tool before the launch has stored it. */
+  private launching: Promise<void> | undefined;
   private readonly maxConcurrent: number;
   private readonly maxAttempts: number;
   private readonly defaultWaitMs: number;
@@ -286,14 +291,16 @@ export class RunManager {
    */
   submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
+      const asked = this.queuedRun(input);
+      const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
       if (input.key) {
         const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
         if (existing) {
-          if (existing.prompt !== input.prompt || existing.cwd !== input.cwd) throw new ZelqioError("invalid_input", "This request key was already used for another goal or project.");
+          if (kind(existing) !== kind(asked)) throw new ZelqioError("invalid_input", "This request key was already used for another request.");
           return existing;
         }
       }
-      const run = { ...this.queuedRun(input), ...(input.key ? { delegationKey: input.key } : {}) };
+      const run = { ...asked, ...(input.key ? { delegationKey: input.key } : {}) };
       if (!resolveRoles(await this.roles()).some(role => role.id === run.role)) throw new ZelqioError("invalid_input", `Unknown role: ${run.role}`);
       await this.save(run, true);
       await this.startQueued();
@@ -302,13 +309,14 @@ export class RunManager {
   }
 
   /**
-   * What `submit` would choose now for a coordinator of this directory: the same routing as a launch. Read-only: it saves no
-   * run, creates nothing and clears no remembered limit. It promises nothing about the coordination tools, which only the
-   * session can confirm after it starts.
+   * What `submit` would choose now for a coordinator of this directory: the same routing as a launch, including the
+   * availability check of a model the owner configured one for. Read-only: it saves no run, creates nothing and clears no
+   * remembered limit. It promises nothing about the coordination tools, which only the session can confirm after it starts.
+   * `sources` reads Paseo through the asking request, so that asking never connects the runtime's periodic maintenance.
    */
-  async previewCoordinator(cwd: string): Promise<CoordinatorPreview> {
+  async previewCoordinator(cwd: string, sources?: Pick<RunManagerDeps, "readCatalog" | "readUsage">): Promise<CoordinatorPreview> {
     const draft = this.queuedRun({ prompt: "preview", cwd, role: "orchestrator", capability: "coordinate" });
-    const ctx = await this.context(true);
+    const ctx = await this.context(true, sources);
     const decision = await this.choose(draft, ctx);
     const resolution = resolveSettings(ctx.settings, { project: draft.projectKey ?? cwd });
     let workspace: CoordinatorPreview["workspace"] = "directory";
@@ -667,7 +675,11 @@ export class RunManager {
         const snapshot = await this.deps.port.snapshot(agentId);
         if (!snapshot?.sessionId || snapshot.archived || snapshot.status === "closed") return;
         if (snapshot.sessionId !== standInSession(agentId)) {
-          await this.rebindRoot(run, snapshot);
+          // Queued like every other write, so no operation in progress saves an older copy of the run over the binding.
+          await this.exclusive(async () => {
+            const latest = await this.find(run.id);
+            if (latest?.current?.agentId === agentId) await this.rebindRoot(latest, snapshot);
+          });
           return;
         }
         await new Promise(resolve => setTimeout(resolve, SESSION_BIND_PAUSE_MS));
@@ -678,12 +690,18 @@ export class RunManager {
   }
 
   /**
-   * Resolves once the launch in progress, if any, has finished and the session it was recording for this agent is
-   * stored. It only waits: the binding belongs to the launch, never to whoever asks.
+   * Resolves once the launch of this agent has stored the session it was recording, waiting a bounded time and never for
+   * another agent's launch. It only waits: the binding belongs to the launch, never to whoever asks.
    */
   async sessionBound(agentId: string): Promise<void> {
-    await this.exclusive(async () => undefined);
-    await this.binding.get(agentId);
+    const ready = async () => {
+      // Not stored yet: the launch in progress may be the one creating it.
+      if (!(await this.storedRuns()).some(run => run.parentRunId === null && run.current?.agentId === agentId)) await this.launching;
+      await this.binding.get(agentId);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>(resolve => { timer = setTimeout(resolve, this.deps.sessionWaitMs ?? SESSION_WAIT_MS); });
+    await Promise.race([ready(), limit]).finally(() => clearTimeout(timer));
   }
 
   private async rebindRoot<T extends RunRecord>(run: T, snapshot: AgentSnapshot | null): Promise<T> {
@@ -991,8 +1009,8 @@ export class RunManager {
     return (await this.deps.readRoles?.().catch(() => ({}))) ?? {};
   }
 
-  private async context(readOnly = false) {
-    const [settings, catalog, usage, roles] = await Promise.all([this.deps.readSettings(), this.deps.readCatalog(), this.deps.readUsage(), this.roles()]);
+  private async context(readOnly = false, sources: Pick<RunManagerDeps, "readCatalog" | "readUsage"> = this.deps) {
+    const [settings, catalog, usage, roles] = await Promise.all([this.deps.readSettings(), sources.readCatalog(), sources.readUsage(), this.roles()]);
     if (!settings) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
     return { settings, catalog, usage, roles, remembered: await this.rememberedLimits(usage, readOnly) };
   }
@@ -1226,6 +1244,7 @@ export class RunManager {
     let working: RunRecord = { ...run, status: "running", attempts: attempt, pending: { kind: "create", key }, resumeAt: null, effective, handoff: recorded };
     await this.save(working);
     let phase: "worktree" | "agent" = "worktree";
+    let launched: (() => void) | undefined;
     try {
       if (working.gitPlan && !working.gitPlan.cwd) {
         const plan = working.gitPlan;
@@ -1244,6 +1263,7 @@ export class RunManager {
         : !run.local && working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(providerModes) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
+      if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = new Promise(resolve => { launched = resolve; });
       const agentInput: CreateAgentInput = {
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
         workspaceId: working.gitPlan?.workspaceId,
@@ -1318,6 +1338,8 @@ export class RunManager {
         ...(working.gitPlan ? { delivery: { state: "blocked" as const, reason: "isolation_unverified", retained: true } } : {}),
         error: working.gitPlan ? "Could not create the agent in its verified worktree." :
           clip(redactSecrets(error instanceof Error ? error.message : "Could not create the agent."), 300) }, "failed"));
+    } finally {
+      launched?.();
     }
     return true;
   }
