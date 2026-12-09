@@ -66,7 +66,7 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
 - Instalada: `bb834ac` (HEAD desacoplado del checkout `zelqio-flow-live`, limpio), que declara `>=0.20.2 <0.21.0`. Objetivo preparado: `4f8c7e9` (main tras #195, #197 y #198), mismo rango. `bb834ac` es ascendiente de `4f8c7e9` (`git merge-base --is-ancestor`, comprobado). Los commits posteriores a `4f8c7e9` solo cambian documentación y planificación.
-- Sin cambios entre ambos SHA en `paseo-plugin.json`, `package.json`, `package-lock.json`, `shared/`, `server/`, `index.server.ts` ni `index.client.tsx`: ni dependencias, ni manifiesto, ni contratos RPC, ni esquema de runs, ajustes, almacén o retención. Solo cambia la interfaz (`client/`). No hace falta reinstalar ni migrar.
+- Sin cambios entre ambos SHA en `paseo-plugin.json`, `package.json`, `package-lock.json`, `shared/`, `server/`, `index.server.ts` ni `index.client.tsx`: ni dependencias, ni manifiesto, ni contratos RPC, ni esquema de runs, ajustes, almacén o retención. Del código que carga el plugin solo cambia la interfaz (`client/`); el resto del rango son pruebas, el script de datos de validación (`poc/`), documentación y planificación. No hace falta reinstalar ni migrar.
 - Cambios que llegan:
   - Overview v1.1: situación general y atención operativa, con conteos sobre las 100 ejecuciones más recientes;
   - Runs v1.1: vistas Activas e Historial, filtros, coordinaciones agrupadas, paginación e inspector con resultado, eventos, agentes y entrega con evidencia;
@@ -76,6 +76,6 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
   - `git -C C:\dev\zelqio-flow-live merge-base --is-ancestor bb834ac 4f8c7e9`
   - `git -C C:\dev\zelqio-flow-live checkout --detach 4f8c7e9`
   - `paseo plugin reload zelqio-flow`
-- Comprobación posterior: abrir Zelqio Flow → Overview y Runs, y Settings → General (estado de suspensión). Con un agente activo y la opción de prevención de suspensión activada, debe leerse «retención activa: Sí».
-- Rollback: `checkout --detach bb834ac` y recargar. Es compatible hacia atrás: ningún dato persistido cambia de formato, y bb834ac no lee nada nuevo.
+- Comprobación posterior, sin lanzar trabajo de prueba en el daemon habitual: abrir Zelqio Flow → Overview y Runs, y Settings → General. El estado de suspensión debe leerse sin error; con la opción desactivada o sin una ejecución gestionada por Zelqio en curso dirá «sin retención», que es lo correcto. Solo si ya hay una ejecución gestionada en `running` o `waiting_quota` y la opción está activada, debe leerse «retención activa: Sí»; un agente nativo ajeno a Zelqio no cuenta.
+- Rollback: repetir la comprobación de que no hay runs activos y, entonces, `checkout --detach bb834ac` y `paseo plugin reload zelqio-flow` (recarga el plugin, no reinicia el daemon). Es compatible hacia atrás: ningún dato persistido cambia de formato, y bb834ac no lee nada nuevo.
 - Si main avanza antes de aplicar, repetir la comprobación de ascendencia y de esquema con el SHA nuevo y anotarlo aquí. El daemon habitual no se actualiza ni se recarga desde una conversación con trabajo activo.
