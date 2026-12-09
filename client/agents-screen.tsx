@@ -256,8 +256,9 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   const empty = shownCount === 0 ? (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16, gap: 8 }}>
       <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
-        {search.trim() ? t("agentScreen.noMatch") : filter === "active" ? t("agentScreen.noActive") : runs.length ? t("agentScreen.noMatch") : t("agentScreen.empty")}</Text>
-      {filter === "active" && !search.trim() ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.noActiveHint", { count: recentCount })}</Text> : null}
+        {search.trim() ? t("agentScreen.noMatch") : !runs.length ? t("agentScreen.empty") : filter === "active" ? t("agentScreen.noActive") : t("agentScreen.noMatch")}</Text>
+      {!search.trim() && !runs.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runs.empty")}</Text> : null}
+      {filter === "active" && !search.trim() && runs.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.noActiveHint", { count: recentCount })}</Text> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {filter !== "recent" && recentCount ? <Button colors={colors} label={t("agentScreen.showRecent")} onPress={() => setFilter("recent")} /> : null}
         {filter !== "all" && runs.length ? <Button colors={colors} label={t("agentScreen.showAll")} onPress={() => setFilter("all")} /> : null}
