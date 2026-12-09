@@ -2714,11 +2714,29 @@
           "date": "2026-12-08",
           "notes": "En el contexto de un agente, la píldora muestra el estado real de la sesión gestionada por Zelqio (etiqueta y tono) y abre un popover de solo lectura con el detalle y un acceso a la pantalla de estado. Se oculta en sesiones no gestionadas. El control del borrador se mantiene fuera del contexto de agente. Sin rediseño de superficies aprobadas.",
           "limitations": "No observado en un host real. Pendiente de la validación visual del propietario en escritorio y móvil, temas Light y Dark."
+        },
+        {
+          "kind": "change",
+          "command": "PR #192 (Agents v1.1) y PR #193 (Resources v1.1), revisión v1.1 del handoff S08-T04; npm run check y CI en los SHA revisados",
+          "result": "PASS",
+          "sha": "bb834acbe7b58c081227fc79f80131ad89ae42ff",
+          "date": "2026-12-08",
+          "notes": "Agents: jerarquía proyecto → coordinación → agentes; filtros Activas/Recientes/Todas, selector de proyecto y búsqueda; historial plegado por defecto con paginación progresiva; inspector persistente con desplazamiento propio; estado vacío útil; grafo centrado en el trabajo seleccionado y resumen de proyecto sin relaciones inventadas. Resources: pestañas visibles Proveedores/Capacidad/Utilización; proveedores agrupados por función con inspector contextual; capacidad compacta con estados vigente/desactualizado/agotado/desconocido; utilización basada en ejecuciones con periodo, proyecto, denominadores y cobertura explícitos, y cada métrica marcada como observada, estimada o no disponible. Tokens y costes no disponibles con su motivo: Paseo 0.20.2 solo conserva el último uso de cada agente y no expone facturación. Corregido el origen de las cuotas desactualizadas: la lista de compatibilidad de Paseo 0.20 da a todos los informes la hora del más antiguo; ahora se trata como cota inferior sin cambiar decisiones de enrutamiento. Revisión independiente Codex APTA en 501622a (#192), 31aea9c y 3313ebf (#193, resolución de conflicto); combinación final verificada con npm run check (1210 tests) y árbol idéntico en main. Sin cambios de retención, políticas, enrutamiento ni consumo. Evidencia: docs/evidence/S08-T04-resources-v1-1.md y docs/ux/Zelqio-Flow-S08-T04-AGENTS-RESOURCES-v1.1.md.",
+          "limitations": "Observado en daemon Paseo 0.20.2 aislado con proveedores de prueba (3 proyectos, 172 ejecuciones, actividad en vivo y estado vacío); no validado en dispositivos móviles reales, temas personalizados ni con fuentes de cuota reales."
+        },
+        {
+          "kind": "approval",
+          "command": "Revisión visual del propietario de Agents y Resources v1.1 en el daemon aislado",
+          "result": "PASS",
+          "sha": "bb834acbe7b58c081227fc79f80131ad89ae42ff",
+          "date": "2026-12-08",
+          "notes": "El propietario validó visualmente y aprobó Agents y Resources v1.1, y comprobó los ocho checks remotos favorables sobre los SHA revisados. Las siguientes iteraciones se decidirán tras usarlos con datos reales; sin más ajustes visuales en esta iteración.",
+          "limitations": "Validación sobre datos sintéticos aislados; pendiente el uso con datos reales en la instalación habitual. Aprobación local no verificada como identidad."
         }
       ],
       "owner": "orchestrator",
-      "branch": "fix/flow-runtime-safety",
-      "pr": 157,
+      "branch": "feat/resources-v1-1",
+      "pr": 193,
       "blockers": []
     },
     {
