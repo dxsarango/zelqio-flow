@@ -72,10 +72,15 @@ export function buildTopology(runs: readonly RunSummary[], activity: ActivityDat
   return { nodes, order, roots, depth };
 }
 
-export interface TreeRow { node: TopologyNode; depth: number; expandable: boolean; expanded: boolean }
+export interface TreeRow { node: TopologyNode; depth: number; expandable: boolean; expanded: boolean; /** Root of the row's coordination. */ root: string }
 
-/** Rows of the tree with the collapsed branches left out. A run with children starts expanded unless the user collapsed it. */
-export function treeRows(topology: Topology, collapsed: ReadonlySet<string>): TreeRow[] {
+/**
+ * Rows of the tree with the collapsed branches left out. With a set, a run with children starts expanded unless the user collapsed
+ * it; a predicate decides each branch instead.
+ */
+export function treeRows(topology: Topology, collapsed: ReadonlySet<string> | ((id: string) => boolean)): TreeRow[] {
+  const open = typeof collapsed === "function" ? collapsed : (id: string) => !collapsed.has(id);
+  let root = "";
   const rows: TreeRow[] = [];
   let hideBelow: number | null = null;
   // `order` is depth first with the depth of each run, so a collapsed run hides the rows that follow it and are deeper.
@@ -84,9 +89,10 @@ export function treeRows(topology: Topology, collapsed: ReadonlySet<string>): Tr
     if (hideBelow !== null && depth > hideBelow) continue;
     hideBelow = null;
     const node = topology.nodes.get(id)!;
+    if (depth === 0) root = id;
     const expandable = node.children.length > 0;
-    const expanded = expandable && !collapsed.has(id);
-    rows.push({ node, depth, expandable, expanded });
+    const expanded = expandable && open(id);
+    rows.push({ node, depth, expandable, expanded, root });
     if (expandable && !expanded) hideBelow = depth;
   }
   return rows;
@@ -168,11 +174,21 @@ function ranks(topology: Topology): Map<string, number> {
  * between two rows and never over a node. Only recorded relations become edges; a parent or dependency outside the loaded data is
  * not drawn (the Relations tab lists it as unavailable).
  */
-export function layoutGraph(topology: Topology, options: { nodeWidth?: number } = {}): Graph {
+export function layoutGraph(topology: Topology, options: { nodeWidth?: number; available?: number } = {}): Graph {
   const metrics = { ...graphMetrics, width: options.nodeWidth ?? graphMetrics.width };
   const { width, height, gapX, gapY } = metrics;
   const rank = ranks(topology);
   const edges = edgesOf(topology);
+  // Without any recorded relation there is nothing to read left to right: the nodes fill the width as a grid.
+  if (!edges.length && options.available && topology.order.length > 1) {
+    const perRow = Math.max(1, Math.floor((options.available + gapX) / (width + gapX)));
+    const nodes = topology.order.map((id, index) => ({
+      id, rank: index % perRow, row: Math.floor(index / perRow), width, height,
+      x: (index % perRow) * (width + gapX), y: gapY + Math.floor(index / perRow) * (height + gapY),
+    }));
+    const columns = Math.min(perRow, nodes.length), rows = Math.ceil(nodes.length / perRow);
+    return { nodes, edges: [], width: columns * width + (columns - 1) * gapX, height: gapY * 2 + rows * height + (rows - 1) * gapY };
+  }
   const columns = new Map<number, string[]>();
   for (const id of topology.order) {
     const column = columns.get(rank.get(id) ?? 0) ?? [];

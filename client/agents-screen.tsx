@@ -1,22 +1,24 @@
 import { activityGetRpc } from "../shared/activity";
-import { flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
+import { flowProjectsRpc as projectsListRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
 import { useRpc, useTranslation, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useMemo, useState, type ReactNode } from "react";
+import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
-import { type RunSummary } from "../shared/run-views";
 import { dateFormatter } from "./format";
-import { notableProviders } from "./activity-view";
 import {
-  buildTopology, fitNodeWidth, graphColumns, layoutFor, layoutGraph, pathSegments, relationsOf, statusTone, treeRows,
-  type Tone, type Topology, type TopologyNode,
+  fitNodeWidth, graphColumns, layoutFor, layoutGraph, pathSegments, relationsOf, statusTone, treeRows,
+  type Tone, type Topology, type TopologyNode, type TreeRow,
 } from "./agent-topology";
+import {
+  agentFilters, coordinationOf, displayName, focusTopology, isExpanded, pageOfCoordinations, projectViews, summaryTopology, visibleCoordinations,
+  type AgentFilter,
+} from "./agents-view";
 import { messages } from "./translations";
 
 type Colors = PluginScreenProps["theme"]["colors"];
-type Props = Pick<PluginScreenProps, "host" | "navigation"> & { project: string | null; colors: Colors; openRun(id: string): void };
+type Props = Pick<PluginScreenProps, "host" | "navigation"> & { project: string | null; setProject(value: string | null): void; colors: Colors; openRun(id: string): void };
 type Tab = "summary" | "relations" | "activity";
 const tabs: readonly Tab[] = ["summary", "relations", "activity"];
 const panelWidth = 320;
@@ -43,9 +45,9 @@ function Dot({ color }: { color: string }) {
   return <View importantForAccessibility="no-hide-descendants" style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />;
 }
 
-function Button({ label, onPress, colors, disabled }: { label: string; onPress(): void; colors: Colors; disabled?: boolean }) {
+function Button({ label, onPress, colors, disabled, accessibilityLabel }: { label: string; onPress(): void; colors: Colors; disabled?: boolean; accessibilityLabel?: string }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress}
       style={{ minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 6, opacity: disabled ? 0.5 : 1 }}>
       <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "500" }}>{label}</Text>
     </Pressable>
@@ -61,19 +63,29 @@ function Field({ label, value, colors }: { label: string; value: string; colors:
   );
 }
 
-export function AgentsScreen({ project, host, navigation, colors, openRun }: Props) {
+export function AgentsScreen({ project, setProject, host, navigation, colors, openRun }: Props) {
   const { t, locale } = useTranslation(messages);
   const read = useRpc(runsPageRpc);
   const readActivity = useRpc(activityGetRpc);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const readProjects = useRpc(projectsListRpc);
+  const window = useWindowDimensions();
+  const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [hiddenProjects, setHiddenProjects] = useState<ReadonlySet<string>>(new Set());
+  const [pages, setPages] = useState<ReadonlyMap<string, number>>(new Map());
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("summary");
   const [graph, setGraph] = useState(false);
+  const [graphMode, setGraphMode] = useState<"focus" | "summary">("focus");
+  const [filter, setFilter] = useState<AgentFilter>("active");
+  const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(0);
-  const query = useQuery({
+  // Older runs load page by page with the existing cursor; nothing here changes what is retained.
+  const query = useInfiniteQuery({
     queryKey: ["zelqio.flow.agents", host.id, project],
-    queryFn: async () => unwrapResult(await read({ limit: 100, ...(project ? { projectKey: project } : {}) })),
+    queryFn: async ({ pageParam }) => unwrapResult(await read({ limit: 100, ...(pageParam ? { cursor: pageParam } : {}), ...(project ? { projectKey: project } : {}) })),
+    initialPageParam: "",
+    getNextPageParam: last => last.nextCursor ?? undefined,
     refetchInterval: 15_000,
     retry: false,
   });
@@ -84,33 +96,34 @@ export function AgentsScreen({ project, host, navigation, colors, openRun }: Pro
     refetchInterval: 15_000,
     retry: false,
   });
+  const projects = useQuery({ queryKey: ["zelqio.flow.projects"], queryFn: async () => unwrapResult(await readProjects({})), retry: false });
+  const runs = useMemo(() => query.data?.pages.flatMap(page => page.items) ?? [], [query.data]);
+  const views = useMemo(() => projectViews(runs, activity.data), [runs, activity.data]);
   if (query.isPending) return <SettingsSection title=""><SettingsRow label={t("state.loading")} /></SettingsSection>;
-  if (query.isError) return <SettingsSection title=""><SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /></SettingsSection>;
+  if (query.isError && !query.data) return <SettingsSection title=""><SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /></SettingsSection>;
+  if (!query.data) return null;
+  const first = query.data.pages[0]!;
+  const now = first.generatedAt;
   const dates = dateFormatter(locale, "short");
-  const groups = new Map<string | null, RunSummary[]>();
-  for (const run of query.data.items) {
-    const group = groups.get(run.projectKey) ?? [];
-    group.push(run);
-    groups.set(run.projectKey, group);
-  }
-  const topologies = [...groups].map(([key, runs]) => ({ key, topology: buildTopology(runs, activity.data) }));
-  const providers = notableProviders(activity.data);
-  const owner = selected ? topologies.find(entry => entry.topology.nodes.has(selected)) : undefined;
-  const node = owner && selected ? owner.topology.nodes.get(selected) ?? null : null;
+  const known = projects.data?.projects ?? [];
+  const choices = [{ value: "", label: t("flow.all") }, ...known.map(item => ({ value: item.key, label: item.name || item.key }))];
+  if (project && !known.some(item => item.key === project)) choices.push({ value: project, label: project });
+  const projectName = (key: string | null) => known.find(item => item.key === key)?.name || key?.split("/").filter(Boolean).at(-1) || t("agentScreen.unknownProject");
+  const visible = views.map(view => ({ view, list: visibleCoordinations(view, filter, search, now) }));
+  const shownCount = visible.reduce((sum, entry) => sum + entry.list.length, 0);
+  const recentCount = views.reduce((sum, view) => sum + visibleCoordinations(view, "recent", "", now).length, 0);
+  const found = coordinationOf(views, selected);
+  const node = found ? found.view.topology.nodes.get(selected!) ?? null : null;
   const mode = width ? layoutFor(width) : "intermediate";
   const detailOnly = mode === "narrow" && open && node !== null;
   const panel = mode === "wide" || (mode === "intermediate" && open && node !== null);
-  const toggle = (id: string) => setCollapsed(current => {
-    const next = new Set(current);
-    if (!next.delete(id)) next.add(id);
-    return next;
-  });
+  const flip = <T,>(set: ReadonlySet<T>, id: T) => { const next = new Set(set); if (!next.delete(id)) next.add(id); return next; };
   const select = (id: string) => {
     setSelected(id);
     setTab("summary");
     if (mode === "narrow") setOpen(true);
   };
-  const label = (item: TopologyNode) => item.title || item.id;
+  const label = (item: TopologyNode) => displayName(item);
   const statusText = (item: TopologyNode) => t(`runs.status.${item.status}`);
   const flags = (item: TopologyNode): Array<{ text: string; tone: Tone }> => {
     const out: Array<{ text: string; tone: Tone }> = [];
@@ -136,8 +149,9 @@ export function AgentsScreen({ project, host, navigation, colors, openRun }: Pro
     </Pressable>
   );
   const compact = mode !== "narrow";
-  const inspector = node && owner ? (
-    <View accessibilityLabel={t("agentScreen.inspector", { name: label(node) })} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface1, padding: 12, gap: 8 }}>
+  const summary = node ? runs.find(run => run.id === node.id) : undefined;
+  const inspectorBody = node && found ? (
+    <View accessibilityLabel={t("agentScreen.inspector", { name: label(node) })} style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <View style={{ flex: 1, gap: 6 }}>
           <Text accessibilityRole="header" selectable style={{ color: colors.foreground, fontSize: 16, fontWeight: "600" }}>{label(node)}</Text>
@@ -155,6 +169,8 @@ export function AgentsScreen({ project, host, navigation, colors, openRun }: Pro
         <Field colors={colors} label={t("agentScreen.field.role")} value={node.role} />
         <Field colors={colors} label={t("agentScreen.field.target")} value={target(node) || t("agentScreen.none")} />
         <Field colors={colors} label={t("agentScreen.field.attempts")} value={t("agentScreen.attemptsValue", { attempts: node.attempts, reassigned: node.reassignments })} />
+        {summary ? <Field colors={colors} label={t("agentScreen.field.updated")} value={dates.format(new Date(summary.updatedAt))} /> : null}
+        <Field colors={colors} label={t("agentScreen.field.id")} value={node.id} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 8 }}>
           {node.agentId && navigation?.openAgent
             ? <Button colors={colors} label={t("agentScreen.openSession")} onPress={() => navigation.openAgent({ agentId: node.agentId!, serverId: host.id })} />
@@ -162,20 +178,23 @@ export function AgentsScreen({ project, host, navigation, colors, openRun }: Pro
           <Button colors={colors} label={t("flow.openRun")} onPress={() => openRun(node.id)} />
         </View>
       </View> : null}
-      {tab === "relations" ? <Relations topology={owner.topology} id={node.id} link={link} colors={colors} /> : null}
+      {tab === "relations" ? <Relations topology={found.view.topology} id={node.id} link={link} colors={colors} /> : null}
       {tab === "activity" ? <View style={{ gap: 2 }}>
         {!node.observed ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.activityUnavailable")}</Text> : null}
         {node.lastEvent ? <Field colors={colors} label={t("agentScreen.field.lastEvent")} value={t("agentScreen.lastEvent", { kind: node.lastEvent.kind, date: dates.format(new Date(node.lastEvent.at)) })} /> : null}
-        {Object.entries(query.data.items.find(run => run.id === node.id)?.history ?? {}).map(([kind, count]) => <Field key={kind} colors={colors} label={kind} value={String(count)} />)}
+        {Object.entries(summary?.history ?? {}).map(([kind, count]) => <Field key={kind} colors={colors} label={kind} value={String(count)} />)}
         <View style={{ paddingTop: 8, flexDirection: "row" }}><Button colors={colors} label={t("flow.openRun")} onPress={() => openRun(node.id)} /></View>
       </View> : null}
     </View>
-  ) : (
-    <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16 }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.noSelection")}</Text>
+  ) : <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.noSelection")}</Text>;
+  // Beside the list the inspector keeps its own scroll, so a long tree never pushes it out of view.
+  const inspector = (
+    <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: node ? "solid" : "dashed", borderRadius: 8, backgroundColor: node ? colors.surface1 : "transparent", overflow: "hidden" }}>
+      {detailOnly ? <View style={{ padding: 12 }}>{inspectorBody}</View>
+        : <ScrollView style={{ maxHeight: Math.max(320, window.height - 200) }} contentContainerStyle={{ padding: 12 }}>{inspectorBody}</ScrollView>}
     </View>
   );
-  const treeRow = (row: ReturnType<typeof treeRows>[number]) => {
+  const treeRow = (row: TreeRow) => {
     const item = row.node, root = row.depth === 0, active = selected === item.id, tone = toneColor(colors, statusTone(item.status));
     const itemFlags = flags(item);
     const chips = <>{itemFlags.map(flag => <Chip key={flag.text} text={flag.text} color={toneColor(colors, flag.tone)} />)}</>;
@@ -184,7 +203,7 @@ export function AgentsScreen({ project, host, navigation, colors, openRun }: Pro
         {Array.from({ length: Math.min(row.depth, 6) }, (_, level) => <View key={level} style={{ width: 16, borderStartWidth: 1, borderStartColor: colors.border, marginStart: level === 0 ? 7 : 0 }} />)}
         {row.expandable
           ? <Pressable accessibilityRole="button" accessibilityLabel={t(row.expanded ? "agentScreen.collapse" : "agentScreen.expand", { name: label(item) })} hitSlop={8}
-            accessibilityState={{ expanded: row.expanded }} onPress={() => toggle(item.id)} style={{ width: 24, alignItems: "center", justifyContent: "center" }}>
+            accessibilityState={{ expanded: row.expanded }} onPress={() => setChosen(current => new Map(current).set(item.id, !row.expanded))} style={{ width: 24, alignItems: "center", justifyContent: "center" }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{row.expanded ? "▾" : "▸"}</Text>
           </Pressable>
           : <View style={{ width: 24 }} />}
@@ -207,50 +226,106 @@ export function AgentsScreen({ project, host, navigation, colors, openRun }: Pro
       </View>
     );
   };
+  const projectBlock = ({ view, list }: typeof visible[number]) => {
+    const id = view.key ?? "";
+    const hidden = hiddenProjects.has(id);
+    const limit = pages.get(id) ?? pageOfCoordinations;
+    // Coordinations keep the recency order of the list, not the topology order; rows of one coordination keep their tree order.
+    const rank = new Map(list.slice(0, limit).map((item, index) => [item.root.id, index]));
+    const rows = hidden ? [] : treeRows(view.topology, item => isExpanded(view.topology, item, chosen))
+      .filter(row => rank.has(row.root)).sort((a, b) => rank.get(a.root)! - rank.get(b.root)!);
+    const live = list.filter(item => item.live).length;
+    return (
+      <View key={id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: "hidden", backgroundColor: colors.surface0 }}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: !hidden }} accessibilityLabel={t(hidden ? "agentScreen.expand" : "agentScreen.collapse", { name: projectName(view.key) })}
+          onPress={() => setHiddenProjects(current => flip(current, id))}
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: colors.surface1, borderBottomWidth: hidden ? 0 : 1, borderColor: colors.border }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{hidden ? "▸" : "▾"}</Text>
+          <Text accessibilityRole="header" numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flex: 1 }}>{projectName(view.key)}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{[t("agentScreen.coordinations", { count: list.length }), t("agentScreen.liveCount", { count: live })].join(" · ")}</Text>
+        </Pressable>
+        {!hidden ? <View style={{ paddingVertical: 2 }}>{rows.map(treeRow)}</View> : null}
+        {!hidden && list.length > limit ? <View style={{ padding: 8, flexDirection: "row" }}>
+          <Button colors={colors} label={t("agentScreen.showMore", { count: Math.min(pageOfCoordinations, list.length - limit) })} onPress={() => setPages(current => new Map(current).set(id, limit + pageOfCoordinations))} />
+        </View> : null}
+      </View>
+    );
+  };
+  const focus = found?.coordination ?? visible.find(entry => entry.list.length)?.list[0];
+  const focusView = found?.view ?? visible.find(entry => entry.list.length)?.view;
+  // A selection outside the current filter does not narrow the summary to an empty project.
+  const summaryEntry = visible.find(entry => entry.view === focusView && entry.list.length) ?? visible.find(entry => entry.list.length);
+  const graphTopology = graphMode === "summary"
+    ? summaryTopology(runs, summaryEntry?.list ?? [], activity.data)
+    : focus ? focusTopology(runs, focus, activity.data) : null;
+  const empty = shownCount === 0 ? (
+    <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16, gap: 8 }}>
+      <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
+        {search.trim() ? t("agentScreen.noMatch") : !runs.length ? t("agentScreen.empty") : filter === "active" ? t("agentScreen.noActive") : t("agentScreen.noMatch")}</Text>
+      {!search.trim() && !runs.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runs.empty")}</Text> : null}
+      {filter === "active" && !search.trim() && runs.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.noActiveHint", { count: recentCount })}</Text> : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {filter !== "recent" && recentCount ? <Button colors={colors} label={t("agentScreen.showRecent")} onPress={() => setFilter("recent")} /> : null}
+        {filter !== "all" && runs.length ? <Button colors={colors} label={t("agentScreen.showAll")} onPress={() => setFilter("all")} /> : null}
+        {search.trim() ? <Button colors={colors} label={t("agentScreen.clearSearch")} onPress={() => setSearch("")} /> : null}
+      </View>
+    </View>
+  ) : null;
   const body = (
     <View style={{ flex: 1, minWidth: 0, gap: 12 }}>
-      {topologies.map(({ key, topology }) => (
-        <View key={key ?? ""} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: "hidden", backgroundColor: colors.surface0 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 6, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}>
-            <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{key?.split("/").filter(Boolean).at(-1) ?? t("agentScreen.unknownProject")}</Text>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{topology.order.length}</Text>
+      {empty}
+      {graph && graphTopology && !empty ? (
+        <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: "hidden", backgroundColor: colors.surface0 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}>
+            <View accessibilityRole="tablist" style={{ flexDirection: "row" }}>
+              {tabButton(t("agentScreen.graphMode.focus"), graphMode === "focus", () => setGraphMode("focus"))}
+              {tabButton(t("agentScreen.graphMode.summary"), graphMode === "summary", () => setGraphMode("summary"))}
+            </View>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}>
+              {graphMode === "focus" && focus ? label(focus.root) : t("agentScreen.summaryOf", { count: graphTopology.nodes.size, name: projectName((summaryEntry?.view ?? focusView)?.key ?? null) })}</Text>
           </View>
-          {graph
-            ? <Graph topology={topology} colors={colors} selected={selected} select={select} label={label} />
-            : <View style={{ paddingVertical: 2 }}>{treeRows(topology, collapsed).map(treeRow)}</View>}
+          <Graph topology={graphTopology} colors={colors} selected={selected} select={id => { select(id); if (graphMode === "summary") setGraphMode("focus"); }} label={label} />
         </View>
-      ))}
+      ) : null}
+      {!graph ? visible.filter(entry => entry.list.length).map(projectBlock) : null}
+    </View>
+  );
+  const filterTabs = (
+    <View accessibilityRole="tablist" style={{ flexDirection: "row" }}>
+      {agentFilters.map(item => tabButton(t(`agentScreen.filter.${item}`), filter === item, () => setFilter(item)))}
     </View>
   );
   return (
     <View onLayout={event => setWidth(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
       {detailOnly ? inspector : <>
+        <SettingsSection title="">
+          <SettingsSelect label={t("flow.scope")} options={choices} value={project ?? ""} onValueChange={key => { setSelected(null); setProject(key || null); }} />
+        </SettingsSection>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          {groups.size ? <View accessibilityRole="tablist" style={{ flexDirection: "row" }}>
+          {filterTabs}
+          <View accessibilityRole="tablist" style={{ flexDirection: "row" }}>
             {tabButton(t("agentScreen.view.tree"), !graph, () => setGraph(false))}
             {tabButton(t("agentScreen.view.graph"), graph, () => setGraph(true))}
-          </View> : <View />}
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}>{t("agentScreen.snapshot", { date: dates.format(new Date(query.data.generatedAt)) })}</Text>
-            {mode === "intermediate" && node && !open ? <Button colors={colors} label={t("agentScreen.showInspector")} onPress={() => setOpen(true)} /> : null}
-            <Button colors={colors} label={t("agentScreen.refresh")} disabled={query.isFetching} onPress={() => void query.refetch()} />
           </View>
         </View>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.recorded")}</Text>
-        {query.data.nextCursor ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("flow.older", { count: query.data.items.length, total: query.data.total })}</Text> : null}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <TextInput value={search} onChangeText={setSearch} placeholder={t("agentScreen.search")} accessibilityLabel={t("agentScreen.search")} placeholderTextColor={colors.foregroundMuted}
+            style={{ flexGrow: 1, flexBasis: 220, minHeight: 32, paddingHorizontal: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6, color: colors.foreground, backgroundColor: colors.surface1, fontSize: 13 }} />
+          {mode === "intermediate" && node && !open ? <Button colors={colors} label={t("agentScreen.showInspector")} onPress={() => setOpen(true)} /> : null}
+          <Button colors={colors} label={t("agentScreen.refresh")} disabled={query.isFetching} onPress={() => void query.refetch()} />
+        </View>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+          {[t("agentScreen.snapshot", { date: dates.format(new Date(first.generatedAt)) }), t("agentScreen.loaded", { count: runs.length, total: first.total })].join(" · ")}</Text>
+        {query.isRefetchError ? <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.refreshFailed")}</Text> : null}
         {activity.isError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.activityUnavailable")}</Text> : null}
-        {activity.data && providers.length ? <View accessibilityLabel={t("agentScreen.providers")} style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {providers.map(provider => {
-            const quota = provider.quota.state;
-            const tone: Tone = quota === "exhausted" ? "danger" : quota === "stale" || quota === "unknown" ? "waiting" : quota === "verified" || quota === "reset" ? "success" : "neutral";
-            return <Chip key={provider.providerId} color={toneColor(colors, tone)} text={[provider.providerId, t(`agentScreen.state.${provider.activity.state}`), t(`agentScreen.quota.${quota}`), ...provider.blockers].join(" · ")} />;
-          })}
-        </View> : null}
-        {!groups.size ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.empty")}</Text> : null}
         <View style={{ flexDirection: panel ? "row" : "column", alignItems: panel ? "flex-start" : "stretch", gap: 16 }}>
           {body}
           {panel ? <View style={{ width: panelWidth }}>{inspector}</View> : null}
         </View>
+        {query.hasNextPage ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Button colors={colors} label={t(query.isFetchNextPageError ? "resources.retry" : "agentScreen.loadOlder")} disabled={query.isFetchingNextPage} onPress={() => void query.fetchNextPage()} />
+          {query.isFetchNextPageError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.olderUnavailable")}</Text> : null}
+        </View> : null}
       </>}
     </View>
   );
@@ -285,13 +360,23 @@ function Graph({ topology, colors, selected, select, label }: {
 }) {
   const { t } = useTranslation(messages);
   const [available, setAvailable] = useState(0);
-  const layout = layoutGraph(topology, { nodeWidth: fitNodeWidth(graphColumns(topology), available - 16) });
+  const [scale, setScale] = useState(1);
+  const columns = graphColumns(topology);
+  const layout = layoutGraph(topology, { nodeWidth: fitNodeWidth(columns > 1 ? columns : Math.min(3, topology.order.length), available - 16), available: available - 16 });
   const pad = 8;
+  const zoom = (step: number) => setScale(current => Math.min(1.6, Math.max(0.5, Math.round((current + step) * 10) / 10)));
+  const outerWidth = (layout.width + pad * 2) * scale, outerHeight = (layout.height + pad * 2) * scale;
   const stroke = (connected: boolean) => (connected ? 3 : 2);
   return (
     <View onLayout={event => setAvailable(event.nativeEvent.layout.width)}>
+      <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 6, padding: 6 }}>
+        <Button colors={colors} label="−" accessibilityLabel={t("agentScreen.zoomOut")} disabled={scale <= 0.5} onPress={() => zoom(-0.2)} />
+        <Button colors={colors} label={`${Math.round(scale * 100)}%`} accessibilityLabel={t("agentScreen.fit")} disabled={scale === 1} onPress={() => setScale(1)} />
+        <Button colors={colors} label="+" accessibilityLabel={t("agentScreen.zoomIn")} disabled={scale >= 1.6} onPress={() => zoom(0.2)} />
+      </View>
       <ScrollView horizontal accessibilityLabel={t("agentScreen.graph.label")}>
-        <View style={{ width: layout.width + pad * 2, height: layout.height + pad * 2 }}>
+       <View style={{ width: outerWidth, height: outerHeight, overflow: "hidden" }}>
+        <View style={{ width: layout.width + pad * 2, height: layout.height + pad * 2, transform: [{ scale }], transformOrigin: "top left" }}>
           <View pointerEvents="none" importantForAccessibility="no-hide-descendants" style={{ position: "absolute", left: pad, top: pad }}>
             {layout.edges.map(edge => {
               const connected = selected !== null && (edge.from === selected || edge.to === selected);
@@ -330,6 +415,7 @@ function Graph({ topology, colors, selected, select, label }: {
             );
           })}
         </View>
+       </View>
       </ScrollView>
       {!layout.nodes.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13, padding: 12 }}>{t("agentScreen.empty")}</Text> : (
         <View accessibilityLabel={t("agentScreen.graph.legend")} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingBottom: 8 }}>
