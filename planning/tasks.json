@@ -3888,6 +3888,38 @@
       "blockers": [
         "Habilitación pendiente de garantías verificadas de autorización, herramientas y aislamiento durante el turno, CI protegida sobre el SHA exacto, validación funcional y aprobación explícita. Mantener Ask per task."
       ]
+    },
+    {
+      "id": "S11-T10",
+      "phase": "S11",
+      "title": "Coordinación gestionada mediante runs.submit",
+      "dependencies": [
+        "S11-T06",
+        "S11-T08"
+      ],
+      "role": "Senior Developer",
+      "risk": "high",
+      "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
+      "status": "in_progress",
+      "owner": "orchestrator",
+      "branch": "feat/managed-coordination-submit",
+      "pr": null,
+      "blockers": [
+        "La validación con proveedores reales la inicia el propietario con el procedimiento de docs/evidence/S11-T10-managed-coordination.md.",
+        "La interfaz New coordination espera la aprobación de docs/ux/S11-T10-new-coordination-proposal.md.",
+        "La continuidad tras un run terminal depende de PASEO-C01."
+      ],
+      "evidence": [
+        {
+          "kind": "local",
+          "command": "npm run typecheck; npm run lint; npx vitest run (89 ficheros, 1240 pruebas); paseo agent inspect sobre agentes vivos y cerrados del daemon habitual (solo lectura)",
+          "result": "PASS",
+          "sha": null,
+          "date": "2026-12-09",
+          "notes": "Una puerta previa por capabilities.supportsMcpServers se implemento y se descarto: solo el agente vivo informa true, agentes inactivos de Claude y Codex informan false. Se entrega una deteccion informativa: un coordinador gestionado que termina sin hijos ni llamadas zelqio_* queda needs_review con nota. No bloquea ni sustituye proveedor.",
+          "limitations": "Deteccion posterior, no preventiva; depende de que Paseo exponga la capacidad por proveedor antes de crear el agente. Sin coordinacion real con proveedores reales en 0.20.2."
+        }
+      ]
     }
   ]
 }

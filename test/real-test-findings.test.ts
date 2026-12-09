@@ -22,6 +22,7 @@ class Port implements AgentPort {
   worktrees = 0;
   status: AgentSnapshot["status"] = "running";
   failed: string[] = [];
+  usedCoordinationTools: boolean | null = true;
   async create(input: CreateAgentInput) { this.created.push(input); return { id: `agent-${this.created.length}` }; }
   async snapshot(id: string): Promise<AgentSnapshot> {
     return { id, provider: "alpha", model: "alpha-model", sessionId: `session-${id}`, status: this.status, lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
@@ -32,6 +33,7 @@ class Port implements AgentPort {
   async recentActivity() { return ""; }
   async firstUserMessage() { return null; }
   async failedTools() { return this.failed; }
+  async usedTools() { return this.usedCoordinationTools; }
   async createWorktree() { this.worktrees++; return { cwd: "/wt/run", workspaceId: "ws-1" }; }
 }
 
@@ -110,6 +112,38 @@ describe("findings from the first real tests", () => {
     expect(done.status).toBe("delivered");
     expect(done.outcome?.state).toBe("needs_review");
     expect(done.outcome?.notes[0]).toMatch(/zelqio_delegate failed/);
+  });
+
+  describe("a coordinator that never used the coordination tools", () => {
+    const coordinate = () => manager.submit({ prompt: "Coordinate the work.", cwd: WORK, role: "orchestrator", capability: "coordinate" });
+    const finish = async (id: string) => {
+      port.status = "idle";
+      await manager.tick();
+      return (await manager.list()).find(entry => entry.id === id)!;
+    };
+
+    it("flags the delivery for review without failing or stopping it", async () => {
+      port.usedCoordinationTools = false;
+      const run = await coordinate();
+      const done = await finish(run.id);
+      expect(done.status).toBe("delivered");
+      expect(done.outcome?.state).toBe("needs_review");
+      expect(done.outcome?.notes.join(" ")).toMatch(/never used .*coordination tools/i);
+    });
+
+    it("says nothing when the tools were used, or when the runtime cannot tell", async () => {
+      for (const used of [true, null]) {
+        port.usedCoordinationTools = used;
+        const done = await finish((await coordinate()).id);
+        expect(done.outcome).toMatchObject({ state: "ok", notes: [] });
+      }
+    });
+
+    it("does not ask a run that does not coordinate", async () => {
+      port.usedCoordinationTools = false;
+      const run = await manager.submit({ prompt: "Reply with exactly the words: ok.", cwd: WORK });
+      expect((await finish(run.id)).outcome).toMatchObject({ state: "ok", notes: [] });
+    });
   });
 
   it("flags a coordinator whose delegated task failed", async () => {

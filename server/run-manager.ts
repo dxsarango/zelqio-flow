@@ -113,6 +113,8 @@ export interface AgentPort {
   recentActivity(agentId: string): Promise<string>;
   /** Zelqio tools whose last call in the agent's final turn failed. Optional: absent means it cannot be told. */
   failedTools?(agentId: string): Promise<string[]>;
+  /** Whether the agent's recent timeline holds a call to a Zelqio coordination tool. Null when it cannot be read. */
+  usedTools?(agentId: string): Promise<boolean | null>;
   /** The first message the user sent to the agent, used when an agent created natively is adopted. */
   firstUserMessage(agentId: string): Promise<string | null>;
   /** Create an empty native workspace so Git can verify placement before the provider starts. */
@@ -1244,6 +1246,13 @@ export class RunManager {
     }
     const failed = run.current ? await this.deps.port.failedTools?.(run.current.agentId).catch(() => []) ?? [] : [];
     for (const name of failed) notes.push(clip(`The tool ${name} failed in the last turn`, 190) ?? "A tool failed.");
+    // A managed coordinator that delegated nothing and never touched a coordination tool probably did not receive them: its provider
+    // may not expose plugin tools. The runtime's capability flag is not reliable for that (it reads false until a live session exists),
+    // so this only reports what the timeline shows and never fails or stops the run.
+    if (run.parentRunId === null && run.capability === "coordinate" && children.length === 0 && run.current) {
+      const used = await this.deps.port.usedTools?.(run.current.agentId).catch(() => null) ?? null;
+      if (used === false) notes.push("The coordinator never used Zelqio's coordination tools: its provider may not expose them.");
+    }
     return notes.length ? { state: "needs_review", notes: notes.slice(0, 5) } : { state: "ok", notes: [] };
   }
 

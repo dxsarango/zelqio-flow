@@ -195,6 +195,7 @@ Según [R1](../docs/adr/R1-orchestration-plugin-on-paseo.md), estas tareas const
 | S11-T07 | Git y entrega sobre ejecuciones | S11-T06, S06-T09 | Senior Developer | high | Una ejecución trabaja en su worktree, integra por PR según el modo de trabajo y retira el worktree solo con su comprobación previa |
 | S11-T08 | Ejecución real con proveedores reales | S11-T03 | QA | medium | Una tarea corta con proveedores reales del usuario recorre el flujo y entrega su resultado, con el consumo mínimo y sin cambios de cuenta ni créditos |
 | S11-T09 | Políticas de autorización de modelos locales | S11-T03, S11-T07 | Senior Developer | high | Concesiones individuales, vigencia y cupo persistentes, entrega local y revisión independiente. Integración y habilitación sujetas a controles separados. |
+| S11-T10 | Coordinación gestionada mediante runs.submit | S11-T06, S11-T08 | Senior Developer | high | Un coordinador gestionado con rol orchestrator exige herramientas de coordinación efectivas, delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz. |
 
 ## Línea de implementación independiente
 

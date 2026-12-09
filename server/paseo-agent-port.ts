@@ -149,6 +149,18 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       return [...last].filter(([, status]) => status === "failed").map(([name]) => name.replace(/^mcp__[^_]*__/, ""));
     },
 
+    async usedTools(agentId) {
+      try {
+        const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+        const items = entriesOf(page).map(entry => entry.item);
+        // An empty read says nothing about the tools: only a timeline with content can show their absence.
+        if (items.length === 0) return null;
+        return items.some(item => item?.type === "tool_call" && typeof item.name === "string" && /zelqio_/.test(item.name));
+      } catch {
+        return null;
+      }
+    },
+
     async firstUserMessage(agentId) {
       const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
       const first = entriesOf(page).map(entry => entry.item).find(item => item?.type === "user_message" && item.text);
