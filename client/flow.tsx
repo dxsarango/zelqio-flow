@@ -13,7 +13,8 @@ import { useZelqioSettings } from "./settings-common";
 import { AgentsScreen } from "./agents-screen";
 import { OverviewScreen } from "./overview-screen";
 import { ResourceScreen, type ResourceSelection } from "./resource-screen";
-import { RunIndex, RunInspector, type RunFilters } from "./run-inspector";
+import { RunsScreen } from "./runs-screen";
+import { defaultRunFilters, type RunFilters } from "./runs-view";
 import { messages } from "./translations";
 
 const sections = ["overview", "runs", "agents", "resources", "settings"] as const;
@@ -48,7 +49,7 @@ export function FlowScreen(props: PluginScreenProps) {
   const [section, setSection] = useState<Section>("overview");
   const [project, setProject] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
-  const [filters, setFilters] = useState<RunFilters>({ status: "", cursors: [] });
+  const [filters, setFilters] = useState<RunFilters>(defaultRunFilters);
   const [resources, setResources] = useState<ResourceSelection>({ view: "providers", showInactive: false });
   const [settingsVisited, setSettingsVisited] = useState(false);
   const [providerSettings, setProviderSettings] = useState<{ category: "providers" }>();
@@ -69,7 +70,6 @@ export function FlowScreen(props: PluginScreenProps) {
     if (next === project) return;
     setProject(next);
     setRunId(null);
-    setFilters(current => ({ ...current, cursors: [] }));
   };
   const openProviderSettings = () => {
     setProviderSettings({ category: "providers" });
@@ -81,12 +81,8 @@ export function FlowScreen(props: PluginScreenProps) {
       {section === "overview" ? <OverviewScreen compact={compact} colors={colors} project={project} setProject={changeProject}
         openRun={id => { setRunId(id); setSection("runs"); }} openResources={() => navigate("resources")} openAgents={() => navigate("agents")} openSettings={() => navigate("settings")}
         openRuns={() => { setRunId(null); navigate("runs"); }} /> : null}
-      {section === "runs" ? <>
-        <View style={runId ? { display: "none" } : undefined}>
-          <RunIndex project={project} changeProject={changeProject} filters={filters} changeFilters={setFilters} open={setRunId} />
-        </View>
-        {runId ? <RunInspector {...props} key={runId} id={runId} close={() => setRunId(null)} /> : null}
-      </> : null}
+      {section === "runs" ? <RunsScreen host={props.host} navigation={props.navigation} colors={colors} width={width} project={project} setProject={changeProject}
+        filters={filters} setFilters={setFilters} runId={runId} setRunId={setRunId} /> : null}
       {section === "agents" ? <AgentsScreen project={project} setProject={changeProject} host={props.host} navigation={props.navigation} colors={colors} openRun={id => { setRunId(id); setSection("runs"); }} /> : null}
       {section === "resources" ? <ResourceScreen project={project} setProject={changeProject} selection={resources} changeSelection={setResources} openSettings={openProviderSettings} colors={colors} compact={compact} /> : null}
     </ScrollView>

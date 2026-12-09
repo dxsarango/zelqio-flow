@@ -1,76 +1,33 @@
-import { flowEvidenceRpc as evidencePreviewRpc, flowProjectsRpc as projectsListRpc, flowRunsGetRpc as runsGetRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
+import { flowEvidenceRpc as evidencePreviewRpc, flowRunsGetRpc as runsGetRpc } from "../shared/flow-snapshots";
 
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Linking, Text } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Linking, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
-import { type RunDetailData } from "../shared/run-views";
-import { runStatus } from "../shared/runs";
+import type { RunDetailData } from "../shared/run-views";
 import { dateFormatter } from "./format";
-import { RunsSection } from "./status";
+import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
+import { statusTone } from "./agent-topology";
+import { attentionMessage, needsAttention } from "./run-attention";
 import { messages } from "./translations";
 
-export interface RunFilters { status: "" | RunDetailData["status"]; cursors: string[] }
+const panes = ["result", "events", "agents", "delivery"] as const;
+type Pane = typeof panes[number];
+const eventLimit = 30;
+const eventKinds = ["queued", "started", "exhausted", "reassigned", "waiting", "resumed", "delivered", "failed", "cancelled", "stalled", "progress", "reconciled"] as const;
+type EventKind = typeof eventKinds[number];
+const isEventKind = (kind: string): kind is EventKind => (eventKinds as readonly string[]).includes(kind);
 
-export function RunIndex({ project, changeProject, filters, changeFilters, open }: {
-  project: string | null;
-  changeProject(project: string | null): void;
-  filters: RunFilters;
-  changeFilters(filters: RunFilters): void;
-  open(id: string): void;
-}) {
-  const { t, locale } = useTranslation(messages);
-  const read = useRpc(runsPageRpc);
-  const readProjects = useRpc(projectsListRpc);
-  const { status, cursors } = filters;
-  const [operations, setOperations] = useState(false);
-  const cursor = cursors.at(-1);
-  const projects = useQuery({
-    queryKey: ["zelqio.flow.projects"],
-    queryFn: async () => unwrapResult(await readProjects({})),
-    retry: false,
-  });
-  const page = useQuery({
-    queryKey: ["zelqio.flow.runs", project, status, cursor ?? null],
-    queryFn: async () => unwrapResult(await read({ limit: 25, ...(cursor ? { cursor } : {}), ...(project ? { projectKey: project } : {}), ...(status ? { status } : {}) })),
-    enabled: !operations,
-    refetchInterval: 15_000,
-    retry: false,
-  });
-  const options = [{ value: "", label: t("flow.all") }, ...(projects.data?.projects ?? []).map(p => ({ value: p.key, label: p.name || p.key }))];
-  if (project && !options.some(item => item.value === project)) options.push({ value: project, label: project });
-  const dates = dateFormatter(locale, "short");
-  if (operations) return <>
-    <SettingsSection title=""><SettingsAction label={t("runInspector.operations")} actionLabel={t("flow.back")} onPress={() => setOperations(false)} /></SettingsSection>
-    <RunsSection project={project} />
-  </>;
-  return <SettingsSection title="">
-    <SettingsSelect label={t("flow.scope")} value={project ?? ""} options={options} onValueChange={value => changeProject(value || null)} />
-    {projects.isError ? <SettingsAction label={t("flow.projectError")} actionLabel={t("resources.retry")} onPress={() => void projects.refetch()} /> : null}
-    <SettingsSelect label={t("runInspector.status")} value={status}
-      options={[{ value: "" as const, label: t("runInspector.allStatuses") }, ...runStatus.options.map(value => ({ value, label: t(`runs.status.${value}`) }))]}
-      onValueChange={value => changeFilters({ status: value, cursors: [] })} />
-    <SettingsAction label={t("runInspector.operations")} actionLabel={t("flow.openSection")} onPress={() => setOperations(true)} />
-    {page.isPending ? <SettingsRow label={t("runs.loading")} /> : null}
-    {page.isError ? <SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void page.refetch()} /> : null}
-    {page.data?.items.length === 0 && !page.isError ? <SettingsRow label={t("runs.empty")} /> : null}
-    {!page.isError ? page.data?.items.map(run => (
-      <SettingsAction key={run.id} label={run.title || run.id}
-        hint={[t(`runs.status.${run.status}`), run.current?.provider, run.current?.model, dates.format(new Date(run.updatedAt))].filter(Boolean).join(" · ")}
-        actionLabel={t("flow.openRun")} onPress={() => open(run.id)} />
-    )) : null}
-    {cursors.length > 0 ? <SettingsAction label={t("flow.runs")} actionLabel={t("runInspector.previous")} onPress={() => changeFilters({ status, cursors: cursors.slice(0, -1) })} /> : null}
-    {page.data?.nextCursor && !page.isError ? <SettingsAction label={t("flow.runs")} actionLabel={t("runInspector.next")} onPress={() => {
-      const next = page.data?.nextCursor;
-      if (next) changeFilters({ status, cursors: [...cursors, next] });
-    }} /> : null}
-  </SettingsSection>;
+function Field({ label, value, colors }: { label: string; value: ReactNode; colors: Colors }) {
+  return <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 12, paddingVertical: 4 }}>
+    <Text style={{ color: colors.foregroundMuted, fontSize: 12, width: 110 }}>{label}</Text>
+    <Text selectable style={{ color: colors.foreground, fontSize: 12, flex: 1 }}>{value}</Text>
+  </View>;
 }
 
-function DeliveryEvidence({ run }: { run: RunDetailData }) {
+function DeliveryPane({ run, colors }: { run: RunDetailData; colors: Colors }) {
   const { t, locale } = useTranslation(messages);
   const dates = dateFormatter(locale, "short");
   const read = useRpc(evidencePreviewRpc);
@@ -83,95 +40,143 @@ function DeliveryEvidence({ run }: { run: RunDetailData }) {
   const projection = delivery?.available && delivery.projection.candidateSha === run.delivery?.sha ? delivery.projection : null;
   const url = run.delivery?.prUrl;
   const checks = run.delivery?.fix?.checks;
-  const deliveryLabel = (state: string) => {
-    switch (state) {
-      case "pending": return t("runs.git.pending");
-      case "no_changes": return t("runs.git.no_changes");
-      case "local": return t("runs.git.local");
-      case "remote_denied": return t("runs.git.remote_denied");
-      case "review": return t("runs.git.review");
-      case "checks": return t("runs.git.checks");
-      case "merged": return t("runs.git.merged");
-      case "direct": return t("runs.git.direct");
-      case "integrated": return t("runs.git.integrated");
-      case "blocked": return t("runs.git.blocked");
-      case "unmanaged": return t("runs.git.unmanaged");
-      case "manual": return t("runs.git.manual");
-      default: return state;
-    }
-  };
+  const state = run.delivery?.state;
+  const known = ["pending", "no_changes", "local", "remote_denied", "review", "checks", "merged", "direct", "integrated", "blocked", "unmanaged", "manual"] as const;
+  const label = state && (known as readonly string[]).includes(state) ? t(`runs.git.${state as typeof known[number]}`) : state;
+  const safeUrl = url && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(url) ? url : null;
   return <>
-    {run.effective ? <>
-      <SettingsRow label={t("runInspector.workflow")} hint={t(`options.workflow.${run.effective.workflow}`)} />
-      <SettingsRow label={t("runInspector.remote")} hint={t(`options.remote.${run.effective.remoteAuthorization}`)} />
-    </> : null}
-    {run.git ? <>
-      <SettingsRow label={t("runs.git.branch", { branch: run.git.branch })} hint={t("runInspector.base", { ref: run.git.baseRef })} />
-      <SettingsRow label={t("runInspector.base", { ref: run.git.baseSha.slice(0, 12) })} />
-    </> : null}
-    {run.delivery ? <SettingsRow label={t("runInspector.deliveryState")} hint={deliveryLabel(run.delivery.state)} /> : null}
-    {run.delivery?.iteration ? <SettingsRow label={t("runInspector.iteration", { count: run.delivery.iteration })} /> : null}
-    {checks?.length ? <SettingsRow label={t("runInspector.checks", { checks: checks.map(check => `${check.name}: ${check.status}`).join(" · ") })} /> : null}
-    {run.delivery?.approval ? <SettingsRow label={t("runInspector.approvalExpires", { at: dates.format(new Date(run.delivery.approval.expiresAt)) })} /> : null}
-    {run.delivery?.sha ? <SettingsRow label={run.delivery.sha} hint={run.delivery.reason ?? undefined} /> : null}
-    {query.isPending ? <SettingsRow label={t("state.loading")} /> : null}
-    {query.isError ? <SettingsAction label={t("runInspector.evidenceMissing")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /> : null}
-    {!query.isPending && !query.isError && !projection ? <SettingsRow label={t("runInspector.evidenceMissing")} /> : null}
-    {projection ? <>
-      {(["local", "ci"] as const).map(kind => (
-        <SettingsSection key={kind} title={kind === "ci" ? "CI" : t("runInspector.localChecks")}>
-          {projection.evidence[kind].length ? projection.evidence[kind].map(check => (
-            <SettingsRow key={check.command} label={check.command} hint={[check.status, ...check.limitations].join(" · ")} />
-          )) : <SettingsRow label={t("runInspector.evidenceMissing")} />}
-        </SettingsSection>
-      ))}
-      <SettingsRow label={t("runInspector.preview")} hint={t(`runInspector.health.${projection.preview.health}`)} />
-    </> : null}
-    {url && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(url)
-      ? <SettingsAction label={url} actionLabel={t("runs.git.open")} onPress={() => void Linking.openURL(url).catch(() => undefined)} /> : null}
+    {!run.delivery && !run.git ? <Line colors={colors} muted>{t("runList.noDelivery")}</Line> : null}
+    <View style={{ paddingVertical: 4 }}>
+      {run.delivery ? <Field colors={colors} label={t("runInspector.deliveryState")} value={label} /> : null}
+      {run.delivery?.reason ? <Field colors={colors} label={t("runList.reason")} value={run.delivery.reason} /> : null}
+      {run.git ? <Field colors={colors} label={t("runList.branch")} value={`${run.git.branch} (${t("runInspector.base", { ref: run.git.baseRef })})`} /> : null}
+      {run.git ? <Field colors={colors} label={t("runList.baseSha")} value={run.git.baseSha.slice(0, 12)} /> : null}
+      {run.delivery?.sha ? <Field colors={colors} label={t("runList.candidate")} value={run.delivery.sha} /> : null}
+      {run.delivery?.iteration ? <Field colors={colors} label={t("runList.iteration")} value={String(run.delivery.iteration)} /> : null}
+      {run.effective ? <Field colors={colors} label={t("runInspector.workflow")} value={t(`options.workflow.${run.effective.workflow}`)} /> : null}
+      {run.effective ? <Field colors={colors} label={t("runInspector.remote")} value={t(`options.remote.${run.effective.remoteAuthorization}`)} /> : null}
+      {run.delivery?.approval ? <Field colors={colors} label={t("runList.approval")} value={t("runInspector.approvalExpires", { at: dates.format(new Date(run.delivery.approval.expiresAt)) })} /> : null}
+    </View>
+    {checks?.length ? <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingVertical: 6 }}>
+      {checks.map(check => <View key={check.name} style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingVertical: 2 }}>
+        <Dot color={check.status === "passed" ? colors.statusSuccess : colors.statusDanger} />
+        <Text style={{ color: colors.foreground, fontSize: 12 }}>{`${check.name}: ${check.status}`}</Text>
+      </View>)}
+    </View> : null}
+    <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingVertical: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingBottom: 4 }}>{t("runList.evidence")}</Text>
+      {query.isPending ? <Line colors={colors} muted>{t("state.loading")}</Line> : null}
+      {query.isError ? <Line colors={colors} muted>{t("runInspector.evidenceMissing")}</Line> : null}
+      {!query.isPending && !query.isError && !projection ? <Line colors={colors} muted>{t("runInspector.evidenceMissing")}</Line> : null}
+      {projection ? <>
+        {(["local", "ci"] as const).map(kind => projection.evidence[kind].map(check => (
+          <View key={`${kind}:${check.command}`} style={{ paddingHorizontal: 12, paddingVertical: 3 }}>
+            <Text selectable style={{ color: colors.foreground, fontSize: 12 }}>{`${kind === "ci" ? "CI" : t("runInspector.localChecks")}: ${check.command}`}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{[check.status, ...check.limitations].join(" · ")}</Text>
+          </View>
+        )))}
+        <Field colors={colors} label={t("runInspector.preview")} value={t(`runInspector.health.${projection.preview.health}`)} />
+      </> : null}
+    </View>
+    {safeUrl ? <View style={{ padding: 12, borderTopWidth: 1, borderColor: colors.border }}>
+      <Button colors={colors} label={t("runs.git.open")} onPress={() => void Linking.openURL(safeUrl).catch(() => undefined)} />
+    </View> : null}
   </>;
 }
 
-const panes = ["result", "events", "agents", "delivery"] as const;
-
-export function RunInspector({ id, close, navigation, host, theme }: Pick<PluginScreenProps, "navigation" | "host" | "theme"> & { id: string; close(): void }) {
+export function RunInspector({ id, close, navigation, host, colors, openRun, titles, openOperations }: Pick<PluginScreenProps, "navigation" | "host"> & {
+  id: string; close?(): void; colors: Colors; openRun(id: string): void; titles: ReadonlyMap<string, string>; openOperations(): void;
+}) {
   const { t, locale } = useTranslation(messages);
-  const [pane, setPane] = useState<typeof panes[number]>("result");
+  const [pane, setPane] = useState<Pane>("result");
+  const [details, setDetails] = useState(false);
+  const [allEvents, setAllEvents] = useState(false);
   const read = useRpc(runsGetRpc);
   const query = useQuery({ queryKey: ["zelqio.flow.run", id], queryFn: async () => unwrapResult(await read({ id })), refetchInterval: 15_000, retry: false });
-  const run = query.isError ? undefined : query.data;
+  const run = query.data;
   const dates = dateFormatter(locale, "short");
-  return (
-    <SettingsSection title={t("flow.details")}>
-      <SettingsAction label={id} actionLabel={t("flow.back")} onPress={close} />
-      {query.isPending ? <SettingsRow label={t("runs.loading")} /> : null}
-      {query.isError ? <SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /> : null}
-      {run ? <>
-        <SettingsRow label={run.title || run.id} hint={t(`runs.status.${run.status}`)} />
-        <SettingsSelect<typeof panes[number]> label={t("runInspector.view")} value={pane} options={panes.map(value => ({ value, label: t(`runInspector.${value}`) }))} onValueChange={setPane} />
-        {pane === "result" ? <>
-          {run.local?.state === "proposed" || run.local?.state === "postponed" ? <SettingsRow label={t("flow.modelApproval")} /> : null}
-          {run.attention || run.outcome?.state === "needs_review"
-            ? <SettingsRow label={t("flow.actionNeeded")} hint={run.outcome?.notes.join(" · ")} /> : null}
-          <SettingsRow label={t("runInspector.requested")} hint={run.requested?.mode || run.requested?.strategy
-            ? [run.requested.mode ? t(`options.mode.${run.requested.mode}`) : "", run.requested.strategy ? t(`options.strategy.${run.requested.strategy}`) : ""].filter(Boolean).join(" · ")
-            : t("runInspector.inherited")} />
-          <SettingsRow label={t("runInspector.effective")} hint={run.effective
-            ? [t(`options.mode.${run.effective.mode}`), t(`options.strategy.${run.effective.strategy}`)].join(" · ")
-            : t("flow.unknown")} />
-          <Text selectable style={{ color: theme.colors.foreground, padding: 12 }}>{run.result?.text ?? run.error?.text ?? t("runInspector.resultMissing")}</Text>
-          {run.result?.truncated || run.error?.truncated ? <SettingsRow label={t("flow.truncated")} /> : null}
-        </> : null}
-        {pane === "events" ? run.events.length ? [...run.events].reverse().map((event, index) => (
-          <SettingsRow key={index} label={dates.format(new Date(event.at))}
-            hint={[event.kind, event.provider, event.model, event.note].filter(Boolean).join(" · ")} />
-        )) : <SettingsRow label={t("runInspector.eventsMissing")} /> : null}
-        {pane === "agents" ? run.current ? navigation?.openAgent ? (
-          <SettingsAction label={run.current.provider} hint={run.current.model} actionLabel={t("runInspector.openAgent")}
-            onPress={() => navigation.openAgent({ agentId: run.current!.agentId, serverId: host.id })} />
-        ) : <SettingsRow label={run.current.provider} hint={run.current.model} /> : <SettingsRow label={t("runInspector.agentMissing")} /> : null}
-        {pane === "delivery" ? <DeliveryEvidence run={run} /> : null}
-      </> : null}
-    </SettingsSection>
-  );
+  const aside = close ? <Button colors={colors} label={t("runList.back")} onPress={close} /> : null;
+  if (query.isPending) return <Panel colors={colors} title={id} aside={aside}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;
+  if (!run) return <Panel colors={colors} title={id} aside={aside}>
+    <Line colors={colors}>{t("runs.unavailable")}</Line>
+    <View style={{ padding: 12 }}><Button colors={colors} label={t("resources.retry")} onPress={() => void query.refetch()} /></View>
+  </Panel>;
+  const summary = run;
+  const name = run.title || `${run.role} · ${run.id.slice(0, 8)}`;
+  const open = run.status === "running" || run.status === "waiting_quota" || run.status === "queued";
+  const attention = needsAttention(run);
+  const why: string[] = [];
+  if (run.status === "failed") why.push(run.error?.text ?? t("runList.failedNoReason"));
+  if (run.status === "waiting_quota") why.push(run.resumeAt ? t("runs.waitingUntil", { at: dates.format(new Date(run.resumeAt)) }) : t("runList.waitingNoTime"));
+  if (run.status === "queued") why.push(t("runList.queuedWhy"));
+  if (attention && run.status !== "failed") why.push(t(attentionMessage(run)), ...(run.outcome?.notes ?? []));
+  if (run.delivery?.reason && attention) why.push(run.delivery.reason);
+  const outcome = run.outcome ? t(run.outcome.state === "ok" ? "runList.outcome.ok" : "runList.outcome.needsReview") : t("runList.outcome.notAssessed");
+  const events = [...run.events].reverse();
+  const shownEvents = allEvents ? events : events.slice(0, eventLimit);
+  const target = (agentId: string) => navigation?.openAgent ? () => navigation.openAgent({ agentId, serverId: host.id }) : null;
+  const parent = summary.parentRunId;
+  return <Panel colors={colors} title={name} aside={aside}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingTop: 8 }}>
+      <Dot color={toneColor(colors, statusTone(run.status))} />
+      <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(`runs.status.${run.status}`)}</Text>
+      <Tag colors={colors} text={outcome} />
+      {run.attempts > 1 ? <Tag colors={colors} text={t("runList.attempts", { count: run.attempts })} /> : null}
+    </View>
+    <View style={{ borderBottomWidth: 1, borderColor: colors.border }}>
+      <Tabs<Pane> items={panes} value={pane} label={item => t(`runInspector.${item}` as const)} onChange={setPane} colors={colors} />
+    </View>
+    {pane === "result" ? <>
+      {why.length ? <View style={{ margin: 12, padding: 10, borderWidth: 1, borderColor: run.status === "failed" ? colors.statusDanger : colors.statusWarning, borderRadius: 6, gap: 4 }}>
+        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(open && !attention ? "runList.why.waiting" : "runList.why.title")}</Text>
+        {why.map((line, index) => <Text key={index} selectable style={{ color: colors.foreground, fontSize: 12 }}>{line}</Text>)}
+      </View> : null}
+      <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingTop: 8 }}>{t("runList.request")}</Text>
+      <Text selectable style={{ color: colors.foreground, fontSize: 12, paddingHorizontal: 12, paddingBottom: 6 }}>{run.prompt.text}{run.prompt.truncated ? " …" : ""}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingTop: 6 }}>{t("runInspector.result")}</Text>
+      <Text selectable style={{ color: run.result ? colors.foreground : colors.foregroundMuted, fontSize: 12, paddingHorizontal: 12, paddingBottom: 6 }}>
+        {run.result ? run.result.text : t("runInspector.resultMissing")}{run.result?.truncated ? " …" : ""}</Text>
+      {run.result?.truncated || run.error?.truncated ? <Line colors={colors} muted>{t("flow.truncated")}</Line> : null}
+      <View style={{ padding: 12, flexDirection: "row", flexWrap: "wrap", gap: 8, borderTopWidth: 1, borderColor: colors.border }}>
+        <Button colors={colors} label={t(details ? "runList.hideDetails" : "runList.details")} onPress={() => setDetails(value => !value)} />
+        <Button colors={colors} label={t("runInspector.operations")} onPress={openOperations} />
+      </View>
+      {details ? <View style={{ paddingBottom: 8 }}>
+        <Field colors={colors} label={t("runList.id")} value={run.id} />
+        <Field colors={colors} label={t("runList.role")} value={`${run.role} · ${run.capability}`} />
+        <Field colors={colors} label={t("runList.created")} value={dates.format(new Date(run.createdAt))} />
+        <Field colors={colors} label={t("runList.updated")} value={dates.format(new Date(run.updatedAt))} />
+        <Field colors={colors} label={t("runInspector.requested")} value={run.requested?.mode || run.requested?.strategy
+          ? [run.requested.mode ? t(`options.mode.${run.requested.mode}`) : "", run.requested.strategy ? t(`options.strategy.${run.requested.strategy}`) : ""].filter(Boolean).join(" · ") : t("runInspector.inherited")} />
+        <Field colors={colors} label={t("runInspector.effective")} value={run.effective ? [t(`options.mode.${run.effective.mode}`), t(`options.strategy.${run.effective.strategy}`)].join(" · ") : t("flow.unknown")} />
+      </View> : null}
+    </> : null}
+    {pane === "events" ? <View style={{ paddingVertical: 4 }}>
+      {events.length === 0 ? <Line colors={colors} muted>{t("runInspector.eventsMissing")}</Line> : shownEvents.map((event, index) => (
+        <View key={index} style={{ paddingHorizontal: 12, paddingVertical: 5, borderTopWidth: index ? 1 : 0, borderColor: colors.border }}>
+          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "500" }}>{isEventKind(event.kind) ? t(`runList.event.${event.kind}`) : event.kind}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{[dates.format(new Date(event.at)), event.provider, event.model].filter(Boolean).join(" · ")}</Text>
+          {event.note ? <Text selectable style={{ color: colors.foreground, fontSize: 11 }}>{event.note}</Text> : null}
+        </View>
+      ))}
+      {events.length > eventLimit && !allEvents ? <View style={{ padding: 8 }}><Button colors={colors} label={t("runList.showMore", { count: events.length - eventLimit })} onPress={() => setAllEvents(true)} /></View> : null}
+    </View> : null}
+    {pane === "agents" ? <View style={{ paddingVertical: 4 }}>
+      {run.current ? <>
+        <Field colors={colors} label={t("runList.resource")} value={`${run.current.provider} · ${run.current.model}`} />
+        <Field colors={colors} label={t("runList.role")} value={`${run.role} · ${run.capability}`} />
+        <Field colors={colors} label={t("runList.attemptsLabel")} value={String(run.attempts)} />
+        <View style={{ padding: 12 }}>
+          {target(run.current.agentId) ? <Button colors={colors} label={t("runInspector.openAgent")} onPress={target(run.current.agentId)!} /> : <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.sessionUnavailable")}</Text>}
+        </View>
+      </> : <Line colors={colors} muted>{t("runInspector.agentMissing")}</Line>}
+      <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingVertical: 6 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingBottom: 4 }}>{t("runList.coordination")}</Text>
+        {parent ? <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}><Button colors={colors} label={t("runList.parent", { name: titles.get(parent) ?? parent.slice(0, 8) })} onPress={() => openRun(parent)} /></View> : <Line colors={colors} muted>{t("runList.noParent")}</Line>}
+        {run.childRunIds.length ? run.childRunIds.map(child => <View key={child} style={{ paddingHorizontal: 12, paddingBottom: 6 }}>
+          <Button colors={colors} label={titles.get(child) ?? child.slice(0, 8)} onPress={() => openRun(child)} /></View>) : <Line colors={colors} muted>{t("runList.noChildren")}</Line>}
+      </View>
+    </View> : null}
+    {pane === "delivery" ? <DeliveryPane run={run} colors={colors} /> : null}
+  </Panel>;
 }
