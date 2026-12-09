@@ -32,10 +32,14 @@ function reportTime(value: number | null): string | null {
 
 const percent = (value: number | null | undefined): number | null => value != null && value >= 0 && value <= 100 ? value : null;
 
-/** Only a remaining percentage decides the state routing reads; a used percentage is shown, never converted. */
+/**
+ * Only a remaining percentage decides the state routing reads; a used percentage is shown, never converted. A past reset
+ * withdraws the percentage whatever its observation time, so an unknown age never lifts the exclusion a reset imposes.
+ */
 function classifyWindow(remaining: number | null, observed: number | null, resets: number | null, now: number, available: boolean): UsageStatus {
-  if (remaining === null || observed === null || observed > now) return "unknown";
+  if (remaining === null || (observed !== null && observed > now)) return "unknown";
   if (resets !== null && resets <= now) return "reset";
+  if (observed === null) return "unknown";
   if (!available || now - observed >= MAX_USAGE_AGE_MS) return "stale";
   return remaining === 0 ? "exhausted" : "fresh";
 }

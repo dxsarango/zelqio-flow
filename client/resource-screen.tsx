@@ -13,7 +13,7 @@ import { dateFormatter } from "./format";
 import { useCatalog, useZelqioSettings } from "./settings-common";
 import { messages } from "./translations";
 import {
-  maxUtilizationPages, needsMoreRuns, periodStart, summarizeUtilization, topShares, unavailableMetrics, utilizationPeriods,
+  maxUtilizationPages, mergeRuns, needsMoreRuns, periodStart, summarizeUtilization, topShares, unavailableMetrics, utilizationPeriods,
   type Share, type UtilizationPeriod,
 } from "./utilization";
 
@@ -330,22 +330,32 @@ function UtilizationView({ project, setProject, selection, changeSelection, colo
     staleTime: 30_000,
     retry: false,
   });
-  const now = runs.data?.pages[0]?.generatedAt ?? 0;
   const loaded = runs.data?.pages.flatMap(page => page.items) ?? [];
   const total = runs.data?.pages[0]?.total ?? 0;
   const pages = runs.data?.pages.length ?? 0;
-  const more = needsMoreRuns(loaded, !!runs.hasNextPage, pages, period, now);
+  const pagedAt = runs.data?.pages[0]?.generatedAt ?? 0;
+  const more = needsMoreRuns(loaded, !!runs.hasNextPage, pages, period, pagedAt);
   const { fetchNextPage, isFetchingNextPage, isError } = runs;
   useEffect(() => {
     if (more && !isFetchingNextPage && !isError) void fetchNextPage();
   }, [more, isFetchingNextPage, isError, fetchNextPage]);
+  // The newest page, read again once paging ends, holds the runs that moved above the cursor while older pages loaded.
+  const settled = !!runs.data && !more && !isFetchingNextPage;
+  const head = useQuery({
+    queryKey: ["zelqio.flow.utilization.head", project, runs.dataUpdatedAt],
+    queryFn: async () => unwrapResult(await readRuns({ limit: 100, ...(project ? { projectKey: project } : {}) })),
+    enabled: settled && pages > 1,
+    retry: false,
+  });
+  const now = head.data?.generatedAt ?? runs.data?.pages[0]?.generatedAt ?? 0;
+  const merged = mergeRuns(loaded, head.data?.items ?? []);
   const configured = settings.status === "ready" ? settings.values.providers : undefined;
-  const summary = summarizeUtilization(loaded, period, now, (provider, model) => {
+  const summary = summarizeUtilization(merged, period, now, (provider, model) => {
     const config = configured?.[provider];
     return config ? modelFundingOf(config, model) : null;
   });
   const last = loaded[loaded.length - 1];
-  const truncated = !!runs.hasNextPage && pages >= maxUtilizationPages && last !== undefined && last.updatedAt >= periodStart(period, now);
+  const truncated = !!runs.hasNextPage && pages >= maxUtilizationPages && last !== undefined && last.updatedAt >= periodStart(period, pagedAt);
   const known = projects.data?.projects ?? [];
   const choices = [{ value: "", label: t("flow.all") }, ...known.map(item => ({ value: item.key, label: item.name || item.key }))];
   if (project && !known.some(item => item.key === project)) choices.push({ value: project, label: project });

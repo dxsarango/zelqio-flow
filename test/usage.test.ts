@@ -83,6 +83,12 @@ describe("provider usage", () => {
     expect(old.reports.map(report => [report.fetchedAt, report.fetchedAtExact])).toEqual([[null, false], [null, false]]);
     expect(old.reports[0]?.windows[0]).toMatchObject({ status: "unknown", remainingPct: 40 });
 
+    const afterReset = await new UsageCache(() => start).read(async () => ({ fetchedAt: at(-MAX_USAGE_AGE_MS), providers: [
+      { providerId: "alpha", status: "available", windows: [{ id: "session", remainingPct: 40, resetsAt: at(-1) }] },
+      { providerId: "beta", status: "available", windows: [] },
+    ] }));
+    expect(afterReset.reports[0]?.windows[0]?.status).toBe("reset");
+
     const single = await new UsageCache(() => start).read(async () => ({ ...list(at(-MAX_USAGE_AGE_MS)), providers: list("").providers.slice(0, 1) }));
     expect(single.reports[0]).toMatchObject({ fetchedAt: at(-MAX_USAGE_AGE_MS), fetchedAtExact: true });
     expect(single.reports[0]?.windows[0]?.status).toBe("stale");

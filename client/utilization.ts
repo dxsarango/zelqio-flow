@@ -19,6 +19,19 @@ export function needsMoreRuns(loaded: readonly RunSummary[], hasNext: boolean, p
   return hasNext && pages < maxUtilizationPages && (last === undefined || last.updatedAt >= periodStart(period, now));
 }
 
+/**
+ * Pages use a keyset position, so a run updated while older pages load moves above the first page and no later page
+ * returns it. Merging a first page read after paging recovers it; each run counts once, in its latest recorded state.
+ */
+export function mergeRuns(pages: readonly RunSummary[], head: readonly RunSummary[]): RunSummary[] {
+  const runs = new Map<string, RunSummary>();
+  for (const run of [...pages, ...head]) {
+    const known = runs.get(run.id);
+    if (!known || run.updatedAt >= known.updatedAt) runs.set(run.id, run);
+  }
+  return [...runs.values()];
+}
+
 export interface Share { key: string | null; count: number }
 
 /** Counts per key, largest first; ties keep key order. A null key is a run without the recorded value. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunSummary } from "../shared/run-views";
-import { distribution, needsMoreRuns, periodStart, summarizeUtilization, topShares } from "../client/utilization";
+import { distribution, mergeRuns, needsMoreRuns, periodStart, summarizeUtilization, topShares } from "../client/utilization";
 
 const now = Date.parse("2026-12-08T12:00:00Z");
 const day = 86_400_000;
@@ -37,6 +37,13 @@ describe("utilization", () => {
     expect(needsMoreRuns([run("b", { updatedAt: periodStart("day", now) - 1 })], true, 1, "day", now)).toBe(false);
     expect(needsMoreRuns(recent, false, 1, "day", now)).toBe(false);
     expect(needsMoreRuns(recent, true, 20, "day", now)).toBe(false);
+  });
+
+  it("counts a run that moved above the cursor once, in its latest state", () => {
+    const moved = run("m", { updatedAt: now - day, status: "running" });
+    const merged = mergeRuns([run("a"), moved], [{ ...moved, updatedAt: now, status: "delivered" }, run("new")]);
+    expect(merged.map(item => item.id).sort()).toEqual(["a", "m", "new"]);
+    expect(merged.find(item => item.id === "m")?.status).toBe("delivered");
   });
 
   it("orders shares and folds the tail into other", () => {
