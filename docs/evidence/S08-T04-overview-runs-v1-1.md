@@ -20,7 +20,9 @@ Evolution of the S08-T04 handoff (sections 5.1 and 5.2). Agents and Resources ar
 - Active and History views; History has a period filter (24 hours, 7 days, 30 days, all); search by title, role, provider,
   model or id; project and status filters.
 - Coordinations and their delegated runs are grouped. Groups are open in Active and collapsed in History.
-- Paging: 20 groups at a time ("Show more") plus keyset loading of older runs, so History never expands indefinitely.
+- Paging: 20 groups at a time ("Show more") plus keyset loading of 100 older runs on request. Nothing loads older runs on its
+  own; the loaded pages stay in memory and are refreshed every 15 seconds while the screen is open, so a long browsing
+  session grows with what the person chose to load.
 - Contextual inspector, side by side on wide windows and replacing the list on narrow ones: Result, Events, Agents,
   Delivery. A "why" callout gives the failure reason, the wait and resume time, or the attention reason. Technical
   details are on demand. Provider, model, role and attempts, parent and delegated runs, native agent open.
@@ -47,6 +49,12 @@ Both point to History. No runtime or contract changed.
 - Evidence is the projection of the run record. The plugin holds no local check results, so the local line reads
   "not run, partial coverage" for a delivered candidate.
 - Search, period and grouping act on the runs already loaded; the server filters only status, project and provider.
+- A coordination that is part of a parent cycle may show a newer descendant as its own group (the data is inconsistent in
+  that case; no run is lost).
+- The headline "Delivered" counts runs without a pending follow-up delivered in the last 7 days; the project rows count
+  every run delivered in that period, including those with a follow-up.
+- Active holds open work and coordinations with recorded attention; a finished run with a follow-up appears in History,
+  and the empty Active view says so.
 
 ## Validation
 

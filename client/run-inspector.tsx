@@ -102,6 +102,11 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
     <View style={{ padding: 12 }}><Button colors={colors} label={t("resources.retry")} onPress={() => void query.refetch()} /></View>
   </Panel>;
   const summary = run;
+  const stale = query.isRefetchError
+    ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 8 }}>
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.statusWarning, fontSize: 12 }}>{t("runList.stale")}</Text>
+      <Button colors={colors} label={t("resources.retry")} onPress={() => void query.refetch()} />
+    </View> : null;
   const name = run.title || `${run.role} · ${run.id.slice(0, 8)}`;
   const open = run.status === "running" || run.status === "waiting_quota" || run.status === "queued";
   const attention = needsAttention(run);
@@ -123,6 +128,7 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
       <Tag colors={colors} text={outcome} />
       {run.attempts > 1 ? <Tag colors={colors} text={t("runList.attempts", { count: run.attempts })} /> : null}
     </View>
+    {stale}
     <View style={{ borderBottomWidth: 1, borderColor: colors.border }}>
       <Tabs<Pane> items={panes} value={pane} label={item => t(`runInspector.${item}` as const)} onChange={setPane} colors={colors} />
     </View>

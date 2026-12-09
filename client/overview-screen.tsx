@@ -96,7 +96,7 @@ export function OverviewScreen({ colors, compact, project, setProject, openRun, 
         </View>
         <View style={{ flexDirection: compact ? "column" : "row", gap: 12, alignItems: "flex-start" }}>
           <View style={{ flex: 1, minWidth: 0, alignSelf: "stretch" }}>
-            {section(t("flow.attention"), data.attention, run => t(attentionMessage(run) === "flow.actionNeeded" && run.status === "failed" ? "overview.failed" : attentionMessage(run)), t("overview.noAttention"))}
+            {section(t("flow.attention"), data.attention, run => t(attentionMessage(run) === "flow.actionNeeded" && run.status === "failed" ? "overview.failed" : attentionMessage(run)), runs.isError ? t("overview.stateUnknown") : t("overview.noAttention"))}
             {section(t("flow.current"), data.running, () => undefined)}
             {section(t("overview.waiting"), data.waiting, waitNote, t("overview.noWaiting"))}
             {section(t("overview.recent"), data.recent, () => undefined)}

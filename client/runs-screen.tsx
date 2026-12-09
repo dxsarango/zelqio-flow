@@ -53,13 +53,26 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   const groups = useMemo(() => groupRuns(runs), [runs]);
   const titles = useMemo(() => new Map(runs.map(run => [run.id, run.title || `${run.role} · ${run.id.slice(0, 8)}`])), [runs]);
   const dates = dateFormatter(locale, "short");
+  const available = measured || width;
+  const mode = available ? layoutFor(available) : "intermediate";
+  const wide = mode === "wide";
+  const inspector = runId
+    ? <RunInspector key={runId} id={runId} colors={colors} host={host} navigation={navigation} titles={titles} openRun={setRunId} openOperations={() => setOperations(true)}
+      close={wide ? undefined : () => setRunId(null)} />
+    : <Panel colors={colors}><Line colors={colors} muted>{t("runList.select")}</Line></Panel>;
   if (operations) return <>
     <View style={{ marginBottom: 8 }}><Button colors={colors} label={t("flow.back")} onPress={() => setOperations(false)} /></View>
     <RunsSection project={project} />
   </>;
   if (query.isPending) return <Panel colors={colors}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;
-  if (query.isError && !query.data) return <Panel colors={colors}><Line colors={colors}>{t("runs.unavailable")}</Line>
-    <View style={{ padding: 12 }}><Button colors={colors} label={t("resources.retry")} onPress={() => void query.refetch()} /></View></Panel>;
+  if (query.isError && !query.data) return <View style={{ gap: 12 }}>
+    <Panel colors={colors}><Line colors={colors}>{t("runs.unavailable")}</Line>
+      <View style={{ padding: 12, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Button colors={colors} label={t("resources.retry")} onPress={() => void query.refetch()} />
+        <Button colors={colors} label={t("runInspector.operations")} onPress={() => setOperations(true)} />
+      </View></Panel>
+    {runId ? inspector : null}
+  </View>;
   if (!query.data) return null;
   const first = query.data.pages[0]!;
   const now = first.generatedAt;
@@ -71,9 +84,6 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
   const list = visibleGroups(groups, filters, now);
   const pending = runs.filter(run => run.status !== "cancelled" && needsAttention(run)).length;
   const failedBefore = runs.filter(run => run.status === "failed" && !needsAttention(run) && listedForAttention(run, now)).length;
-  const available = measured || width;
-  const mode = available ? layoutFor(available) : "intermediate";
-  const wide = mode === "wide";
   const detailOnly = !wide && runId !== null;
   const set = (patch: Partial<RunFilters>) => setFilters({ ...filters, ...patch });
   const limit = shown.get(filters.view) ?? pageOfGroups;
@@ -109,6 +119,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
         {pending > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyPending", { count: pending })}</Text> : null}
         {failedBefore > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyFailed", { count: failedBefore })}</Text> : null}
         <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyActiveHint", { count: count("history") })}</Text>
+        {query.hasNextPage ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runList.emptyMore")}</Text> : null}
       </> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {filtered ? <Button colors={colors} label={t("runList.clearFilters")} onPress={() => set({ status: "", search: "", period: "all" })} /> : null}
@@ -116,10 +127,6 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
       </View>
     </View>
   ) : null;
-  const inspector = runId
-    ? <RunInspector key={runId} id={runId} colors={colors} host={host} navigation={navigation} titles={titles} openRun={setRunId} openOperations={() => setOperations(true)}
-      close={wide ? undefined : () => setRunId(null)} />
-    : <Panel colors={colors}><Line colors={colors} muted>{t("runList.select")}</Line></Panel>;
   if (detailOnly) return inspector;
   return <View style={{ gap: 8 }} onLayout={event => setMeasured(event.nativeEvent.layout.width)}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", borderBottomWidth: 1, borderColor: colors.border }}>
@@ -140,6 +147,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
     </View>
     <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 11 }}>
       {[t("agentScreen.snapshot", { date: dates.format(new Date(now)) }), t("agentScreen.loaded", { count: runs.length, total: first.total })].join(" · ")}</Text>
+    {projects.isError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("flow.projectError")}</Text> : null}
     {query.isRefetchError ? <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.refreshFailed")}</Text> : null}
     <View style={{ flexDirection: wide ? "row" : "column", alignItems: wide ? "flex-start" : "stretch", gap: 16 }}>
       <View style={{ flex: 1, minWidth: 0 }}>
@@ -148,7 +156,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingTop: 8 }}>
           {list.length > limit ? <Button colors={colors} label={t("runList.showMore", { count: Math.min(pageOfGroups, list.length - limit) })} onPress={() => setShown(current => new Map(current).set(filters.view, limit + pageOfGroups))} /> : null}
-          {query.hasNextPage ? <Button colors={colors} label={t(query.isFetchNextPageError ? "resources.retry" : "agentScreen.loadOlder")} disabled={query.isFetchingNextPage} onPress={() => void query.fetchNextPage()} /> : null}
+          {query.hasNextPage ? <Button colors={colors} label={t(query.isFetchNextPageError ? "resources.retry" : "agentScreen.loadOlder")} disabled={query.isFetching} onPress={() => void query.fetchNextPage()} /> : null}
           {query.isFetchNextPageError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.olderUnavailable")}</Text> : null}
         </View>
       </View>
