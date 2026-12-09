@@ -151,11 +151,14 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
 
     async usedTools(agentId) {
       try {
-        const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 });
+        const limit = 200;
+        const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit });
         const items = entriesOf(page).map(entry => entry.item);
-        // An empty read says nothing about the tools: only a timeline with content can show their absence.
-        if (items.length === 0) return null;
-        return items.some(item => item?.type === "tool_call" && typeof item.name === "string" && /zelqio_/.test(item.name));
+        const used = items.some(item => item?.type === "tool_call" && typeof item.name === "string" && /zelqio_/.test(item.name));
+        // A call is proof. Its absence is only proof when the read holds the whole history: an empty read says nothing, and a
+        // full window may have pushed an early call out.
+        if (used) return true;
+        return items.length === 0 || items.length >= limit ? null : false;
       } catch {
         return null;
       }

@@ -38,6 +38,8 @@ it.each([
   ["a coordination tool call", [{ item: { type: "tool_call", name: "mcp__paseo__zelqio_authority" } }], true],
   ["a timeline without one", [{ item: { type: "assistant_message", text: "done" } }, { item: { type: "tool_call", name: "Bash" } }], false],
   ["an empty read", [], null],
+  ["a full window without one, which may have pushed an early call out", Array.from({ length: 200 }, () => ({ item: { type: "tool_call", name: "Read" } })), null],
+  ["a full window that still holds one", [{ item: { type: "tool_call", name: "zelqio_delegate" } }, ...Array.from({ length: 199 }, () => ({ item: { type: "tool_call", name: "Read" } }))], true],
 ])("reports whether the timeline shows %s", async (_label, entries, expected) => {
   const refetch = vi.fn(async () => ({ entries }));
   const api = { agents: { ref: () => ({ timeline: { refetch } }) } } as unknown as PaseoApi;

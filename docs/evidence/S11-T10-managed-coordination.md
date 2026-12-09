@@ -1,6 +1,6 @@
 # S11-T10 — Coordinación gestionada mediante `runs.submit`
 
-Fecha: 2026-12-09. Base: `main` en `aebddc6`, Paseo 0.20.2 instalado y 0.20.3 publicado. Distingue **código verificado**, **prueba sintética** y **validación con proveedores reales** (pendiente, §8).
+Fecha: 2026-12-09. Las filas «Confirmado» del §1 son lectura del código en `aebddc6`, contrastada por una revisión de código; no son pruebas ejecutadas salvo donde se cita una prueba. Base: `main` en `aebddc6`, Paseo 0.20.2 instalado y 0.20.3 publicado. Distingue **código verificado**, **prueba sintética** y **validación con proveedores reales** (pendiente, §8).
 
 ## 1. Qué se comprobó contra el código
 
@@ -21,7 +21,7 @@ Conclusión: `runs.submit` con `role: "orchestrator"` y `capability: "coordinate
 
 ## 2. Cambio mínimo (este PR) y un camino descartado
 
-**Descartado: puerta previa por `supportsMcpServers`.** Paseo informa por agente `capabilities.supportsMcpServers`. Leído en el daemon habitual (solo lectura, `paseo agent inspect`), solo el agente **vivo** informa `true`; agentes de Claude y Codex inactivos o cerrados, que sí recibieron herramientas de plugin, informan `false`, igual que los de OpenCode, Junie y Antigravity. El indicador describe una sesión viva, no la capacidad del proveedor, y justo después de crear el agente no es fiable. Una puerta basada en él habría bloqueado coordinadores válidos. Se implementó, se comprobó con esos datos y se retiró antes de integrar.
+**Descartado: puerta previa por `supportsMcpServers`.** Paseo informa por agente `capabilities.supportsMcpServers`. Leído en el daemon habitual con `paseo agent inspect` (solo los indicadores de capacidades de cada agente; no se leyó el contenido de ningún proyecto ni conversación), solo el agente **vivo** informa `true`; agentes de Claude y Codex inactivos o cerrados, que sí recibieron herramientas de plugin, informan `false`, igual que los de OpenCode, Junie y Antigravity. El indicador describe una sesión viva, no la capacidad del proveedor, y justo después de crear el agente no es fiable. Una puerta basada en él habría bloqueado coordinadores válidos. Se implementó, se comprobó con esos datos y se retiró antes de integrar.
 
 **Entregado: detección informativa.** Un coordinador gestionado (raíz con `capability: "coordinate"`) que termina sin hijos y sin ninguna llamada a una herramienta `zelqio_*` en su historial queda con el resultado `needs_review` y la nota «The coordinator never used Zelqio's coordination tools: its provider may not expose them.»
 
@@ -35,7 +35,8 @@ Pruebas: `test/real-test-findings.test.ts` (nota cuando no hay llamadas, silenci
 Límites que se mantienen:
 - Es posterior, no preventiva: avisa al terminar, no impide un arranque inútil. La garantía previa depende de que Paseo exponga la capacidad de herramientas **por proveedor** antes de crear el agente (propuesta upstream, no se duplica). Mientras tanto, la prueba efectiva es que el coordinador llame a `zelqio_authority` y obtenga `authoritative`; la guía inyectada y el encargo del §9 lo exigen como primera acción.
 - Un coordinador que decide legítimamente no delegar nada también recibe la nota si no llamó a ninguna herramienta: es una pista de revisión, no un error.
-- La ventana leída es de 200 entradas recientes: un coordinador con un historial muy largo y sin hijos podría dar un falso aviso.
+- La lectura es de las 200 entradas más recientes. Una llamada encontrada basta; la ausencia solo cuenta si la lectura contiene todo el historial. Con una ventana llena el resultado es «no se sabe» y no genera nota.
+- El formato del elemento de la línea de tiempo (`tool_call` con `name`) es el mismo que ya usa `failedTools` desde la primera validación real; no se ha tomado un fixture de cada proveedor.
 
 ## 3. Garantías frente a llamadas tardías, duplicadas y cambios de sesión
 
@@ -97,7 +98,7 @@ Siguiente paso técnico sin PASEO-C01: «New coordination» abre siempre un run 
 ## 8. Validación
 
 Hecho:
-- Pruebas unitarias de la detección informativa (ver §2) y suite completa en verde (89 ficheros, 1240 pruebas).
+- Pruebas unitarias de la detección informativa (ver §2) y suite completa en verde en local y en la CI del PR (typecheck, lint y vitest en Ubuntu, macOS y Windows).
 - D1–D7 y S1–S8 existentes cubren delegación, paralelismo y retorno de resultados con proveedor sintético (0.20.2).
 
 No hecho, y por qué:

@@ -3914,9 +3914,9 @@
           "kind": "local",
           "command": "npm run typecheck; npm run lint; npx vitest run (89 ficheros, 1240 pruebas); paseo agent inspect sobre agentes vivos y cerrados del daemon habitual (solo lectura)",
           "result": "PASS",
-          "sha": null,
+          "sha": "694988aee397b2bee4ccd57c28a3003e5ed71d3f",
           "date": "2026-12-09",
-          "notes": "Una puerta previa por capabilities.supportsMcpServers se implemento y se descarto: solo el agente vivo informa true, agentes inactivos de Claude y Codex informan false. Se entrega una deteccion informativa: un coordinador gestionado que termina sin hijos ni llamadas zelqio_* queda needs_review con nota. No bloquea ni sustituye proveedor.",
+          "notes": "Una puerta previa por capabilities.supportsMcpServers se implemento y se descarto: solo el agente vivo informa true, agentes inactivos de Claude y Codex informan false. Se entrega una deteccion informativa: un coordinador gestionado que termina sin hijos ni llamadas zelqio_* queda needs_review con nota. No bloquea ni sustituye proveedor. La inspeccion del daemon habitual leyo solo indicadores de capacidades de agentes, no contenido de proyectos ni conversaciones. La deteccion trata una ventana de lectura llena como no se sabe (correccion posterior al SHA indicado, con prueba).",
           "limitations": "Deteccion posterior, no preventiva; depende de que Paseo exponga la capacidad por proveedor antes de crear el agente. Sin coordinacion real con proveedores reales en 0.20.2."
         }
       ]
