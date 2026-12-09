@@ -379,7 +379,11 @@ function ModelChooser({ provider, authorized, onChange }: {
   );
 }
 
-export function SettingsScreen({ theme, layout, categoryRequest }: Props & { categoryRequest?: { category: "providers" } }) {
+/**
+ * `powerStatus` is passed only by the Flow shell, whose own reads have already started the runtime: `power.state` waits for the
+ * runtime to be ready, and the standalone Settings page must not be the one to start it. Without it the status is not shown.
+ */
+export function SettingsScreen({ theme, layout, categoryRequest, powerStatus = false }: Props & { categoryRequest?: { category: "providers" }; powerStatus?: boolean }) {
   const { t } = useTranslation(messages);
   const store = useZelqioSettings();
   const { catalog, failed: catalogFailed, retry } = useCatalog();
@@ -451,7 +455,7 @@ export function SettingsScreen({ theme, layout, categoryRequest }: Props & { cat
             <SettingsSwitch label={t("prefs.nativePermissionReview")} hint={t("prefs.nativePermissionReviewHint")} value={draft.nativePermissionReview} onValueChange={(nativePermissionReview) => set({ nativePermissionReview })} />
             <SettingsSwitch label={t("prefs.preventSleep")} hint={t("prefs.preventSleepHint")} value={draft.power.preventSleep} onValueChange={(preventSleep) => set({ power: { preventSleep } })} />
           </SettingsSection>
-          <PowerStatus active={active === "general"} />
+          {powerStatus ? <PowerStatus active={active === "general"} /> : null}
           </>
         );
       case "providers":

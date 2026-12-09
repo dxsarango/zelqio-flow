@@ -107,7 +107,7 @@ export function FlowScreen(props: PluginScreenProps) {
         <View style={{ flex: 1, display: !setup && section === "settings" ? "flex" : "none" }}
           accessibilityElementsHidden={setup || section !== "settings"} importantForAccessibility={setup || section !== "settings" ? "no-hide-descendants" : "auto"}>
           <SettingsSection title=""><SettingsAction label={t("setup.title")} actionLabel={t("flow.setup")} onPress={() => setSetupOverride(true)} /></SettingsSection>
-          <SettingsScreen {...surfaceProps} categoryRequest={providerSettings} />
+          <SettingsScreen {...surfaceProps} categoryRequest={providerSettings} powerStatus={!setup && section === "settings"} />
         </View>
       ) : null}
       {setup ? (
