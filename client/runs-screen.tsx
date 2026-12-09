@@ -64,16 +64,14 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
     <View style={{ marginBottom: 8 }}><Button colors={colors} label={t("flow.back")} onPress={() => setOperations(false)} /></View>
     <RunsSection project={project} />
   </>;
-  if (query.isPending) return <Panel colors={colors}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;
-  if (query.isError && !query.data) return <View style={{ gap: 12 }}>
-    <Panel colors={colors}><Line colors={colors}>{t("runs.unavailable")}</Line>
+  if (!query.data) return <View style={{ gap: 12 }}>
+    <Panel colors={colors}><Line colors={colors}>{t(query.isPending ? "runs.loading" : "runs.unavailable")}</Line>
       <View style={{ padding: 12, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Button colors={colors} label={t("resources.retry")} onPress={() => void query.refetch()} />
+        <Button colors={colors} label={t("resources.retry")} disabled={query.isFetching} onPress={() => void query.refetch()} />
         <Button colors={colors} label={t("runInspector.operations")} onPress={() => setOperations(true)} />
       </View></Panel>
     {runId ? inspector : null}
   </View>;
-  if (!query.data) return null;
   const first = query.data.pages[0]!;
   const now = first.generatedAt;
   const known = projects.data?.projects ?? [];
