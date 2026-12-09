@@ -59,9 +59,33 @@ describe("provider usage", () => {
     expect(afterReset.reports[0]?.windows[0]).toMatchObject({ status: "reset", remainingPct: 0 });
     now += 4 * 60_000;
     const old = await cache.read(fetch);
-    expect(old.reports[0]?.windows[1]?.status).toBe("stale");
+    // Two reports share the list time, which only bounds each of them: their age is no longer known.
+    expect(old.reports[0]?.windows[1]).toMatchObject({ status: "unknown", remainingPct: 100 });
     const fresh = await new UsageCache(() => now).read(async () => usageFixture(at(now - start)));
     expect(fresh.reports[0]?.windows[1]?.status).toBe("fresh");
+  });
+
+  it("never attributes the oldest report time of the compatibility list to every report", async () => {
+    // Paseo 0.20 lists usage reports through a projection without per-report times; the top-level time is the oldest one.
+    const list = (fetchedAt: string) => ({
+      fetchedAt,
+      providers: [
+        { providerId: "alpha", status: "available", windows: [{ id: "session", remainingPct: 40, usedPct: 60 }] },
+        { providerId: "beta", status: "available", windows: [{ id: "weekly", usedPct: 25 }] },
+      ],
+    });
+    const recent = await new UsageCache(() => start).read(async () => list(at(-60_000)));
+    expect(recent.reports.map(report => [report.fetchedAt, report.fetchedAtExact])).toEqual([[at(-60_000), false], [at(-60_000), false]]);
+    expect(recent.reports[0]?.windows[0]).toMatchObject({ status: "fresh", remainingPct: 40, usedPct: 60 });
+    expect(recent.reports[1]?.windows[0]).toMatchObject({ status: "unknown", remainingPct: null, usedPct: 25 });
+
+    const old = await new UsageCache(() => start).read(async () => list(at(-MAX_USAGE_AGE_MS)));
+    expect(old.reports.map(report => [report.fetchedAt, report.fetchedAtExact])).toEqual([[null, false], [null, false]]);
+    expect(old.reports[0]?.windows[0]).toMatchObject({ status: "unknown", remainingPct: 40 });
+
+    const single = await new UsageCache(() => start).read(async () => ({ ...list(at(-MAX_USAGE_AGE_MS)), providers: list("").providers.slice(0, 1) }));
+    expect(single.reports[0]).toMatchObject({ fetchedAt: at(-MAX_USAGE_AGE_MS), fetchedAtExact: true });
+    expect(single.reports[0]?.windows[0]?.status).toBe("stale");
   });
 
   it("coalesces reads and backs off on failures while retaining stale data", async () => {
