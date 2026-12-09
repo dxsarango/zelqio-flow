@@ -20,6 +20,7 @@ import { heldForOwner, localGrant, localScopeDigest, LOCAL_AUTHORIZATION_TTL_MS,
 import { checkLocalPolicyPaths, localPolicyRevision, resolveLocalPolicy, type LocalPolicyUsage } from "./local-policy";
 import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
+import type { CoordinatorPreview } from "../shared/coordination";
 import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from "./coordinator-authority";
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
 import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
@@ -55,6 +56,13 @@ export interface AgentSnapshot {
   /** When the turn in progress started, in epoch milliseconds. */
   turnStartedAt?: number | null;
 }
+
+/** What stands for the session of an agent whose provider has reported none. */
+export const standInSession = (agentId: string) => `agent:${agentId}`;
+
+/** How often and for how long a launch waits for its coordinator's provider session: 250 ms, one minute. */
+const SESSION_BIND_PAUSE_MS = 250;
+const SESSION_BIND_ATTEMPTS = 240;
 
 /** Consecutive ambiguous create failures under one attempt key after which the run is failed. */
 export const MAX_AMBIGUOUS_CREATES = 3;
@@ -226,6 +234,8 @@ export function routeNote(decision: { selected?: unknown; ranked?: unknown[]; ex
  */
 export class RunManager {
   private readonly clock: () => number;
+  /** Launched coordinators whose provider session is still being recorded, by agent. */
+  private readonly binding = new Map<string, Promise<void>>();
   private readonly maxConcurrent: number;
   private readonly maxAttempts: number;
   private readonly defaultWaitMs: number;
@@ -270,14 +280,56 @@ export class RunManager {
     return this.exclusive(work);
   }
 
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"] } & SessionOverride): Promise<RunRecord> {
+  /**
+   * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
+   * never reopened) instead of creating another. A key reused for another goal or directory is refused.
+   */
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
-      const run = this.queuedRun(input);
+      if (input.key) {
+        const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
+        if (existing) {
+          if (existing.prompt !== input.prompt || existing.cwd !== input.cwd) throw new ZelqioError("invalid_input", "This request key was already used for another goal or project.");
+          return existing;
+        }
+      }
+      const run = { ...this.queuedRun(input), ...(input.key ? { delegationKey: input.key } : {}) };
       if (!resolveRoles(await this.roles()).some(role => role.id === run.role)) throw new ZelqioError("invalid_input", `Unknown role: ${run.role}`);
       await this.save(run, true);
       await this.startQueued();
       return (await this.find(run.id)) ?? run;
     });
+  }
+
+  /**
+   * What `submit` would choose now for a coordinator of this directory: the same routing as a launch. Read-only: it saves no
+   * run, creates nothing and clears no remembered limit. It promises nothing about the coordination tools, which only the
+   * session can confirm after it starts.
+   */
+  async previewCoordinator(cwd: string): Promise<CoordinatorPreview> {
+    const draft = this.queuedRun({ prompt: "preview", cwd, role: "orchestrator", capability: "coordinate" });
+    const ctx = await this.context(true);
+    const decision = await this.choose(draft, ctx);
+    const resolution = resolveSettings(ctx.settings, { project: draft.projectKey ?? cwd });
+    let workspace: CoordinatorPreview["workspace"] = "directory";
+    if (this.deps.git && this.deps.port.createWorktree) {
+      try {
+        if (await this.deps.git.plan(cwd, draft)) workspace = "worktree";
+      } catch {
+        workspace = "blocked";
+      }
+    }
+    const target = decision.selected;
+    const modes = ctx.catalog.providers.find(entry => entry.id === target?.provider)?.modes ?? [];
+    return {
+      coordinator: target ? { provider: target.provider, model: target.model } : null,
+      reasons: target ? [] : [...new Set(decision.excluded.map(entry => entry.reason))],
+      strategy: resolution.values.strategy, strategySource: resolution.sources.strategy === "project" ? "project" : "global",
+      mode: resolution.values.mode, workflow: resolution.values.workflow, remoteAuthorization: resolution.values.remoteAuthorization,
+      workspace,
+      permissions: workspace === "worktree" && ctx.settings.nativePermissionReview && nativeReviewMode(modes) ? "native_review" : "provider_default",
+      localExecution: ctx.settings.localExecution.mode, extraUsage: ctx.settings.consumptionOptIn,
+    };
   }
 
   private queuedRun(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"] } & SessionOverride): RunRecord {
@@ -603,6 +655,37 @@ export class RunManager {
     };
   }
 
+  /**
+   * Records the session of a coordinator this launch just created, so that its first authority check can be confirmed
+   * without waiting for the next tick. A provider reports the session as its first turn opens. The stand-in id is never
+   * recorded here, because the real one would then read as a session change; the tick still covers such a provider.
+   */
+  private bindSession(run: RunRecord): void {
+    const agentId = run.current!.agentId;
+    const bind = async () => {
+      for (let attempt = 0; attempt < SESSION_BIND_ATTEMPTS; attempt += 1) {
+        const snapshot = await this.deps.port.snapshot(agentId);
+        if (!snapshot?.sessionId || snapshot.archived || snapshot.status === "closed") return;
+        if (snapshot.sessionId !== standInSession(agentId)) {
+          await this.rebindRoot(run, snapshot);
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, SESSION_BIND_PAUSE_MS));
+      }
+    };
+    // A failed read is not a failed launch: the next tick reconciles the run.
+    this.binding.set(agentId, bind().catch(() => undefined).finally(() => { this.binding.delete(agentId); }));
+  }
+
+  /**
+   * Resolves once the launch in progress, if any, has finished and the session it was recording for this agent is
+   * stored. It only waits: the binding belongs to the launch, never to whoever asks.
+   */
+  async sessionBound(agentId: string): Promise<void> {
+    await this.exclusive(async () => undefined);
+    await this.binding.get(agentId);
+  }
+
   private async rebindRoot<T extends RunRecord>(run: T, snapshot: AgentSnapshot | null): Promise<T> {
     const current = run.current;
     if (!snapshot || !current || run.parentRunId !== null || run.status !== "running" || run.local
@@ -908,14 +991,14 @@ export class RunManager {
     return (await this.deps.readRoles?.().catch(() => ({}))) ?? {};
   }
 
-  private async context() {
+  private async context(readOnly = false) {
     const [settings, catalog, usage, roles] = await Promise.all([this.deps.readSettings(), this.deps.readCatalog(), this.deps.readUsage(), this.roles()]);
     if (!settings) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return { settings, catalog, usage, roles, remembered: await this.rememberedLimits(usage) };
+    return { settings, catalog, usage, roles, remembered: await this.rememberedLimits(usage, readOnly) };
   }
 
   /** Providers an earlier run found exhausted that are still excluded, unless Paseo has since reported fresh quota for them. */
-  private async rememberedLimits(usage: UsageSnapshot | null): Promise<Record<string, number>> {
+  private async rememberedLimits(usage: UsageSnapshot | null, readOnly: boolean): Promise<Record<string, number>> {
     if (!this.deps.exhaustion) return {};
     try {
       const active = await this.deps.exhaustion.active();
@@ -924,7 +1007,7 @@ export class RunManager {
         const quota = quotas.get(id);
         return quota?.status === "fresh" && quota.observedAt !== undefined && quota.observedAt > active[id] && (quota.remainingPct ?? 0) > 0;
       });
-      if (recovered.length) await this.deps.exhaustion.clear(recovered);
+      if (recovered.length && !readOnly) await this.deps.exhaustion.clear(recovered);
       return Object.fromEntries(Object.entries(active).filter(([id]) => !recovered.includes(id)));
     } catch {
       return {}; // An unreadable record never blocks routing.
@@ -1035,7 +1118,8 @@ export class RunManager {
         if (blockers.some(dep => dep?.gitPlan && !["integrated", "no_changes"].includes(dep.delivery?.state ?? ""))) continue;
         let prepared = next;
         // A trivial request does not need its own worktree: it runs in place, with a baseline that tells its changes apart.
-        const trivial = next.parentRunId === null && (next.complexity ?? estimateComplexity(next.prompt)) === "low";
+        // A coordinator is never trivial, however short its goal: its delegated writers branch from its own checkout.
+        const trivial = next.parentRunId === null && next.capability !== "coordinate" && (next.complexity ?? estimateComplexity(next.prompt)) === "low";
         if (this.deps.git && writes(next) && !next.local && !next.gitPlan && !next.adopted && trivial) {
           const baseline = await this.deps.git.baseline(next.cwd).catch(() => null);
           if (baseline) {
@@ -1216,6 +1300,7 @@ export class RunManager {
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id, note: routeNote(decision, grant) });
       await this.save(working);
+      if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.bindSession(working);
     } catch (error) {
       const failures = working.createFailures?.key === key ? working.createFailures.count + 1 : 1;
       if (run.local?.policyId && phase === "agent") {

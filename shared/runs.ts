@@ -244,6 +244,8 @@ export const runSubmitInput = z.strictObject({
   role: reference.default("developer"),
   capability: capability.default("implement"),
   complexity: z.enum(["low", "medium", "high"]).optional(),
+  /** Makes the request idempotent: repeating it with the same key returns the run it created. */
+  key: reference.optional(),
   /** Session overrides for this run only. A mode more elevated than the project's is ignored. */
   strategy: sessionOverride.shape.strategy,
   mode: sessionOverride.shape.mode,

@@ -5,6 +5,8 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ApprovalRequests } from "./server/approval-requests";
 import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
+import { coordinationProjects } from "./server/coordination-projects";
+import { coordinationOptionsRpc } from "./shared/coordination";
 import { delegationTools, type ChildSummary } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
@@ -211,7 +213,8 @@ export default function contribute(server: PluginServerContext) {
     delegate: async (agentId, input) => summarize(await runs.delegate(agentId, input)),
     children: async agentId => (await runs.children(agentId)).map(summarize),
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
-    authority: agentId => runs.authority(agentId),
+    // A new coordinator can ask before its launch has finished recording the session: let that finish, then only read.
+    authority: async agentId => { await runs.sessionBound(agentId); return runs.authority(agentId); },
     recordReview: async (agentId, input) => runs.recordReview(agentId, input),
   });
 
@@ -236,6 +239,19 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, runsSubmitRpc, async (input, { paseo }) => {
     await ready(paseo);
     return runs.submit(input);
+  });
+  // Read-only: projects Paseo has open and what `runs.submit` would use for a coordinator there. It starts no runtime.
+  handleZelqio(server, coordinationOptionsRpc, async (input, { paseo }) => {
+    remember(paseo);
+    const projects = coordinationProjects(await paseo.workspaces.list().then(result => result.entries, () => {
+      throw new ZelqioError("unavailable", "Paseo could not list its projects.");
+    }));
+    const found = input.projectKey ? projects.find(project => project.key === normalizeProjectKey(input.projectKey!)) : undefined;
+    if (input.projectKey && !found) throw new ZelqioError("not_found", "Paseo has no open project with that key.");
+    return {
+      projects: projects.map(({ key, name }) => ({ key, name })),
+      selected: found ? { key: found.key, cwd: found.cwd, preview: await runs.previewCoordinator(found.cwd) } : null,
+    };
   });
   // Per-task decisions remain separate from the standing policy and accept no caller-supplied approver.
   handleZelqio(server, localRunsProposeRpc, async (input, { paseo }) => {
