@@ -10,10 +10,14 @@ const usageSnapshot = z.object({
     sourceId: z.string(),
     status: sourceStatus,
     fetchedAt: z.string().nullable(),
+    /** False when `fetchedAt` only bounds the observation from below: the report was read then or later. */
+    fetchedAtExact: z.boolean().optional(),
     windows: z.array(z.object({
       id: z.string(),
       status: usageStatus,
       remainingPct: z.number().min(0).max(100).nullable(),
+      /** Reported as used by the source; never derived from `remainingPct`, nor the reverse. */
+      usedPct: z.number().min(0).max(100).nullable().optional(),
       resetsAt: z.string().nullable(),
       durationSeconds: z.number().positive().nullable(),
     })),

@@ -205,7 +205,7 @@ export function FlowScreen(props: PluginScreenProps) {
         {runId ? <RunInspector {...props} key={runId} id={runId} close={() => setRunId(null)} /> : null}
       </> : null}
       {section === "agents" ? <AgentsScreen project={project} setProject={changeProject} host={props.host} navigation={props.navigation} colors={colors} openRun={id => { setRunId(id); setSection("runs"); }} /> : null}
-      {section === "resources" ? <ResourceScreen project={project} selection={resources} changeSelection={setResources} openSettings={openProviderSettings} /> : null}
+      {section === "resources" ? <ResourceScreen project={project} setProject={changeProject} selection={resources} changeSelection={setResources} openSettings={openProviderSettings} colors={colors} compact={compact} /> : null}
     </ScrollView>
   );
   return (
