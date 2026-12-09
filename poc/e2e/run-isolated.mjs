@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 // Runs every selected scenario of run.mjs in its own isolated daemon and home: quota samples, the plugin's usage cache
 // and provider suspensions of one scenario can never reach another. Each run gets its own run id.
-const [, , sandbox, runId, git, version = "0.20.2", ...selection] = process.argv;
+const [, , sandbox, runId, git, version = "0.20.3", ...selection] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/run-isolated.mjs <sandbox> <run-id> <git.exe> [version] [S1 S2 …]");
 const scenarios = selection.length ? selection : ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"];
 assert(scenarios.every(id => /^S[1-8]$/.test(id)), "Select scenarios S1–S8");

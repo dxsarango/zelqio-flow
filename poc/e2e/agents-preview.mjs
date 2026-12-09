@@ -10,7 +10,7 @@ import { isolate } from "./isolation.mjs";
 // consumed. Pass `--empty` for a state without runs. The daemon stays up; stop it with `paseo daemon stop --home <home>`.
 const args = process.argv.slice(2).filter(arg => arg !== "--empty");
 const emptyState = process.argv.includes("--empty");
-const [sandbox, runId, git, version = "0.20.2"] = args;
+const [sandbox, runId, git, version = "0.20.3"] = args;
 assert(sandbox && runId && git, "Usage: node poc/e2e/agents-preview.mjs <sandbox> <run-id> <git.exe> [version] [--empty]");
 const probe = isolate(sandbox, runId, git, version, { delegation: false, fixtureTools: false });
 const repository = fileURLToPath(new URL("../../", import.meta.url));
