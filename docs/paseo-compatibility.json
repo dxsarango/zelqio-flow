@@ -3,9 +3,9 @@
   "policy": "docs/COMPATIBILITY.md#política-mientras-paseo-sea-anterior-a-100",
   "verified": [
     {
-      "version": "0.20.2",
-      "date": "2026-12-08",
-      "evidence": "SDK 0.20.2 aditivo frente a 0.19.3 (plugin, client, protocol). Worktrees cortados desde la rama local (refs/heads), comprobado con poc/e2e/worktree-base.mjs. S1-S8 por escenario en Paseo aislado y suite completa (docs/evidence/S11-paseo-0.20.2-compatibility.md). Las versiones anteriores a 0.20.2 dejan de mantenerse (historial en Git)."
+      "version": "0.20.3",
+      "date": "2026-12-09",
+      "evidence": "SDK 0.20.3 aditivo frente a 0.20.2: agent-tools.ts y lifecycle.ts sin cambios (AgentToolContext sigue sin identidad de turno). typecheck, lint y suite completa con el SDK fijado; S1-S8, D1-D7 y worktree-base en daemon aislado 0.20.3. Ver docs/evidence/S11-paseo-0.20.3-compatibility.md. Las versiones anteriores a 0.20.3 dejan de mantenerse (historial en Git)."
     }
   ]
 }
