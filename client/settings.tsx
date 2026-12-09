@@ -165,11 +165,12 @@ function ProjectOverrides({ draft, set, theme }: { draft: ZelqioSettings; set: (
 
 /** Retention of the plugin's local run state, and the manual actions on it. Actions apply right away, not on Save. */
 /** Read-only: the sleep hold as the plugin holds it right now. Nothing here changes the host. */
-function PowerStatus() {
+function PowerStatus({ active }: { active: boolean }) {
   const { t } = useTranslation(messages);
   const read = useRpc(powerStateRpc);
-  const query = useQuery({ queryKey: ["zelqio.power.state"], queryFn: async () => unwrapResult(await read({})), refetchInterval: 10_000, retry: false });
-  const state = query.data;
+  const query = useQuery({ queryKey: ["zelqio.power.state"], queryFn: async () => unwrapResult(await read({})), enabled: active, refetchInterval: 10_000, retry: false });
+  // A failed refresh makes the whole status unknown: the last good read must not keep claiming a live hold.
+  const state = query.isError ? undefined : query.data;
   const verdict = powerVerdict(state);
   const yes = (value: boolean) => t(value ? "prefs.power.yes" : "prefs.power.no");
   return (
@@ -181,7 +182,7 @@ function PowerStatus() {
         <SettingsRow label={t(`prefs.power.request.${suspendRequestKey(state)}`)}
           hint={state.request?.reason ? t(`prefs.power.reason.${state.request.reason}`) : undefined} />
       </> : null}
-      {query.isError ? <SettingsAction label={t("prefs.power.unreadable")} actionLabel={t("state.retry")} onPress={() => void query.refetch()} /> : null}
+      {query.isError ? <SettingsAction label={t("prefs.power.unreadable")} actionLabel={t("state.retry")} disabled={query.isFetching} onPress={() => void query.refetch()} /> : null}
     </SettingsSection>
   );
 }
@@ -450,7 +451,7 @@ export function SettingsScreen({ theme, layout, categoryRequest }: Props & { cat
             <SettingsSwitch label={t("prefs.nativePermissionReview")} hint={t("prefs.nativePermissionReviewHint")} value={draft.nativePermissionReview} onValueChange={(nativePermissionReview) => set({ nativePermissionReview })} />
             <SettingsSwitch label={t("prefs.preventSleep")} hint={t("prefs.preventSleepHint")} value={draft.power.preventSleep} onValueChange={(preventSleep) => set({ power: { preventSleep } })} />
           </SettingsSection>
-          <PowerStatus />
+          <PowerStatus active={active === "general"} />
           </>
         );
       case "providers":
