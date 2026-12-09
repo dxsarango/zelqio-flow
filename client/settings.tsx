@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { ZelqioError } from "../shared/errors";
 import { stateDeleteRpc, stateExportRpc, statePurgeRpc } from "../shared/local-state";
+import { powerStateRpc } from "../shared/power";
 import { unwrapResult } from "../shared/rpc";
 import { resolveSettings } from "../shared/scoped-settings";
 import type { ProviderCatalogData } from "../shared/providers";
@@ -36,6 +37,7 @@ import {
   type ZelqioSettings,
 } from "../shared/settings";
 import { IssueList, useCatalog, useZelqioSettings } from "./settings-common";
+import { powerVerdict, suspendRequestKey } from "./power-view";
 import { messages } from "./translations";
 
 type Props = PluginSurfaceProps;
@@ -162,6 +164,28 @@ function ProjectOverrides({ draft, set, theme }: { draft: ZelqioSettings; set: (
 }
 
 /** Retention of the plugin's local run state, and the manual actions on it. Actions apply right away, not on Save. */
+/** Read-only: the sleep hold as the plugin holds it right now. Nothing here changes the host. */
+function PowerStatus() {
+  const { t } = useTranslation(messages);
+  const read = useRpc(powerStateRpc);
+  const query = useQuery({ queryKey: ["zelqio.power.state"], queryFn: async () => unwrapResult(await read({})), refetchInterval: 10_000, retry: false });
+  const state = query.data;
+  const verdict = powerVerdict(state);
+  const yes = (value: boolean) => t(value ? "prefs.power.yes" : "prefs.power.no");
+  return (
+    <SettingsSection title={t("prefs.power.title")}>
+      <SettingsRow label={t(`prefs.power.verdict.${verdict}`)} hint={query.isError ? t("prefs.power.unreadable") : undefined} />
+      {state ? <>
+        <SettingsRow label={t("prefs.power.summary", { saved: yes(state.preventSleep), requested: yes(state.holdRequested), active: yes(state.holdActive) })} hint={t("prefs.power.requestedHint")} />
+        <SettingsRow label={t("prefs.power.suspend", { value: t(state.suspendSupported ? "prefs.power.available" : "prefs.power.unavailable") })} hint={t("prefs.power.suspendHint")} />
+        <SettingsRow label={t(`prefs.power.request.${suspendRequestKey(state)}`)}
+          hint={state.request?.reason ? t(`prefs.power.reason.${state.request.reason}`) : undefined} />
+      </> : null}
+      {query.isError ? <SettingsAction label={t("prefs.power.unreadable")} actionLabel={t("state.retry")} onPress={() => void query.refetch()} /> : null}
+    </SettingsSection>
+  );
+}
+
 function LocalData({ draft, set, theme, dirty }: { draft: ZelqioSettings; set: (change: Partial<ZelqioSettings>) => void; theme: Props["theme"]; dirty: boolean }) {
   const { t } = useTranslation(messages);
   const purge = useRpc(statePurgeRpc);
@@ -413,6 +437,7 @@ export function SettingsScreen({ theme, layout, categoryRequest }: Props & { cat
     switch (id) {
       case "general":
         return (
+          <>
           <SettingsSection title={t("prefs.sections.general")}>
             <SettingsRow label={t(saved.onboardingCompleted ? "prefs.setupDone" : "prefs.setupPending")} hint={t("prefs.setupHint")} />
             <SettingsSelect
@@ -425,6 +450,8 @@ export function SettingsScreen({ theme, layout, categoryRequest }: Props & { cat
             <SettingsSwitch label={t("prefs.nativePermissionReview")} hint={t("prefs.nativePermissionReviewHint")} value={draft.nativePermissionReview} onValueChange={(nativePermissionReview) => set({ nativePermissionReview })} />
             <SettingsSwitch label={t("prefs.preventSleep")} hint={t("prefs.preventSleepHint")} value={draft.power.preventSleep} onValueChange={(preventSleep) => set({ power: { preventSleep } })} />
           </SettingsSection>
+          <PowerStatus />
+          </>
         );
       case "providers":
         return (
