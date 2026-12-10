@@ -7,7 +7,7 @@ import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
 import { coordinationProjects, coordinationWorkspace } from "./server/coordination-projects";
 import { coordinationOptionsRpc } from "./shared/coordination";
-import { delegationTools, type ChildSummary } from "./server/delegation-tools";
+import { childSummary, delegationTools } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
@@ -54,7 +54,7 @@ import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
 /** How often waiting and running runs are looked at. Overridable only through the environment, for tests. */
-const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. To have work reviewed independently, delegate a review task whose instructions name the full commit hash, read its result and record the verdict with zelqio_review. Do not delegate trivial work.";
+const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. To have work reviewed independently, delegate a review task whose instructions name the full delivered commit hash exactly as zelqio_status shows it, read its result and record the verdict with zelqio_review. Do not delegate trivial work.";
 
 const TICK_MS = Math.max(250, Number(process.env.ZELQIO_TICK_MS) || 30_000);
 /** How often finished runs are checked against the retention policy. */
@@ -200,18 +200,12 @@ export default function contribute(server: PluginServerContext) {
     return recovered;
   };
 
-  const summarize = (run: Awaited<ReturnType<typeof runs.list>>[number]): ChildSummary => ({
-    id: run.id,
-    title: run.title ?? run.prompt.slice(0, 80),
-    status: run.status,
-    provider: run.current?.provider,
-    model: run.current?.model,
-    result: run.result,
-    error: run.error,
-  });
+  // The integrated head is only read for a task Zelqio Flow recorded as integrated; an unreadable record stays unknown.
+  const summarize = async (run: Awaited<ReturnType<typeof runs.list>>[number]) =>
+    childSummary(run, run.delivery?.state === "integrated" ? await git.integratedHead(run.id).catch(() => null) : null);
   const delegation = delegationTools({
     delegate: async (agentId, input) => summarize(await runs.delegate(agentId, input)),
-    children: async agentId => (await runs.children(agentId)).map(summarize),
+    children: async agentId => Promise.all((await runs.children(agentId)).map(summarize)),
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
     // A new coordinator can ask before its launch has finished recording the session: let that finish, then only read.
     authority: async agentId => { await runs.sessionBound(agentId); return runs.authority(agentId); },

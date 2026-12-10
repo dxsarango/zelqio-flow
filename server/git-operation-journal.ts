@@ -86,6 +86,11 @@ export class GitOperationJournal {
     });
   }
 
+  /** For display: never creates, repairs or writes the journal. */
+  snapshot(): Promise<Journal> {
+    return this.store.snapshot();
+  }
+
   /** Strict read for callers that must not repair or guess: throws when the file is unreadable or from a newer version. */
   read(): Promise<Journal> {
     return this.store.update(current => ({ result: current }));
