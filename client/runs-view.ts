@@ -21,6 +21,14 @@ export interface RunGroup {
   attention: boolean;
 }
 
+/**
+ * A root run whose capability is to coordinate is the root coordinator, whatever its state. Delegated runs never are,
+ * even if their capability is to coordinate.
+ */
+export function isRootCoordinator(run: Pick<RunSummary, "parentRunId" | "capability">): boolean {
+  return run.parentRunId === null && run.capability === "coordinate";
+}
+
 const newest = (a: RunSummary, b: RunSummary) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1);
 
 /** Groups delegated runs under their coordinator. A run whose parent is not loaded stands as its own root: nothing is invented. */

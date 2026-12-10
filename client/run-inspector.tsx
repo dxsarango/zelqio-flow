@@ -9,6 +9,7 @@ import { unwrapResult } from "../shared/rpc";
 import { sessionStateRpc } from "../shared/session-state";
 import type { RunDetailData } from "../shared/run-views";
 import { anchorRef } from "../shared/runs";
+import { isRootCoordinator } from "./runs-view";
 import { dateFormatter } from "./format";
 import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
 import { statusTone } from "./agent-topology";
@@ -210,7 +211,7 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
       </> : <Line colors={colors} muted>{t("runInspector.agentMissing")}</Line>}
       <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingVertical: 6 }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingBottom: 4 }}>{t("runList.coordination")}</Text>
-        {parent ? <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}><Button colors={colors} label={t("runList.parent", { name: titles.get(parent) ?? parent.slice(0, 8) })} onPress={() => openRun(parent)} /></View> : <Line colors={colors} muted>{t("runList.noParent")}</Line>}
+        {parent ? <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}><Button colors={colors} label={t("runList.parent", { name: titles.get(parent) ?? parent.slice(0, 8) })} onPress={() => openRun(parent)} /></View> : <Line colors={colors} muted>{t(isRootCoordinator(run) ? "runList.rootCoordinator" : "runList.noParent")}</Line>}
         {run.childRunIds.length ? run.childRunIds.map(child => <View key={child} style={{ paddingHorizontal: 12, paddingBottom: 6 }}>
           <Button colors={colors} label={titles.get(child) ?? child.slice(0, 8)} onPress={() => openRun(child)} /></View>) : <Line colors={colors} muted>{t("runList.noChildren")}</Line>}
       </View>
