@@ -92,7 +92,8 @@ function fixtureProvider(
               const turnTrace = (kind: string, fields: Record<string, unknown>) => trace(kind, { sessionId, turnId, ...fields });
               void (async () => {
                 await delay(500, undefined, { signal });
-                const scenario = /^\[\[delegation:([a-z]+)\]\]$/.exec(text)?.[1];
+                // Anchored at the start only: a managed run appends its checkout instructions to the goal.
+                const scenario = /^\[\[delegation:([a-z]+)\]\]/.exec(text)?.[1];
                 const report = text.startsWith("The delegated tasks finished.");
                 if (process.env.ZELQIO_E2E_ENDPOINT) {
                   const request = await inspectTools(configs.get(sessionId)!, turnTrace, signal);

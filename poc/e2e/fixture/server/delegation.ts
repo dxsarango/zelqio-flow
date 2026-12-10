@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
 
 type Trace = (kind: string, fields: Record<string, unknown>) => void;
-type ToolName = "zelqio_delegate" | "zelqio_wait" | "zelqio_status" | "zelqio_cancel";
+type ToolName = "zelqio_authority" | "zelqio_delegate" | "zelqio_wait" | "zelqio_status" | "zelqio_cancel";
 type ToolResponse = { structuredContent?: { id: string }; isError?: boolean; content?: Array<{ text?: string }> };
 type Request = (method: string, params?: object) => Promise<unknown>;
 
@@ -83,6 +83,17 @@ export async function coordinate(scenario: string, request: Request, trace: Trac
     case "restart":
       await assign("restart-child", "[[hold:restart-child]] [[short-limit]]", "developer");
       break;
+    // A managed coordination as the owner starts it: authority first, then two independent readers with stable keys.
+    case "authority": {
+      await call("zelqio_authority", {});
+      const review = { title: "review", prompt: "[[hold:review]]", role: "reviewer", capability: "review", key: "review-1" };
+      const summary = { title: "summary", prompt: "[[hold:summary]]", role: "assistant", capability: "docs", key: "summary-1" };
+      await call("zelqio_delegate", review, "review");
+      await call("zelqio_delegate", summary, "summary");
+      await call("zelqio_delegate", review, "review again");
+      await call("zelqio_status", {});
+      break;
+    }
     case "inspect":
       break;
     default:

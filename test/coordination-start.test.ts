@@ -1,0 +1,236 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AttemptJournal } from "../server/attempt-journal";
+import type { GitDelivery } from "../server/git-delivery";
+import type { ProviderExhaustion } from "../server/provider-exhaustion";
+import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
+import { VersionedStore } from "../server/store";
+import type { ProviderCatalogData } from "../shared/providers";
+import { runsState, type RunGitPlan } from "../shared/runs";
+import { defaultSettings, type ZelqioSettings } from "../shared/settings";
+
+const WORK = "/work/repo";
+const SHA = "a".repeat(40);
+const provider = (id: string, modes: string[] = []): ProviderCatalogData["providers"][number] => ({
+  id, label: id, status: "ready", enabled: true, source: "builtin", modes: modes.map(mode => ({ id: mode, label: mode })),
+  models: [{ id: `${id}-model`, label: id, isDefault: true, selectable: true, thinkingOptions: [] }],
+});
+
+class Port implements AgentPort {
+  created: CreateAgentInput[] = [];
+  worktrees = 0;
+  fail = false;
+  /** Sessions the provider reports on each read, in order; the last one stays. */
+  sessions: string[] = [];
+  /** Runs while the creating request is still open, as an agent whose first turn has already begun would. */
+  opening?: (agentId: string) => Promise<void> | void;
+  async create(input: CreateAgentInput) {
+    if (this.fail) throw Object.assign(new Error("create failed"), { name: "DaemonRpcError" });
+    this.created.push(input);
+    await this.opening?.(`agent-${this.created.length}`);
+    return { id: `agent-${this.created.length}` };
+  }
+  async snapshot(id: string): Promise<AgentSnapshot> {
+    return { id, provider: "alpha", model: "alpha-model", sessionId: (this.sessions.length > 1 ? this.sessions.shift() : this.sessions[0]) ?? `session-${id}`, status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null };
+  }
+  async send() {}
+  async stop() {}
+  async lastReply() { return "finished"; }
+  async recentActivity() { return ""; }
+  async firstUserMessage() { return null; }
+  async createWorktree() { this.worktrees++; return { cwd: "/wt/run", workspaceId: "ws-1" }; }
+}
+
+describe("starting a managed coordination", () => {
+  let directory: string;
+  let port: Port;
+  let catalog: ProviderCatalogData;
+  let settings: ZelqioSettings;
+  let repository: boolean;
+  let blocked: boolean;
+  const plan: RunGitPlan = { repository: "r", source: WORK, baseRef: "refs/heads/main", baseSha: SHA, branch: "feat/coordination" };
+  const git = {
+    plan: async () => { if (blocked) throw new Error("operation in progress"); return repository ? plan : undefined; },
+    inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
+    baseline: async () => ({ repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }),
+    attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
+    deliver: async () => ({ state: "no_changes" as const, sha: SHA }),
+    retire: async () => false,
+  } as unknown as GitDelivery;
+  const exhaustion = { active: vi.fn(async (): Promise<Record<string, number>> => ({})), peek: vi.fn(async (): Promise<Record<string, number>> => ({})), clear: vi.fn(async () => undefined), mark: vi.fn(async () => undefined) };
+  const build = (overrides: { sessionWaitMs?: number } = {}) => new RunManager({
+    ...overrides,
+    port,
+    store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+    attempts: new AttemptJournal(directory),
+    git,
+    exhaustion: exhaustion as unknown as ProviderExhaustion,
+    readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings,
+  });
+  const request = { prompt: "Review the change.", cwd: WORK, role: "orchestrator", capability: "coordinate" as const, key: "nc-1" };
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "zelqio-start-"));
+    port = new Port();
+    catalog = { generatedAt: "2026-12-09T00:00:00.000Z", providers: [provider("alpha", ["default", "auto"]), provider("beta")] };
+    settings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
+    repository = true;
+    blocked = false;
+    exhaustion.active.mockResolvedValue({});
+    exhaustion.active.mockClear();
+    exhaustion.peek.mockResolvedValue({});
+    exhaustion.clear.mockClear();
+  });
+  afterEach(() => rm(directory, { recursive: true, force: true }));
+
+  it("gives a coordinator its own worktree even for a short goal", async () => {
+    const run = await build().submit(request);
+    expect(run).toMatchObject({ status: "running", role: "orchestrator", capability: "coordinate" });
+    expect(port.worktrees).toBe(1);
+    expect(port.created[0].cwd).toBe("/wt/run");
+    expect(run.adopted).toBeUndefined();
+  });
+
+  it("answers a repeated request with the same key with the run it already created", async () => {
+    const manager = build();
+    const first = await manager.submit(request);
+    const [second, third] = await Promise.all([manager.submit(request), manager.submit(request)]);
+    expect([second.id, third.id]).toEqual([first.id, first.id]);
+    expect(port.created).toHaveLength(1);
+    expect(await manager.list()).toHaveLength(1);
+  });
+
+  it("returns a failed run for its key instead of creating another agent", async () => {
+    const manager = build();
+    port.fail = true;
+    const failed = await manager.submit(request);
+    expect(failed.status).toBe("failed");
+    port.fail = false;
+    expect((await manager.submit(request)).id).toBe(failed.id);
+    expect(port.created).toHaveLength(0);
+  });
+
+  it("refuses a key that was used for another goal or project", async () => {
+    const manager = build();
+    await manager.submit(request);
+    await expect(manager.submit({ ...request, prompt: "Another goal." })).rejects.toThrow(/key/i);
+    await expect(manager.submit({ ...request, cwd: "/work/other" })).rejects.toThrow(/key/i);
+    expect(port.created).toHaveLength(1);
+  });
+
+  it("previews the same coordinator that submit launches, without creating or recording anything", async () => {
+    const manager = build();
+    const preview = await manager.previewCoordinator(WORK);
+    expect(preview).toMatchObject({
+      coordinator: { provider: "alpha", model: "alpha-model" }, reasons: [], workspace: "worktree", permissions: "native_review",
+      strategy: "balanced", strategySource: "global", mode: "review_first", localExecution: "ask_per_task", extraUsage: false,
+    });
+    expect(port.created).toHaveLength(0);
+    expect(await manager.list()).toEqual([]);
+    const run = await manager.submit(request);
+    expect(run.current).toMatchObject(preview.coordinator!);
+  });
+
+  it("says why there is no eligible coordinator", async () => {
+    settings = { ...settings, providers: { alpha: { use: "off", funding: "subscription" } } };
+    const preview = await build().previewCoordinator(WORK);
+    expect(preview.coordinator).toBeNull();
+    expect(preview.reasons).toContain("provider_off");
+  });
+
+  it("predicts a plain directory and a checkout that cannot be isolated", async () => {
+    repository = false;
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "directory", permissions: "provider_default" });
+    blocked = true;
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "blocked" });
+  });
+
+  it("never clears or prunes a remembered provider limit while previewing", async () => {
+    exhaustion.peek.mockResolvedValue({ alpha: 0 });
+    const preview = await new RunManager({
+      port,
+      store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+      attempts: new AttemptJournal(directory), git, exhaustion: exhaustion as unknown as ProviderExhaustion,
+      readCatalog: async () => catalog, readSettings: async () => settings,
+      readUsage: async () => ({ status: "available", reports: [{ sourceId: "alpha", status: "available", fetchedAt: new Date().toISOString(),
+        windows: [{ id: "session", status: "fresh", remainingPct: 90, resetsAt: null, durationSeconds: null }] }] }),
+    }).previewCoordinator(WORK);
+    expect(preview.coordinator).toMatchObject({ provider: "alpha" });
+    expect(exhaustion.clear).not.toHaveBeenCalled();
+    // `active` drops expired records from the file.
+    expect(exhaustion.active).not.toHaveBeenCalled();
+  });
+
+  it("records the coordinator's session as part of the launch, without waiting for a tick", async () => {
+    const manager = build();
+    const run = await manager.submit(request);
+    await manager.sessionBound(run.current!.agentId);
+    expect((await manager.authority(run.current!.agentId)).verdict).toEqual({ status: "authoritative", epoch: 1 });
+  });
+
+  it("has recorded the real session, never the stand-in id, by the time the launch ends", async () => {
+    port.sessions = ["agent:agent-1", "agent:agent-1", "thread-9"];
+    const manager = build();
+    const run = await manager.submit(request);
+    expect((await manager.list()).find(entry => entry.id === run.id)!.current!.sessionId).toBe("thread-9");
+  });
+
+  it("answers a check that arrives while the creating request is still open", async () => {
+    const manager = build();
+    let check: Promise<unknown> | undefined;
+    port.opening = agentId => { check = manager.sessionBound(agentId).then(() => manager.authority(agentId)); };
+    await manager.submit(request);
+    expect(await check).toMatchObject({ verdict: { status: "authoritative", epoch: 1 } });
+  });
+
+  it("never blocks a check for good when the creating request waits for that check", async () => {
+    const manager = build({ sessionWaitMs: 100 });
+    port.opening = agentId => manager.sessionBound(agentId);
+    expect((await manager.submit(request)).status).toBe("running");
+  });
+
+  it("does not make a bound coordinator wait for another launch", async () => {
+    const manager = build();
+    const first = await manager.submit(request);
+    await manager.sessionBound(first.current!.agentId);
+    let release = () => {};
+    port.opening = () => new Promise<void>(resolve => { release = resolve; });
+    const second = manager.submit({ ...request, prompt: "Another goal.", key: "nc-2" });
+    await vi.waitFor(() => expect(port.created).toHaveLength(2));
+    await manager.sessionBound(first.current!.agentId);
+    release();
+    await second;
+  });
+
+  it("records the session before any operation queued after the launch, however long that operation takes", async () => {
+    port.sessions = ["agent:agent-1", "thread-9"];
+    const manager = build();
+    const submitting = manager.submit(request);
+    let release = () => {};
+    const busy = manager.maintain(() => new Promise<void>(resolve => { release = resolve; }));
+    await submitting;
+    await manager.sessionBound("agent-1");
+    expect((await manager.authority("agent-1")).verdict).toEqual({ status: "authoritative", epoch: 1 });
+    release();
+    await busy;
+  });
+
+  it("refuses a request key reused for another kind of work", async () => {
+    const manager = build();
+    await manager.submit(request);
+    for (const change of [{ role: "developer" }, { capability: "implement" as const }, { strategy: "economy" as const }]) {
+      await expect(manager.submit({ ...request, ...change })).rejects.toMatchObject({ code: "invalid_input" });
+    }
+  });
+
+  it("previews with the sources of the request that asks, not the ones launches use", async () => {
+    settings = { ...defaultSettings(), providers: { gamma: { use: "primary", funding: "subscription" } } };
+    const preview = await build().previewCoordinator(WORK, {
+      readCatalog: async () => ({ generatedAt: "2026-12-09T00:00:00.000Z", providers: [provider("gamma")] }),
+      readUsage: async () => null,
+    });
+    expect(preview.coordinator).toMatchObject({ provider: "gamma" });
+  });
+});

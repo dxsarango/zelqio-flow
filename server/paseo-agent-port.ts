@@ -1,7 +1,7 @@
 import type { PaseoAgentQueueHandle, PaseoApi } from "@getpaseo/client";
 import { relative, isAbsolute, sep } from "node:path";
 import { ZelqioError } from "../shared/errors";
-import type { AgentPort, AgentSnapshot } from "./run-manager";
+import { standInSession, type AgentPort, type AgentSnapshot } from "./run-manager";
 
 type TimelineEntry = { item?: { type?: string; text?: string; name?: string } };
 
@@ -87,7 +87,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         provider: typeof agent.provider === "string" && agent.provider ? agent.provider : undefined,
         model: typeof agent.model === "string" && agent.model ? agent.model : undefined,
         // A provider without persistence has no session id: the agent id stands in, so only a provider change is detectable.
-        sessionId: typeof agent.persistence?.sessionId === "string" && agent.persistence.sessionId ? agent.persistence.sessionId : `agent:${agentId}`,
+        sessionId: typeof agent.persistence?.sessionId === "string" && agent.persistence.sessionId ? agent.persistence.sessionId : standInSession(agentId),
         status: agent.status,
         lastError: typeof agent.lastError === "string" && agent.lastError ? agent.lastError : null,
         pendingPermissions: agent.pendingPermissions?.length ?? 0,
