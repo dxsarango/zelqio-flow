@@ -226,6 +226,16 @@ Causa: el plan toma la rama y el commit actuales del directorio elegido, y New c
 
 **Límites:** sin comprobar en la interfaz real de Paseo. La comparación es la del último `fetch`. En un clon parcial, el estado del checkout puede descargar objetos, como ya hacía antes de #208. Un directorio sin Git que se convierta en repositorio mientras el run espera en cola se aísla desde su HEAD de entonces.
 
+## 14.1 Selector de base y «Coordinar aquí» en un Paseo aislado (2026-12-10)
+
+Paseo 0.20.3 aislado, proveedores sintéticos, un repositorio con remoto local y workspaces en la rama principal, en un worktree creado por Paseo y en un worktree atrasado creado a mano.
+
+- Botón de cabecera, menú «···» en anchura móvil emulada y Command Center; claro y oscuro, EN y ES.
+- Desde el workspace atrasado se preseleccionó Integración; la coordinadora arrancó con la base `origin/main` registrada, el checkout siguió en su rama, respondió autoritativa y delegó dos tareas. Esas tareas fallaron porque el escenario no libera su compuerta sintética: no se verificó su resultado.
+- Un worktree creado por Paseo conserva el proyecto y sus ajustes. Uno creado a mano figura como proyecto propio y usa los suyos.
+- Revisión independiente de #213: una ronda no apta (conexión del runtime al abrir Flow, comportamiento anterior, retirada tras la evidencia) y aprobación de `2e35295`.
+- No se probó la aplicación móvil nativa ni un dispositivo físico.
+
 ## 15. Siguiente escenario: desarrollo real con entrega por PR (lo inicia el propietario)
 
 Acredita coordinador autorizado, implementación delegada y enrutada, worktree desde la base elegida, verificación delegada, revisión independiente sobre el SHA exacto, PR sin fusión y conservación del trabajo ante bloqueos. Consume cuota de Codex y de los proveedores gratuitos, y de Claude solo si revisa.

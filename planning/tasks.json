@@ -3902,8 +3902,8 @@
       "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
       "status": "in_progress",
       "owner": "orchestrator",
-      "branch": "feat/base-selector",
-      "pr": 211,
+      "branch": "feat/coordinate-here",
+      "pr": 213,
       "blockers": [
         "Falta validar con proveedores reales el desarrollo con entrega por PR y revisión independiente ligada al SHA (docs/evidence/S11-T10-managed-coordination.md §15, lo inicia el propietario).",
         "La continuidad tras un run terminal depende de PASEO-C01."
@@ -3962,6 +3962,15 @@
           "date": "2026-12-10",
           "notes": "A integrada en 2e1787a: New coordination permite empezar desde la rama de integración sin tocar el checkout. La base conserva ref, commit e identidad del remoto, y se comprueba al arrancar y al entregar. Siete rondas no aptas corregidas antes de la aprobación.",
           "limitations": "Sin comprobar en la interfaz real. B, C y D aprobadas y pendientes."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (92 ficheros, 1298 pruebas, 7 omitidas); cliente web contra Paseo 0.20.3 aislado; revisión independiente por SHA; CI de #213",
+          "result": "PASS",
+          "sha": "250c88ff6f37875399a2e10fbdeb9548130f02b3",
+          "date": "2026-12-10",
+          "notes": "B integrada en 6037a58: Coordinar aquí desde el workspace. A y B comprobadas en la interfaz aislada con proveedores sintéticos. La actualización preparada pasa a 6037a58.",
+          "limitations": "Sin proveedores reales ni dispositivo físico. Un worktree creado a mano figura como proyecto propio. C y D aprobadas y pendientes, con plan en docs/ux/S11-T10-next-proposals.md."
         }
       ]
     }
