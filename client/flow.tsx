@@ -8,6 +8,8 @@ import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { OnboardingScreen } from "./onboarding";
+import { NewCoordinationPanel, StartedNotice, useNewCoordination } from "./new-coordination";
+import { Button } from "./flow-ui";
 import { SettingsScreen } from "./settings";
 import { useZelqioSettings } from "./settings-common";
 import { AgentsScreen } from "./agents-screen";
@@ -55,11 +57,13 @@ export function FlowScreen(props: PluginScreenProps) {
   const [providerSettings, setProviderSettings] = useState<{ category: "providers" }>();
   const [setupOverride, setSetupOverride] = useState<boolean>();
   const [width, setWidth] = useState(0);
+  const coordination = useNewCoordination({ host: props.host, navigation: props.navigation, project, onRun: setRunId });
   const { colors } = props.theme;
   const compact = props.layout.compact || (width > 0 && width < 720);
   const surfaceProps = { ...props, layout: { ...props.layout, compact } };
   const setup = setupOverride ?? (settings.status === "ready" && !settings.values.onboardingCompleted);
-  if (settings.status === "loading") return <View style={{ flex: 1, padding: 24, backgroundColor: colors.surface0 }}>
+  // Its own key: react-native-web observes a node's size only if it had `onLayout` when it mounted.
+  if (settings.status === "loading") return <View key="loading" style={{ flex: 1, padding: 24, backgroundColor: colors.surface0 }}>
     <Text accessibilityLiveRegion="polite" style={{ color: colors.foreground }}>{t("state.loading")}</Text>
   </View>;
   const navigate = (next: Section) => {
@@ -77,12 +81,17 @@ export function FlowScreen(props: PluginScreenProps) {
   };
   const content = (
     <ScrollView contentContainerStyle={{ padding: compact ? 16 : 24 }}>
-      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "600", marginBottom: 8 }}>{t(`flow.${section}`)}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "600" }}>{t(`flow.${section}`)}</Text>
+        {section === "runs" && !coordination.open ? <Button colors={colors} label={t("coordination.title")} onPress={coordination.show} /> : null}
+      </View>
       {section === "overview" ? <OverviewScreen compact={compact} colors={colors} project={project} setProject={changeProject}
         openRun={id => { setRunId(id); setSection("runs"); }} openResources={() => navigate("resources")} openAgents={() => navigate("agents")} openSettings={() => navigate("settings")}
         openRuns={() => { setRunId(null); navigate("runs"); }} /> : null}
+      {section === "runs" ? <StartedNotice state={coordination} colors={colors} /> : null}
       {section === "runs" ? <RunsScreen host={props.host} navigation={props.navigation} colors={colors} width={width} project={project} setProject={changeProject}
-        filters={filters} setFilters={setFilters} runId={runId} setRunId={setRunId} /> : null}
+        filters={filters} setFilters={setFilters} runId={runId} setRunId={setRunId}
+        compose={coordination.open ? <NewCoordinationPanel state={coordination} colors={colors} /> : null} /> : null}
       {section === "agents" ? <AgentsScreen project={project} setProject={changeProject} host={props.host} navigation={props.navigation} colors={colors} openRun={id => { setRunId(id); setSection("runs"); }} /> : null}
       {section === "resources" ? <ResourceScreen project={project} setProject={changeProject} selection={resources} changeSelection={setResources} openSettings={openProviderSettings} colors={colors} compact={compact} /> : null}
     </ScrollView>
