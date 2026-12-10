@@ -68,6 +68,43 @@ async function fixture(wrap?: GitRunner) {
 }
 
 describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
+  it("describes the base of a checkout against the integration branch without touching it", async () => {
+    const { source, delivery, authorize, state } = await fixture();
+    const main = await git(source, "rev-parse", "HEAD");
+    const commit = async (name: string) => {
+      await writeFile(join(source, name), name + "\n");
+      await git(source, "add", "--", name);
+      await git(source, "commit", "-m", "docs: " + name);
+    };
+    // Without a grant or a remote default branch there is nothing to compare with.
+    expect(await delivery.describeBase(source)).toMatchObject({ ref: "refs/heads/main", sha: main, uncommitted: 0, integration: null });
+    await git(source, "remote", "set-head", "origin", "main");
+    expect((await delivery.describeBase(source)).integration).toEqual({ ref: "origin/main", behind: 0, ahead: 0 });
+
+    // An older topic branch: main moved on after it was created.
+    await git(source, "switch", "-c", "old/topic");
+    await commit("topic.md");
+    await git(source, "switch", "main");
+    await commit("later.md");
+    await git(source, "push", "origin", "main");
+    await git(source, "switch", "old/topic");
+    await writeFile(join(source, "draft.md"), "draft\n");
+    const head = await git(source, "rev-parse", "HEAD");
+    expect(await delivery.describeBase(source)).toMatchObject({
+      ref: "refs/heads/old/topic", sha: head, uncommitted: 1, integration: { ref: "origin/main", behind: 1, ahead: 1 },
+    });
+    expect(await git(source, "branch", "--show-current")).toBe("old/topic");
+    expect(await git(source, "status", "--porcelain")).toBe("?? draft.md");
+
+    // The project's declared integration branch wins over the remote default.
+    await git(source, "push", "origin", main + ":refs/heads/develop");
+    await mkdir(state, { recursive: true });
+    await authorize();
+    const grants = JSON.parse(await readFile(join(state, "git-projects.json"), "utf8")) as { base: string }[];
+    await writeFile(join(state, "git-projects.json"), JSON.stringify([{ ...grants[0], base: "develop" }]));
+    expect((await delivery.describeBase(source)).integration).toEqual({ ref: "origin/develop", behind: 0, ahead: 1 });
+  });
+
   it("commits and retires a local run while preserving its branch and original checkout", async () => {
     const { root, source, remote, delivery } = await fixture();
     const run = await worktree(delivery, root, task("local", source));

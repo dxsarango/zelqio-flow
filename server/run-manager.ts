@@ -287,7 +287,7 @@ export class RunManager {
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
    */
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string } & SessionOverride): Promise<RunRecord> {
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string } } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
@@ -298,8 +298,17 @@ export class RunManager {
           return existing;
         }
       }
-      const run = { ...asked, ...(input.key ? { delegationKey: input.key } : {}) };
+      let run: RunRecord = { ...asked, ...(input.key ? { delegationKey: input.key } : {}) };
       if (!resolveRoles(await this.roles()).some(role => role.id === run.role)) throw new ZelqioError("invalid_input", `Unknown role: ${run.role}`);
+      if (input.base) {
+        // Planned now and stored with the run, so a later start cannot pick up another branch or commit.
+        const gitPlan = this.deps.git && this.deps.port.createWorktree && writes(run)
+          ? await this.deps.git.plan(run.cwd, run).catch(() => undefined) : undefined;
+        if (gitPlan?.baseRef !== input.base.ref || gitPlan.baseSha !== input.base.sha) {
+          throw new ZelqioError("invalid_input", "The base changed since it was shown, or Git cannot isolate it now. Review it and start again.");
+        }
+        run = { ...run, gitPlan, delivery: { state: "pending" } };
+      }
       await this.save(run, true);
       await this.startQueued();
       return (await this.find(run.id)) ?? run;
@@ -318,9 +327,13 @@ export class RunManager {
     const decision = await this.choose(draft, ctx);
     const resolution = resolveSettings(ctx.settings, { project: draft.projectKey ?? cwd });
     let workspace: CoordinatorPreview["workspace"] = "directory";
+    let base: CoordinatorPreview["base"] = null;
     if (this.deps.git && this.deps.port.createWorktree) {
       try {
-        if (await this.deps.git.plan(cwd, draft)) workspace = "worktree";
+        if (await this.deps.git.plan(cwd, draft)) {
+          workspace = "worktree";
+          base = await this.deps.git.describeBase(cwd);
+        }
       } catch {
         workspace = "blocked";
       }
@@ -332,7 +345,7 @@ export class RunManager {
       reasons: target ? [] : [...new Set(decision.excluded.map(entry => entry.reason))],
       strategy: resolution.values.strategy, strategySource: resolution.sources.strategy === "project" ? "project" : "global",
       mode: resolution.values.mode, workflow: resolution.values.workflow, remoteAuthorization: resolution.values.remoteAuthorization,
-      workspace,
+      workspace, base,
       permissions: workspace === "worktree" && ctx.settings.nativePermissionReview && nativeReviewMode(modes) ? "native_review" : "provider_default",
       localExecution: ctx.settings.localExecution.mode, extraUsage: ctx.settings.consumptionOptIn,
     };

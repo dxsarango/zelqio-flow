@@ -56,6 +56,7 @@ describe("starting a managed coordination", () => {
     inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     baseline: async () => ({ repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }),
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
+    describeBase: async () => ({ directory: WORK, ref: plan.baseRef, sha: SHA, uncommitted: 0, integration: null }),
     deliver: async () => ({ state: "no_changes" as const, sha: SHA }),
     retire: async () => false,
   } as unknown as GitDelivery;
@@ -91,6 +92,43 @@ describe("starting a managed coordination", () => {
     expect(port.worktrees).toBe(1);
     expect(port.created[0].cwd).toBe("/wt/run");
     expect(run.adopted).toBeUndefined();
+  });
+
+  it("shows the base and starts from exactly the one that was shown", async () => {
+    const manager = build();
+    const { base } = await manager.previewCoordinator(WORK);
+    expect(base).toMatchObject({ ref: plan.baseRef, sha: SHA });
+    const run = await manager.submit({ ...request, base: { ref: base!.ref, sha: base!.sha } });
+    expect(run).toMatchObject({ status: "running", gitPlan: { baseRef: plan.baseRef, baseSha: SHA } });
+    expect(port.worktrees).toBe(1);
+  });
+
+  it.each([
+    ["the branch changed", { ref: "refs/heads/other", sha: SHA }],
+    ["the commit moved", { ref: "refs/heads/main", sha: "b".repeat(40) }],
+  ])("stores and launches nothing when %s since the base was shown", async (_name, base) => {
+    const manager = build();
+    await expect(manager.submit({ ...request, base })).rejects.toThrow(/base changed/i);
+    expect(await manager.list()).toEqual([]);
+    expect(port.created).toHaveLength(0);
+    expect(port.worktrees).toBe(0);
+  });
+
+  it("refuses a shown base when Git cannot isolate the checkout any more", async () => {
+    const manager = build();
+    blocked = true;
+    await expect(manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } })).rejects.toThrow(/base changed/i);
+    repository = false;
+    blocked = false;
+    await expect(manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } })).rejects.toThrow(/base changed/i);
+    expect(await manager.list()).toEqual([]);
+  });
+
+  it("answers a repeat of an accepted request even after the base moved", async () => {
+    const manager = build();
+    const first = await manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    expect((await manager.submit({ ...request, base: { ref: plan.baseRef, sha: "b".repeat(40) } })).id).toBe(first.id);
+    expect(port.created).toHaveLength(1);
   });
 
   it("answers a repeated request with the same key with the run it already created", async () => {
@@ -142,9 +180,9 @@ describe("starting a managed coordination", () => {
 
   it("predicts a plain directory and a checkout that cannot be isolated", async () => {
     repository = false;
-    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "directory", permissions: "provider_default" });
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "directory", permissions: "provider_default", base: null });
     blocked = true;
-    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "blocked" });
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "blocked", base: null });
   });
 
   it("never clears or prunes a remembered provider limit while previewing", async () => {

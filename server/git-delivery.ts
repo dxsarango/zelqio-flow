@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
+import type { CoordinationBase } from "../shared/coordination";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
 import type { RunAdoption, RunDelivery, RunGitPlan, RunRecord } from "../shared/runs";
@@ -301,6 +302,36 @@ export class GitDelivery {
     const slug = subject.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "");
     return { repository: base.repository, source: base.cwd, baseRef: base.ref, baseSha: base.head,
       branch: type + "/" + (slug || "task") + "-" + run.id.replace(/^run-/, "") };
+  }
+
+  /**
+   * What `plan` would start from in this checkout, and how that compares with the branch the project integrates into: the
+   * base of its delivery grant, else the default branch of `origin`, both as last fetched. Reads only; it never fetches.
+   */
+  async describeBase(cwd: string): Promise<CoordinationBase> {
+    const tree = await this.checkout(cwd);
+    // An unreadable grant only leaves the comparison to the remote default: delivery still refuses on its own.
+    const grant = await this.readGrant(tree.commonDir).catch(() => undefined);
+    const declared = grant && samePath(grant.commonDir, tree.commonDir) && branchName.safeParse(grant.base).success ? grant : null;
+    const candidates = declared ? [
+      ...(declared.upstream ? ["refs/remotes/upstream/" + declared.base] : []),
+      "refs/remotes/origin/" + declared.base,
+    ] : [(await this.git(tree.cwd, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").catch(error => {
+      if (errorCode(error, 1)) return "";
+      throw error;
+    })).trim()];
+    let integration: CoordinationBase["integration"] = null;
+    for (const ref of candidates.filter(Boolean)) {
+      const known = await this.git(tree.cwd, "rev-parse", "-q", "--verify", "--end-of-options", ref + "^{commit}").catch(error => {
+        if (errorCode(error, 1)) return "";
+        throw error;
+      });
+      if (!known.trim()) continue;
+      const [ahead, behind] = (await this.git(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known.trim())).trim().split(/\s+/).map(Number);
+      integration = { ref: ref.replace(/^refs\/remotes\//, ""), ahead: ahead!, behind: behind! };
+      break;
+    }
+    return { ref: tree.ref, sha: tree.head, directory: tree.cwd, uncommitted: tree.tracked.length + tree.untracked.length, integration };
   }
 
   private preflight(checkout: Checkout, baseRef: string, baseSha: string, base: Checkout, allowDirty = false) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
+import { baseStanding, branchOfRef, confirmationFor, draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
 import type { CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import { runSubmitInput, type RunRecord } from "../shared/runs";
@@ -7,7 +7,7 @@ import { runSubmitInput, type RunRecord } from "../shared/runs";
 const preview: CoordinatorPreview = {
   coordinator: { provider: "alpha", model: "alpha-model" }, reasons: [], strategy: "balanced", strategySource: "global",
   mode: "review_first", workflow: "pull_request", remoteAuthorization: "per_project", workspace: "worktree",
-  permissions: "native_review", localExecution: "ask_per_task", extraUsage: false,
+  permissions: "native_review", localExecution: "ask_per_task", extraUsage: false, base: null,
 };
 const ready = { project: "/work/repo", goal: "Review the change.", preview, failed: false };
 const run = (patch: Partial<RunRecord>) => ({ id: "run-1", status: "running", current: null, ...patch }) as RunRecord;
@@ -24,6 +24,25 @@ describe("New coordination decisions", () => {
     expect(startBlocker({ ...ready, goal: "x".repeat(goalLimit + 1) })).toBe("goalTooLong");
     // A directory that is not a repository can still be coordinated.
     expect(startBlocker({ ...ready, preview: { ...preview, workspace: "directory" } })).toBeNull();
+  });
+
+  it("asks for a second press only on a base missing integrated commits", () => {
+    const base = { directory: "/work/repo", ref: "refs/heads/old/topic", sha: "a".repeat(40), uncommitted: 0,
+      integration: { ref: "origin/main", behind: 0, ahead: 0 } };
+    const standing = (behind: number, ahead: number) => ({ ...base, integration: { ref: "origin/main", behind, ahead } });
+    expect(branchOfRef(base.ref)).toBe("old/topic");
+    expect(baseStanding(base)).toBe("current");
+    expect(baseStanding(standing(0, 2))).toBe("differs");
+    expect(baseStanding({ ...base, integration: null })).toBe("unknown");
+    expect(confirmationFor(null)).toBeNull();
+    expect(confirmationFor(base)).toBeNull();
+    // Continuing a branch that is only ahead is not a surprise.
+    expect(confirmationFor(standing(0, 2))).toBeNull();
+    const behind = standing(6, 2);
+    expect(confirmationFor(behind)).not.toBeNull();
+    // A confirmation does not carry to another commit, branch or directory.
+    expect(confirmationFor({ ...behind, sha: "b".repeat(40) })).not.toBe(confirmationFor(behind));
+    expect(confirmationFor({ ...behind, directory: "/work/other" })).not.toBe(confirmationFor(behind));
   });
 
   it("makes a request key the server accepts", () => {

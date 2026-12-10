@@ -1,4 +1,4 @@
-import type { CoordinatorPreview } from "../shared/coordination";
+import type { CoordinationBase, CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import type { RunRecord } from "../shared/runs";
 
@@ -29,6 +29,22 @@ export function startBlocker(input: { project: string | null; goal: string; prev
   const goal = input.goal.trim();
   if (!goal) return "goal";
   return goal.length > goalLimit ? "goalTooLong" : null;
+}
+
+export const branchOfRef = (ref: string): string => ref.replace(/^refs\/heads\//, "");
+
+/** How the base stands against the integration branch. A differing base can keep a pull request from being delivered. */
+export function baseStanding(base: CoordinationBase): "unknown" | "current" | "differs" {
+  if (!base.integration) return "unknown";
+  return base.integration.behind || base.integration.ahead ? "differs" : "current";
+}
+
+/**
+ * A base missing integrated commits starts only after the owner presses again on that same directory, branch and commit.
+ * Being only ahead is continuing a branch, which needs no second press.
+ */
+export function confirmationFor(base: CoordinationBase | null): string | null {
+  return base?.integration?.behind ? JSON.stringify([base.directory, base.ref, base.sha]) : null;
 }
 
 /** One request, one key: the server returns the same run for it instead of starting a second coordinator. */
