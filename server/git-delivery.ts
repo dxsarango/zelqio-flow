@@ -491,12 +491,14 @@ export class GitDelivery {
    */
   async requireBase(plan: RunGitPlan, workflow?: GitSettings["git"]["workflow"]): Promise<void> {
     const ref = anchorRef(plan.baseRef);
-    const anchor = await this.tip(plan.source, ref).catch(() => null);
+    let anchor: string | null = null;
+    if (ref === plan.baseRef) anchor = await this.tip(plan.source, ref).catch(() => null);
+    else {
+      // One reading, the same that offered it: grant, remote default, remote URL, workflow and commit may all have changed.
+      const found = workflow && (await this.describeBase(plan.source, workflow)).integration;
+      if (found && integrationBaseRef(found.ref, found.remote) === plan.baseRef) anchor = found.sha;
+    }
     if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
-    if (ref === plan.baseRef) return;
-    // Same reading as the one that offered it: grant, remote default, remote URL and workflow may all have changed.
-    const found = workflow && (await this.describeBase(plan.source, workflow)).integration;
-    if (!found || integrationBaseRef(found.ref, found.remote) !== plan.baseRef) block("base_diverged");
   }
 
   async attach(plan: RunGitPlan, path: string, workspaceId: string): Promise<RunGitPlan> {
