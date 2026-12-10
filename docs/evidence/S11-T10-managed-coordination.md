@@ -118,6 +118,10 @@ Botón en la cabecera de Runs; panel lateral en escritorio y pantalla completa e
 
 **Validación visual y funcional** (cliente web de Paseo 0.20.3 contra un daemon aislado con proveedores sintéticos): escritorio claro y oscuro, anchura móvil emulada claro y oscuro, ES y EN, sin proyectos, formulario listo, sin candidato, Git no disponible, conexión perdida, arranque con la conversación nativa en su worktree y autoridad confirmada en Runs. No se probó la aplicación móvil nativa ni un dispositivo físico. La respuesta perdida tras enviar solo está cubierta por pruebas unitarias. Las capturas se entregan al propietario fuera del repositorio.
 
+**Revisión independiente de #206** (otro proveedor, sobre el SHA exacto): dos rondas no aptas (`7e3003d`: una sola clave pendiente, proyecto que podía cambiar con el filtro de Runs, cancelación presentada como fallo y una prueba real que no exigía denegar la publicación; `1e2de96`: un proyecto fijado podía soltarse al editar y el permiso remoto podía restaurarse con la entrega pendiente) y aprobación de `4d1048f`, integrado en `ba537d1`. Tras esas correcciones se repitió en el daemon aislado: el borrador conserva su proyecto al cambiar el filtro, el arranque abre la conversación con autoridad, delega dos tareas en paralelo y Runs la muestra confirmada.
+
+La CI de `4d1048f` falló una vez en macOS por una carrera de Git al crear worktrees en `test/git-delivery.test.ts` (código que #206 no toca); pasó al repetir ese trabajo.
+
 ## 9. Validación pendiente
 
 - **Coordinación real con proveedores reales:** no se ha ejecutado. La inicia el propietario con el §10. Hasta comprobar sus registros no se declara validada.
