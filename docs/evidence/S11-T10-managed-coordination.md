@@ -228,37 +228,64 @@ Causa: el plan toma la rama y el commit actuales del directorio elegido, y New c
 
 ## 15. Siguiente escenario: desarrollo real con entrega por PR (lo inicia el propietario)
 
-Valida delegación de implementación, aislamiento Git, verificación por otro agente, revisión independiente ligada al SHA, entrega por PR y cierre. Consume cuota de tres proveedores.
+Acredita coordinador autorizado, implementación delegada y enrutada, worktree desde la base elegida, verificación delegada, revisión independiente sobre el SHA exacto, PR sin fusión y conservación del trabajo ante bloqueos. Consume cuota de Codex y de los proveedores gratuitos, y de Claude solo si revisa.
 
-**Preparación (decisiones del propietario):**
+### 15.1 Qué se comprobó antes (código y prueba temporal, sin proveedores reales)
 
-1. Actualizar la instalación según `docs/COMPATIBILITY.md`, sin actividad.
-2. En el checkout del proyecto, sin descartar cambios: cambiar a `main` y actualizar. El panel debe decir «Mismo commit que origin/main».
-3. Para que haya PR: autorización remota por proyecto y una concesión en `git-projects.json` del directorio de datos de Zelqio, limitada a subir ramas `fix/*` y crear PR hacia `main`. Sin `pr.merge`: la fusión queda para el propietario.
+- **El candidato revisado es el que se entrega** si hay un solo escritor a la vez y el coordinador no edita: la integración avanza la rama del coordinador (`fast-forward`) hasta el commit del worker, y ese SHA es el que se sube.
+- **No lo es** si el coordinador edita o commitea, o si dos escritores producen un commit de integración: ese hash no está registrado como entrega de ninguna tarea y su revisión no cuenta.
+- **La revisión necesita `dependsOn` sobre la implementación.** Sin él, el orden de candidatos de `reviewer` elige primero OpenCode, el mismo proveedor que implementa. Con él, prefiere otro: no hace falta cambiar roles.
+- **Una segunda revisión no es independiente** si repite proveedor: la primera cuenta como participante. El encargo no itera.
+- **La rama se llama `feat/…` aunque el objetivo empiece por `fix:`.** Con la primera línea exacta de abajo es `feat/identify-the-root-coordinator-in-the-run-<id>`, y la concesión la admite; subir a `main`, fusionar u otra rama quedan denegados.
+- **El PR se crea aunque el veredicto falte o sea negativo:** la entrega no lo exige. El propietario lo comprueba antes de fusionar.
+
+### 15.2 Preparación (la hace el propietario)
+
+1. Actualizar la instalación según `docs/COMPATIBILITY.md`.
+2. En el repositorio, `git fetch origin` (no cambia tu checkout). No hace falta pasar a `main`.
+3. Autorización remota **solo para este proyecto**: «por proyecto» en sus ajustes; la global se queda denegada.
+4. Crear `git-projects.json` en el directorio de datos de Zelqio (`.zelqio-flow` en tu carpeta de usuario). Si ya existe, añadir la entrada. En `commonDir`, la ruta con barras normales:
 
 ```json
 [{ "commonDir": "<ruta-del-repositorio>/.git", "base": "main", "origin": "dxsarango/zelqio-flow",
    "policy": { "project": [
-     { "effect": "allow", "action": "git.push", "resource": "dxsarango/zelqio-flow:refs/heads/fix/*" },
+     { "effect": "allow", "action": "git.push", "resource": "dxsarango/zelqio-flow:refs/heads/feat/identify-the-root-coordinator-in-the-run-*" },
      { "effect": "allow", "action": "pr.create", "resource": "dxsarango/zelqio-flow:refs/heads/main" } ] } }]
 ```
 
-4. Que `reviewer` use un proveedor distinto del coordinador y del implementador (por ejemplo Codex coordina, OpenCode implementa, Claude revisa). Si no, la revisión no cuenta como independiente.
-5. Consumo adicional, MiMo y modelos locales apagados.
+5. `gh` autenticado con permiso de escritura en el repositorio. Consumo adicional, MiMo y modelos locales apagados.
 
-**Objetivo para pegar:**
+### 15.3 Arranque
+
+New coordination → proyecto → **Base: Integración** (`origin/main`) (si no hay selector, la base mostrada debe ser `main` al día) → comprobar coordinador **Codex** (si propone Claude, esperar a que Codex tenga cuota), remoto «por proyecto», Smart Review y consumo adicional desactivado → pegar el objetivo sin cambiar la primera línea.
 
 ```text
 fix: identify the root coordinator in the run inspector
 
-En el inspector de Runs, la ejecución raíz que coordina dice "This run has no coordinator" ("Esta ejecución no tiene coordinadora"). Debe identificarse como la coordinadora raíz, en inglés y español. Una raíz que no coordina conserva el texto actual. Cambio pequeño con su prueba; sin tocar servidor, permisos ni esquemas.
+En el inspector de Runs, la ejecución raíz que coordina muestra "This run has no coordinator" ("Esta ejecución no tiene coordinadora"). Debe identificarse como la coordinadora raíz, en inglés y español. Una raíz que no coordina conserva el texto actual. Cambio pequeño con su prueba; sin tocar servidor, permisos ni esquemas.
 
+Reglas:
 1. Primera acción: zelqio_authority. Continúa solo si responde "authoritative".
-2. Delega la implementación con zelqio_delegate (role "developer", capability "implement", key "impl-1") y espera su informe.
-3. Delega la verificación (role "qa", key "qa-1"): ejecutar npm run check sobre el commit entregado.
-4. Cuando la implementación esté entregada, delega la revisión (role "reviewer", capability "review", key "rev-1") nombrando el hash completo del commit entregado, y registra el veredicto con zelqio_review.
-5. Si hay cambios pedidos, delega la corrección y vuelve a revisar el nuevo hash. No fusiones.
-6. Informa identificadores, proveedores, modelos, hash revisado, veredicto, si cuenta como independiente y el estado de la entrega.
+2. No edites archivos ni crees commits: el candidato revisado debe ser el que se entrega.
+3. Delega la implementación (zelqio_delegate, role "developer", capability "implement", key "impl-1"). Termina tu turno y espera el informe.
+4. Con el informe, toma el hash completo entregado por esa tarea (zelqio_status) y delega en el mismo turno, ambas con dependsOn sobre el id de impl-1:
+   a) role "qa", capability "test", key "qa-1": "Ejecuta npm ci y npm run check. No modifiques archivos. Informa el resultado."
+   b) role "reviewer", capability "review", key "rev-1": un encargo de solo lectura que revise ese commit y nombre únicamente su hash completo, ningún otro.
+5. Cuando terminen, comprueba que la entrega de qa-1 no tenga cambios y registra el veredicto con zelqio_review para ese hash.
+6. Si el veredicto pide cambios, qa-1 produjo cambios o aparece otro hash, no corrijas: informa el punto exacto y termina.
+7. Informa identificadores, proveedores, modelos, hash revisado, veredicto, si cuenta como independiente y el estado de la entrega. No fusiones.
 ```
 
-**Criterios:** worktree propio desde `main`; implementación y revisión por proveedores distintos; veredicto independiente sobre el hash entregado; PR abierto sin fusionar; ningún permiso ampliado durante la ejecución. Si algo se bloquea, anotar el punto exacto y conservar ramas y worktrees. Después, retirar la concesión o la autorización remota si no se quieren mantener.
+Los permisos que pidan los agentes se responden en su conversación; no actives aceptación automática.
+
+### 15.4 Qué comprobar
+
+| # | Comprobación | Dónde |
+|---|---|---|
+| 1 | `authoritative` como primera herramienta; coordinadora en su worktree desde `origin/main` | Conversación, Runs → inspector |
+| 2 | Implementación en OpenCode; revisión en un proveedor distinto del coordinador y del implementador | Runs / Agents |
+| 3 | Un PR hacia `main` cuyo commit es el hash revisado | `gh pr view` |
+| 4 | `zelqio_review` registrado como independiente y `npm run check` correcto | Conversación |
+| 5 | PR sin fusionar; ninguna otra rama publicada | Repositorio |
+
+Si algo se bloquea (por ejemplo `remote_base_changed` porque `main` avanzó tras el `fetch`, o `remote_denied`), anotar el motivo exacto y conservar ramas y worktrees. Al terminar, retirar la entrada de `git-projects.json` y la autorización del proyecto si no se quieren mantener.

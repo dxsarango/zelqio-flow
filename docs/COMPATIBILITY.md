@@ -65,26 +65,38 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-La aplica el propietario: **Zelqio Flow `6b4af6a`** (main tras #207 y #208). Paseo se queda en 0.20.3.
+La aplica el propietario: **Zelqio Flow `2e1787a`** (main tras #208, #210 y #211). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior: la publicada con #209 tenía las rutas mal escritas.
 
-Estado leído el 2026-12-10, sin modificar nada: Paseo 0.20.3; plugin `zelqio-flow` desde `C:devzelqio-flow-live`, en HEAD desacoplado `ba537d1` y sin cambios locales.
+Estado leído el 2026-12-10, sin modificar nada: Paseo 0.20.3; plugin `zelqio-flow` desde `C:\dev\zelqio-flow-live`, en HEAD desacoplado `ba537d1` y sin cambios locales.
 
 **0. Ventana segura** (si algo falla, no seguir): Runs → Activas vacío y ninguna entrega Git pendiente; `paseo agent ls -g` sin agentes en ejecución; `paseo permit ls` sin permisos pendientes.
 
 **1. Copia y actualización** (PowerShell):
 
 ```powershell
-$backup = "$HOMEzelqio-backup-$(Get-Date -Format yyyyMMdd-HHmm)"
-New-Item -ItemType Directory "$backupstate" | Out-Null
-Copy-Item "$HOME.zelqio-flow*" "$backupstate" -Recurse
-git -C C:devzelqio-flow-live status --short      # debe salir vacío
-git -C C:devzelqio-flow-live fetch origin
-git -C C:devzelqio-flow-live checkout --detach 6b4af6a5e0e733bce962df16a7942c514d9a2ff0
+$backup = "$HOME\zelqio-backup-$(Get-Date -Format yyyyMMdd-HHmm)"
+New-Item -ItemType Directory "$backup\state" | Out-Null
+Copy-Item "$HOME\.zelqio-flow*" "$backup\state" -Recurse
+git -C C:\dev\zelqio-flow-live status --short      # debe salir vacío
+git -C C:\dev\zelqio-flow-live fetch origin
+git -C C:\dev\zelqio-flow-live checkout --detach 2e1787a1567d6cc7160d76c20947a6741a22e099
+git -C C:\dev\zelqio-flow-live rev-parse HEAD      # debe coincidir con el SHA anterior
 paseo plugin reload zelqio-flow
 ```
 
-No hay dependencias nuevas ni cambios en el formato de los datos.
+No hay dependencias nuevas ni campos nuevos en los datos. Tu checkout de desarrollo no se toca.
 
-**2. Comprobación**, sin lanzar trabajo: `paseo plugin ls zelqio-flow` → `running`; Runs → **New coordination** → elegir un proyecto: aparecen **Origen** y **Base** con rama, commit y distancia a la rama de integración. Cerrar con Cancelar.
+**2. Comprobación**, sin lanzar trabajo:
 
-**Recuperación:** `git -C C:devzelqio-flow-live checkout --detach ba537d13de511c657cef50bbe7292cb481560aaf` y `paseo plugin reload zelqio-flow`.
+- `paseo plugin ls zelqio-flow` → `running`.
+- Runs → **New coordination** → proyecto: aparecen **Origen** y **Base**; si la rama abierta no coincide con la integración, se puede elegir entre ambas. Cerrar con Cancelar.
+- Con «Revisión de permisos del proveedor» activada y Codex como coordinador, el panel anuncia revisión automática de permisos.
+
+**Recuperación:**
+
+```powershell
+git -C C:\dev\zelqio-flow-live checkout --detach ba537d13de511c657cef50bbe7292cb481560aaf
+paseo plugin reload zelqio-flow
+```
+
+Si se había iniciado una coordinación desde **Integración**, la versión anterior bloquea su entrega (no la envía a otra rama); el worktree y la rama se conservan.

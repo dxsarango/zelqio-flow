@@ -29,6 +29,25 @@ El worktree de la raíz conserva **22 archivos modificados y 1 sin seguimiento**
 
 La sesión terminó dejando preparada una actualización a `8af2603`; la instalación actual ya contiene ese commit, así que ese pendiente quedó superado. El PR #156 sigue abierto.
 
+## Clasificación de los 23 archivos (2026-12-10, contra `main` en `d875e17`)
+
+Comparación de solo lectura por contenido y comprobación en `main` de cada comportamiento. Ningún parche se aplicó.
+
+| Grupo | Archivos | Clase | Evidencia |
+|---|---|---|---|
+| Modo de revisión de permisos por proveedor y su texto | `server/run-manager.ts` (esa parte), `client/resources.ts`, `test/real-test-findings.test.ts` | Sustituido | #210 |
+| Confirmar que el turno se detuvo | `server/paseo-agent-port.ts` (`stop`) | Sustituido | `stop` ya comprueba el estado nativo en `main` |
+| Planificación antigua | `planning/tasks.json`, `planning/PLAN.md` | Obsoleto | `main` tiene el plan posterior |
+| La evidencia dice «CI: PASS» a partir del estado de entrega | `server/evidence-preview.ts`, `test/evidence-preview-rpc.test.ts` | **Útil, pendiente** | `main` sigue usando `CHECKS_PASSED` |
+| `auto_accept: false` para agentes OpenCode | `server/paseo-agent-port.ts`, `test/paseo-agent-port.test.ts` | **Útil, por verificar** | Ausente en `main`. Falta comprobar en un daemon aislado que Paseo herede la aceptación automática a agentes creados por el plugin |
+| Límite del modo Plan y registro de la prueba local fallida | `docs/LOCAL-MODELS.md`, `docs/evidence/S11-local-models.md`, `docs/evidence/S05-watchdog-fixtures.md` | **Útil, pendiente** (documentación) | Ausente en `main` |
+| Cancelar una tarea local autorizada a mano no detiene su turno | `server/run-manager.ts` (`stopRun`), `test/local-authorization.test.ts` | **Útil, pendiente** (modelos locales apagados) | `main` solo detiene hijas y ejecuciones por política |
+| Registrar el modo de permisos pedido y el efectivo | `shared/runs.ts`, `shared/run-views.ts`, `server/run-views.ts`, `server/run-manager.ts`, `test/run-views-rpc.test.ts` | Incierto | Útil para verificar #210, pero añade campos persistidos y rompe la vuelta atrás |
+| Herramientas de solo lectura para coordinadoras terminadas; exigir cierre confirmado antes de sustituir una coordinadora; liquidar su intento | `index.server.ts`, `server/watchdog.ts`, `server/run-manager.ts`, `test/watchdog.test.ts`, `test/delegation.test.ts`, `test/coordination-journal.test.ts` | Incierto | Ausente en `main`; la autoridad ya rechaza mutaciones. Requiere diseño propio |
+| Registro de aprobaciones visuales | `docs/evidence/S08-T04-visual-approvals.md` | Histórico | Superado por las aprobaciones v1.1; sirve como archivo |
+
+**Plan de recuperación**, cada punto en su propio PR y partiendo de `main`: (1) la evidencia de CI; (2) la documentación del modo Plan y la prueba fallida; (3) `auto_accept`, tras la comprobación aislada; (4) la cancelación local, antes de volver a usar modelos locales. Los dos grupos inciertos no se recuperan sin un diseño aprobado.
+
 ## Conclusión
 
-Incidencia **parcialmente recuperada** y con trabajo retenido **sin resolver**. El archivo de la sesión y el tiempo transcurrido no son resolución. Decisión pendiente del propietario: revisar el contenido retenido para recuperarlo o descartarlo.
+Incidencia **parcialmente recuperada** y con trabajo retenido **sin resolver** hasta completar ese plan. El archivo de la sesión y el tiempo transcurrido no son resolución. El worktree y su rama se conservan.
