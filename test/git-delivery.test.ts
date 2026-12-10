@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runRecord, type RunRecord } from "../shared/runs";
+import { integrationBaseRef, runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
 import { DeliveryBlocked, GitDelivery } from "../server/git-delivery";
 import { runGitCommand, type GitRunner } from "../server/git-runner";
@@ -32,6 +32,12 @@ const policyRun = (run: RunRecord, files: string[]): RunRecord => ({
     files, proposedAt: 1, decidedAt: 1, expiresAt: 1 + 30 * 60_000, decidedBy: "policy", policyId: "window-1",
   },
 });
+
+/** The base a start from the integration branch records. */
+async function integrationBase(delivery: GitDelivery, source: string) {
+  const found = (await delivery.describeBase(source, "pull_request")).integration!;
+  return integrationBaseRef(found.ref, found.remote);
+}
 
 async function worktree(delivery: GitDelivery, root: string, run: RunRecord) {
   const plan = (await delivery.plan(run.cwd, run))!;
@@ -79,7 +85,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     // Without a grant or a remote default branch there is nothing to compare with.
     expect(await delivery.describeBase(source, "pull_request")).toMatchObject({ ref: "refs/heads/main", sha: main, uncommitted: 0, integration: null });
     await git(source, "remote", "set-head", "origin", "main");
-    expect((await delivery.describeBase(source, "pull_request")).integration).toEqual({ ref: "origin/main", behind: 0, ahead: 0 });
+    expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/main", behind: 0, ahead: 0 });
 
     // An older topic branch: main moved on after it was created.
     await git(source, "switch", "-c", "old/topic");
@@ -102,12 +108,105 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     await authorize();
     const grants = JSON.parse(await readFile(join(state, "git-projects.json"), "utf8")) as { base: string }[];
     await writeFile(join(state, "git-projects.json"), JSON.stringify([{ ...grants[0], base: "develop" }]));
-    expect((await delivery.describeBase(source, "pull_request")).integration).toEqual({ ref: "origin/develop", behind: 0, ahead: 1 });
+    expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/develop", behind: 0, ahead: 1 });
     // A fork integrates into upstream: without that ref there is nothing to compare with, never origin in its place.
     expect((await delivery.describeBase(source, "fork")).integration).toBeNull();
     await git(source, "update-ref", "refs/remotes/upstream/develop", head);
-    expect((await delivery.describeBase(source, "fork")).integration).toEqual({ ref: "upstream/develop", behind: 0, ahead: 0 });
+    // A tracking ref left behind by a remote that is not configured is not offered.
+    expect((await delivery.describeBase(source, "fork")).integration).toBeNull();
+    await git(source, "remote", "add", "upstream", "https://github.com/fixture/upstream.git");
+    expect((await delivery.describeBase(source, "fork")).integration).toMatchObject({ ref: "upstream/develop", behind: 0, ahead: 0 });
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/develop" });
+  });
+
+  it("takes a base from the integration branch while the checkout stays elsewhere and its local branch lags", async () => {
+    const { root, source, remote, delivery } = await fixture();
+    const old = await git(source, "rev-parse", "HEAD");
+    await git(source, "switch", "-c", "other/work");
+    // The remote moves on; the local main stays behind.
+    await git(source, "commit", "--allow-empty", "-m", "docs: later");
+    const tip = await git(source, "rev-parse", "HEAD");
+    await git(source, "push", "origin", "HEAD:main");
+    await git(source, "reset", "--hard", old);
+    await git(source, "remote", "set-head", "origin", "main");
+    await writeFile(join(source, "draft.md"), "draft\n");
+    expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/main", sha: tip, behind: 1 });
+
+    const task_ = task("integration", source);
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await integrationBase(delivery, source), baseSha: tip };
+    await expect(delivery.requireBase(plan, "pull_request")).resolves.toBeUndefined();
+    // A queued start asks again: repointing the remote leaves the tracking ref in place and is still refused.
+    await git(source, "remote", "set-url", "origin", join(root, "elsewhere.git"));
+    await expect(delivery.requireBase(plan, "pull_request")).rejects.toThrow("base_diverged");
+    await git(source, "remote", "set-url", "origin", remote);
+    // So is another integration branch declared meanwhile, or another workflow, even at the same commit.
+    await git(source, "update-ref", "refs/remotes/origin/release", tip);
+    await git(source, "remote", "set-head", "origin", "release");
+    await expect(delivery.requireBase(plan, "pull_request")).rejects.toThrow("base_diverged");
+    await git(source, "remote", "set-head", "origin", "main");
+    await expect(delivery.requireBase(plan, "fork")).rejects.toThrow("base_diverged");
+    const cwd = join(root, "integration");
+    await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
+    const run = { ...task_, gitPlan: await delivery.attach(plan, cwd, "integration") };
+    await writeFile(join(cwd, "README.md"), "from integration\n");
+    expect((await delivery.deliver(run, defaultSettings())).state).toBe("local");
+    expect(await git(source, "rev-parse", plan.branch + "^")).toBe(tip);
+    expect(await git(source, "branch", "--show-current")).toBe("other/work");
+    expect(await git(source, "rev-parse", "main")).toBe(old);
+    expect(await git(source, "status", "--porcelain")).toBe("?? draft.md");
+    expect(await git(remote, "rev-parse", "main")).toBe(tip);
+
+    // Only the chosen ref anchors it: another ref still holding the commit does not, nor does a local branch of the same name.
+    await git(source, "update-ref", "refs/remotes/upstream/main", tip);
+    await git(source, "update-ref", "refs/heads/keep", tip);
+    await git(source, "update-ref", "refs/remotes/origin/main", old);
+    await expect(delivery.requireBase(plan, "pull_request")).rejects.toThrow("base_diverged");
+    // And a local branch is never anchored by a fetched ref.
+    await expect(delivery.requireBase({ ...plan, baseRef: "refs/heads/main" })).rejects.toThrow("base_diverged");
+
+    // Git refuses the recorded name, so no branch can ever pass for it.
+    await expect(git(source, "update-ref", plan.baseRef, tip)).rejects.toThrow();
+    // A removed ref is not replaced by a branch whose name ends the same way.
+    await git(source, "update-ref", "-d", "refs/remotes/origin/main");
+    await git(source, "update-ref", "refs/heads/refs/remotes/origin/main", tip);
+    await expect(delivery.requireBase(plan, "pull_request")).rejects.toThrow("base_diverged");
+    expect((await delivery.describeBase(source, "pull_request")).integration).toBeNull();
+    // Nor is a remote HEAD that points at a local branch an integration branch.
+    await git(source, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main");
+    expect((await delivery.describeBase(source, "pull_request")).integration).toBeNull();
+  });
+
+  it("delivers an integration base only into the branch that was chosen", async () => {
+    const { root, source, remote, delivery, authorize, state } = await fixture();
+    const task_ = task("chosen", source);
+    await git(source, "remote", "set-head", "origin", "main");
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await integrationBase(delivery, source) };
+    const cwd = join(root, "chosen");
+    await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
+    const run = { ...task_, gitPlan: await delivery.attach(plan, cwd, "chosen") };
+    await writeFile(join(cwd, "README.md"), "chosen\n");
+    await delivery.deliver(run, defaultSettings()); // create the state directory and commit
+    // The grant is later pointed at another branch holding the same commit.
+    await git(source, "push", "origin", plan.baseSha + ":refs/heads/release");
+    await authorize();
+    const grants = JSON.parse(await readFile(join(state, "git-projects.json"), "utf8")) as { origin: string }[];
+    await writeFile(join(state, "git-projects.json"), JSON.stringify([{ ...grants[0], base: "release",
+      policy: { project: [{ effect: "allow", action: "git.push", resource: grants[0]!.origin + ":refs/heads/release" }] } }]));
+    const direct = { git: { workflow: "direct" as const }, mode: "auto_merge" as const, remoteAuthorization: "per_project" as const };
+    expect(await delivery.deliver(run, direct)).toMatchObject({ state: "blocked", reason: "integration_target_changed" });
+    expect(await git(remote, "rev-parse", "release")).toBe(plan.baseSha);
+    // The remote is repointed to another repository holding the same commit, and the grant follows it.
+    const other = join(root, "other.git");
+    await git(root, "clone", "--bare", remote, other);
+    const elsewhere = await realpath(other);
+    await git(source, "remote", "set-url", "origin", elsewhere);
+    await writeFile(join(state, "git-projects.json"), JSON.stringify([{ ...grants[0], origin: elsewhere,
+      policy: { project: [{ effect: "allow", action: "git.push", resource: elsewhere + ":refs/heads/main" }] } }]));
+    expect(await delivery.deliver(run, direct)).toMatchObject({ state: "blocked", reason: "integration_target_changed" });
+    expect(await git(other, "rev-parse", "main")).toBe(plan.baseSha);
+    await git(source, "remote", "set-url", "origin", remote);
+    await authorize();
+    expect((await delivery.deliver(run, direct)).state).toBe("direct");
   });
 
   it("asks for the base branch before a worktree is created", async () => {

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
-import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState } from "../shared/runs";
+import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState, recordedBaseRef } from "../shared/runs";
 import { deriveSessionState, type SessionState } from "../shared/session-state";
 import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } from "../shared/scoped-settings";
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
@@ -291,16 +291,21 @@ export class RunManager {
     return this.exclusive(work);
   }
 
+  private async projectWorkflow(run: RunRecord) {
+    const settings = await this.deps.readSettings();
+    return settings ? resolveSettings(settings, { project: run.projectKey ?? run.cwd }).values.workflow : undefined;
+  }
+
   /**
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
    */
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string } | null } & SessionOverride): Promise<RunRecord> {
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string; remote?: string } | null } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
       const startsFrom = (plan: RunRecord["gitPlan"]) => input.base === null ? !plan
-        : plan?.baseRef === input.base!.ref && plan.baseSha === input.base!.sha;
+        : plan?.baseRef === recordedBaseRef(input.base!) && plan.baseSha === input.base!.sha;
       if (input.key) {
         const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
         if (existing) {
@@ -319,8 +324,16 @@ export class RunManager {
         if (run.capability !== "coordinate") throw new ZelqioError("invalid_input", "Only a coordination can be started from a shown base.");
         // Planned now and stored with the run, so a later start cannot pick up another branch or commit.
         let readable = true;
-        const gitPlan = this.deps.git && this.deps.port.createWorktree
+        let gitPlan = this.deps.git && this.deps.port.createWorktree
           ? await this.deps.git.plan(run.cwd, run).catch(() => { readable = false; return undefined; }) : undefined;
+        if (gitPlan && input.base?.remote) {
+          // The integration branch is whatever the server reads now, never a ref the caller names.
+          const workflow = await this.projectWorkflow(run);
+          const found = workflow ? (await this.deps.git!.describeBase(run.cwd, workflow).catch(() => null))?.integration : null;
+          if (found && input.base.ref === "refs/remotes/" + found.ref && input.base.sha === found.sha && input.base.remote === found.remote) {
+            gitPlan = { ...gitPlan, baseRef: recordedBaseRef(input.base), baseSha: found.sha };
+          }
+        }
         if (!readable || !startsFrom(gitPlan)) {
           throw new ZelqioError("invalid_input", "The base changed since it was shown, or Git cannot isolate it now. Review it and start again.");
         }
@@ -1255,10 +1268,10 @@ export class RunManager {
     // may hold the worktree under the key.
     if (!retry && run.gitPlan && !run.gitPlan.cwd) {
       try {
-        await this.deps.git!.requireBase(run.gitPlan);
+        await this.deps.git!.requireBase(run.gitPlan, await this.projectWorkflow(run));
       } catch {
         await this.save(this.note({ ...run, status: "failed", pending: null, delivery: { state: "blocked", reason: "base_diverged" },
-          error: "The base branch was removed or rewritten before the run started." }, "failed"));
+          error: "The base branch was removed or rewritten, or is no longer the integration branch, before the run started." }, "failed"));
         return true;
       }
     }

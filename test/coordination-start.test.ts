@@ -173,6 +173,44 @@ describe("starting a managed coordination", () => {
     expect((await manager.list())[0]!.gitPlan).toMatchObject({ cwd: "/wt/run", workspaceId: "ws-1" });
   });
 
+  const shown = "d".repeat(16);
+
+  it.each([
+    ["refs/remotes/origin/main", "b", shown, true],
+    // The commit, the ref or the remote the caller was shown is not what the server reads now.
+    ["refs/remotes/origin/main", "c", shown, false],
+    ["refs/remotes/origin/other", "b", shown, false],
+    ["refs/remotes/origin/main", "b", "e".repeat(16), false],
+    ["refs/remotes/origin/main", "b", undefined, false],
+  ])("starts from the integration branch the server reads, asked for %s at %s from %s", async (ref, letter, remote, accepted) => {
+    const describe = git.describeBase;
+    git.describeBase = async cwd => ({ directory: cwd, ref: "refs/heads/old/topic", sha: SHA, uncommitted: 0,
+      integration: { ref: "origin/main", sha: "b".repeat(40), remote: shown, behind: 3, ahead: 0 } });
+    const manager = build();
+    const asked = manager.submit({ ...request, base: { ref, sha: letter.repeat(40), remote } });
+    if (accepted) {
+      const run = await asked;
+      expect(run.gitPlan).toMatchObject({ baseRef: `refs/heads/^integration/${shown}/origin/main`, baseSha: "b".repeat(40) });
+      expect((await manager.submit({ ...request, base: { ref, sha: "b".repeat(40), remote } })).id).toBe(run.id);
+      await expect(manager.submit({ ...request, base: { ref, sha: "b".repeat(40), remote: "e".repeat(16) } })).rejects.toThrow(/another base/i);
+      // The same commit under another ref is another request.
+      for (const other of ["refs/heads/main", "refs/remotes/upstream/main"]) {
+        await expect(manager.submit({ ...request, base: { ref: other, sha: "b".repeat(40), remote } })).rejects.toThrow(/another base/i);
+      }
+    } else {
+      await expect(asked).rejects.toThrow(/base changed/i);
+      expect(await manager.list()).toEqual([]);
+    }
+    git.describeBase = describe;
+  });
+
+  it("does not take the open branch for an integration branch of the same name the server cannot read", async () => {
+    const describe = git.describeBase;
+    git.describeBase = async cwd => ({ directory: cwd, ref: "refs/heads/main", sha: SHA, uncommitted: 0, integration: null });
+    await expect(build().submit({ ...request, base: { ref: "refs/remotes/origin/main", sha: SHA, remote: shown } })).rejects.toThrow(/base changed/i);
+    git.describeBase = describe;
+  });
+
   it("pins a base only for a coordination", async () => {
     const manager = build();
     await expect(manager.submit({ ...request, role: "developer", capability: "implement", base: { ref: plan.baseRef, sha: SHA } }))

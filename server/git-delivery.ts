@@ -6,6 +6,7 @@ import type { CoordinationBase } from "../shared/coordination";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
 import type { RunAdoption, RunDelivery, RunGitPlan, RunRecord } from "../shared/runs";
+import { anchorRef, integrationBaseRef } from "../shared/runs";
 import type { ZelqioSettings } from "../shared/settings";
 import { evaluateDeliveryDecision } from "./delivery-decision";
 import type { ApprovalRequests } from "./approval-requests";
@@ -108,6 +109,7 @@ const errorCode = (error: unknown, code: number | string) =>
   error instanceof GitCommandError ? error.code === code : (error as NodeJS.ErrnoException)?.code === code;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const branchRef = (branch: string) => "refs/heads/" + branch;
+const urlDigest = (url: string) => digest(url).slice(0, 16);
 const nul = (value: string) => value.split("\0").filter(Boolean);
 const canonical = (path: string) => process.platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path;
 const samePath = (a: string, b: string) => canonical(a) === canonical(b);
@@ -184,6 +186,8 @@ interface Destination {
   origin: string;
   repository: string;
   base: string;
+  /** What a plan taken from this destination's integration branch records, from the very URL read here. */
+  integration: string;
   local: boolean;
   grant: ProjectGrant;
 }
@@ -260,6 +264,11 @@ export class GitDelivery {
     return sha.parse((await this.git(cwd, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")).trim());
   }
 
+  /** The commit of exactly this ref: `rev-parse` would fall back to another ref whose name ends the same way. */
+  private async tip(cwd: string, ref: string) {
+    return sha.parse((await this.gitLocal(cwd, "show-ref", "--verify", "--hash", "--", ref)).trim());
+  }
+
   private async checkout(path: string): Promise<Checkout> {
     const root = (await this.git(path, "rev-parse", "--show-toplevel")).trim();
     const cwd = await realpath(root);
@@ -324,14 +333,20 @@ export class GitDelivery {
       if (errorCode(error, 1)) return "";
       throw error;
     };
-    const remote = "refs/remotes/" + (workflow === "fork" ? "upstream" : "origin") + "/";
+    const name = workflow === "fork" ? "upstream" : "origin";
+    const remote = "refs/remotes/" + name + "/";
     const ref = declared ? remote + declared.base
       : (await this.gitLocal(tree.cwd, "symbolic-ref", "-q", remote + "HEAD").catch(absent)).trim();
-    const known = ref && (await this.gitLocal(tree.cwd, "rev-parse", "-q", "--verify", "--end-of-options", ref + "^{commit}").catch(absent)).trim();
+    // A remote HEAD pointing outside that remote's refs is not an integration branch.
+    const known = ref.startsWith(remote) && await this.tip(tree.cwd, ref).catch(error => {
+      if (errorCode(error, 128)) return "";
+      throw error;
+    });
     let integration: CoordinationBase["integration"] = null;
-    if (known) {
+    const url = known && (await this.gitLocal(tree.cwd, "remote", "get-url", "--all", name).catch(() => "")).trim();
+    if (known && url) {
       const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
-      integration = { ref: ref.replace(/^refs\/remotes\//, ""), ahead: ahead!, behind: behind! };
+      integration = { ref: ref.replace(/^refs\/remotes\//, ""), sha: known, remote: urlDigest(url), ahead: ahead!, behind: behind! };
     }
     return { ref: tree.ref, sha: tree.head, directory: tree.cwd, uncommitted: tree.tracked.length + tree.untracked.length, integration };
   }
@@ -471,10 +486,18 @@ export class GitDelivery {
 
   /**
    * Delivery needs the base branch. Asked before a worktree is created, so that a branch removed or rewritten since
-   * planning stops the run without leaving anything behind.
+   * planning, or an integration branch that a selection made now would no longer offer, stops the run without leaving
+   * anything behind.
    */
-  async requireBase(plan: RunGitPlan): Promise<void> {
-    const anchor = await this.revision(plan.source, plan.baseRef).catch(() => null);
+  async requireBase(plan: RunGitPlan, workflow?: GitSettings["git"]["workflow"]): Promise<void> {
+    const ref = anchorRef(plan.baseRef);
+    let anchor: string | null = null;
+    if (ref === plan.baseRef) anchor = await this.tip(plan.source, ref).catch(() => null);
+    else {
+      // One reading, the same that offered it: grant, remote default, remote URL, workflow and commit may all have changed.
+      const found = workflow && (await this.describeBase(plan.source, workflow)).integration;
+      if (found && integrationBaseRef(found.ref, found.remote) === plan.baseRef) anchor = found.sha;
+    }
     if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
   }
 
@@ -578,7 +601,7 @@ export class GitDelivery {
 
   private async commit(run: RunRecord, plan: RunGitPlan) {
     const tree = await this.managed(plan);
-    const base = await this.revision(tree.cwd, plan.baseRef);
+    const base = await this.tip(tree.cwd, anchorRef(plan.baseRef));
     const recorded = await this.revision(tree.cwd, plan.baseSha);
     if (!await this.ancestor(tree.cwd, recorded, base)) block("base_diverged");
     const anchor = "refs/zelqio/base/" + run.id;
@@ -640,13 +663,16 @@ export class GitDelivery {
     const origin = githubRemote(url);
     if (!origin && settings.git.workflow === "direct" && grant.localDirect && isAbsolute(url) && samePath(url, grant.origin) &&
         samePath(await realpath(url), url) && (await this.git(url, "rev-parse", "--is-bare-repository")).trim() === "true") {
-      return { url, origin: "local", repository: "local", base: grant.base, local: true, grant };
+      return { url, origin: "local", repository: "local", base: grant.base, integration: integrationBaseRef("origin/" + grant.base, urlDigest(url)), local: true, grant };
     }
     if (!origin || origin !== grant.origin.toLowerCase()) return block("remote_changed");
-    if (settings.git.workflow !== "fork") return { url, origin, repository: origin, base: grant.base, local: false, grant };
-    const upstream = githubRemote(await readRemote("upstream"));
+    if (settings.git.workflow !== "fork") {
+      return { url, origin, repository: origin, base: grant.base, integration: integrationBaseRef("origin/" + grant.base, urlDigest(url)), local: false, grant };
+    }
+    const upstreamUrl = await readRemote("upstream");
+    const upstream = githubRemote(upstreamUrl);
     if (!upstream || upstream !== grant.upstream?.toLowerCase() || upstream === origin) return block("fork_unverified");
-    return { url, origin, repository: upstream, base: grant.base, local: false, grant };
+    return { url, origin, repository: upstream, base: grant.base, integration: integrationBaseRef("upstream/" + grant.base, urlDigest(upstreamUrl)), local: false, grant };
   }
 
   private resource(destination: Destination, action: ActionId, branch: string) {
@@ -936,6 +962,8 @@ export class GitDelivery {
       const target = await this.destination(tree, settings);
       if (!target) return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
         : { state: "remote_denied", sha: candidate };
+      // A base taken from the integration branch is delivered into that branch, not into whatever the grant names later.
+      if (anchorRef(plan.baseRef) !== plan.baseRef && plan.baseRef !== target.integration) return block("integration_target_changed");
       const direct = settings.git.workflow === "direct";
       if (prUrl && (direct || !prUrl.startsWith("https://github.com/" + target.repository + "/pull/"))) {
         return { state: "review", sha: candidate, prUrl, reason: "delivery_settings_changed" };

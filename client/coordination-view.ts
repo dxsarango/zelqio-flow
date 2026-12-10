@@ -39,13 +39,31 @@ export function baseStanding(base: CoordinationBase): "unknown" | "current" | "d
   return base.integration.behind || base.integration.ahead ? "differs" : "current";
 }
 
+export type BaseChoice = "current" | "integration";
+
+/** A choice exists when the integration branch is known, unless the open branch is that branch at that very commit. */
+export const offersChoice = (base: CoordinationBase): boolean => !!base.integration &&
+  (base.integration.sha !== base.sha || branchOfRef(base.ref) !== base.integration.ref.slice(base.integration.ref.indexOf("/") + 1));
+
 /**
- * A base missing integrated commits starts only after the owner presses again on that same directory, branch and commit.
- * Being only ahead is continuing a branch, which needs no second press.
+ * What a start would use: the person's pick, or else the integration branch when the open branch is missing some of its
+ * commits. Being only ahead is continuing a branch.
  */
-export function confirmationFor(base: CoordinationBase | null): string | null {
-  return base?.integration?.behind ? JSON.stringify([base.directory, base.ref, base.sha]) : null;
+export function baseChoice(base: CoordinationBase, picked: BaseChoice | null): BaseChoice {
+  if (!offersChoice(base)) return "current";
+  return picked ?? (base.integration!.behind ? "integration" : "current");
 }
+
+/** The base sent with the request: exactly the branch and commit on screen. */
+export function chosenBase(base: CoordinationBase, picked: BaseChoice | null): { ref: string; sha: string; remote?: string } {
+  return baseChoice(base, picked) === "integration"
+    ? { ref: "refs/remotes/" + base.integration!.ref, sha: base.integration!.sha, remote: base.integration!.remote }
+    : { ref: base.ref, sha: base.sha };
+}
+
+/** Tells whether what is about to be used is still what the person saw. */
+export const baseToken = (base: CoordinationBase, picked: BaseChoice | null): string =>
+  JSON.stringify([base.directory, chosenBase(base, picked)]);
 
 /** One request, one key: the server returns the same run for it instead of starting a second coordinator. */
 export function requestKey(now: number = Date.now(), random: () => number = Math.random): string {

@@ -8,6 +8,7 @@ import { Linking, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { sessionStateRpc } from "../shared/session-state";
 import type { RunDetailData } from "../shared/run-views";
+import { anchorRef } from "../shared/runs";
 import { dateFormatter } from "./format";
 import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
 import { statusTone } from "./agent-topology";
@@ -50,7 +51,7 @@ function DeliveryPane({ run, colors }: { run: RunDetailData; colors: Colors }) {
     <View style={{ paddingVertical: 4 }}>
       {run.delivery ? <Field colors={colors} label={t("runInspector.deliveryState")} value={label} /> : null}
       {run.delivery?.reason ? <Field colors={colors} label={t("runList.reason")} value={run.delivery.reason} /> : null}
-      {run.git ? <Field colors={colors} label={t("runList.branch")} value={`${run.git.branch} (${t("runInspector.base", { ref: run.git.baseRef })})`} /> : null}
+      {run.git ? <Field colors={colors} label={t("runList.branch")} value={`${run.git.branch} (${t("runInspector.base", { ref: anchorRef(run.git.baseRef) })})`} /> : null}
       {run.git ? <Field colors={colors} label={t("runList.baseSha")} value={run.git.baseSha.slice(0, 12)} /> : null}
       {run.delivery?.sha ? <Field colors={colors} label={t("runList.candidate")} value={run.delivery.sha} /> : null}
       {run.delivery?.iteration ? <Field colors={colors} label={t("runList.iteration")} value={String(run.delivery.iteration)} /> : null}

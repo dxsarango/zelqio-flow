@@ -1,18 +1,19 @@
 import { z } from "zod";
 import { defineZelqioRpc } from "./rpc";
-import { expectedBase } from "./runs";
+import { expectedBase, remoteDigest } from "./runs";
 import { gitWorkflow, localExecutionPolicy, projectKey, remoteAuthorization, strategy, workMode } from "./settings";
 
 /** What a worktree would start from. Reading it changes nothing in the checkout. */
 export const coordinationBase = z.strictObject({
-  ...expectedBase.shape,
+  ref: expectedBase.shape.ref,
+  sha: expectedBase.shape.sha,
   /** The checkout that was read. */
   directory: z.string().min(1).max(1024),
   /** Modified or untracked entries there: they are not part of the base. */
   uncommitted: z.number().int().nonnegative(),
   /** The branch the project integrates into, as last fetched; null when none can be told. */
   integration: z.strictObject({
-    ref: z.string().min(1).max(300), behind: z.number().int().nonnegative(), ahead: z.number().int().nonnegative(),
+    ref: z.string().min(1).max(300), sha: expectedBase.shape.sha, remote: remoteDigest, behind: z.number().int().nonnegative(), ahead: z.number().int().nonnegative(),
   }).nullable(),
 });
 export type CoordinationBase = z.infer<typeof coordinationBase>;
