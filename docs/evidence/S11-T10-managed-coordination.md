@@ -1,6 +1,6 @@
 # S11-T10 — Coordinación gestionada mediante `runs.submit`
 
-Fecha: 2026-12-09. Las filas «Confirmado» del §1 son lectura del código en `aebddc6`, contrastada por una revisión de código; no son pruebas ejecutadas salvo donde se cita una prueba. Base: `main` en `aebddc6`, Paseo 0.20.2 instalado y 0.20.3 publicado. Distingue **código verificado**, **prueba sintética** y **validación con proveedores reales** (pendiente, §8).
+Fecha: 2026-12-09. Las filas «Confirmado» del §1 son lectura del código en `aebddc6`, contrastada por una revisión de código; no son pruebas ejecutadas salvo donde se cita una prueba. Base: `main` en `aebddc6`, Paseo 0.20.2 instalado y 0.20.3 publicado. Distingue **código verificado**, **prueba sintética** y **validación con proveedores reales** (pendiente, §9). Los §1–§7 describen la primera iteración (#203); el arranque con interfaz y su validación están en §8.
 
 ## 1. Qué se comprobó contra el código
 
@@ -33,7 +33,7 @@ Conclusión: `runs.submit` con `role: "orchestrator"` y `capability: "coordinate
 Pruebas: `test/real-test-findings.test.ts` (nota cuando no hay llamadas, silencio cuando las hay o no se sabe, run que no coordina) y `test/paseo-agent-port.test.ts` (lectura de la línea de tiempo).
 
 Límites que se mantienen:
-- Es posterior, no preventiva: avisa al terminar, no impide un arranque inútil. La garantía previa depende de que Paseo exponga la capacidad de herramientas **por proveedor** antes de crear el agente (propuesta upstream, no se duplica). Mientras tanto, la prueba efectiva es que el coordinador llame a `zelqio_authority` y obtenga `authoritative`; la guía inyectada y el encargo del §9 lo exigen como primera acción.
+- Es posterior, no preventiva: avisa al terminar, no impide un arranque inútil. La garantía previa depende de que Paseo exponga la capacidad de herramientas **por proveedor** antes de crear el agente (propuesta upstream, no se duplica). Mientras tanto, la prueba efectiva es que el coordinador llame a `zelqio_authority` y obtenga `authoritative`; la guía inyectada y el encargo del §10 lo exigen como primera acción.
 - Un coordinador que decide legítimamente no delegar nada también recibe la nota si no llamó a ninguna herramienta: es una pista de revisión, no un error.
 - La lectura es de las 200 entradas más recientes. Una llamada encontrada basta; la ausencia solo cuenta si la lectura contiene todo el historial. Con una ventana llena el resultado es «no se sabe» y no genera nota.
 - El formato del elemento de la línea de tiempo (`tool_call` con `name`) es el mismo que ya usa `failedTools` desde la primera validación real; no se ha tomado un fixture de cada proveedor.
@@ -45,6 +45,7 @@ Límites que se mantienen:
 | Llamada de un coordinador cuyo run ya terminó | Rechazada: `delegate` exige raíz `running` o `waiting_quota` con ese `agentId` | `delegate` |
 | Llamada tras cambio de proveedor o de sesión del mismo agente | Autoridad en `reconcile` hasta que el gestor la reconfirma; `delegate` la reconfirma o rechaza | `requireAuthority`, `rebindRoot` |
 | Hijo creado mientras cambia el vínculo | El hijo solo se inserta si el registro del coordinador sigue siendo el mismo intento y vínculo | `saveChildIfAuthoritative` |
+| `runs.submit` repetido **con** `key` (New coordination) | Devuelve el mismo run; se rechaza si cambian objetivo, directorio, rol, capacidad, estrategia o modo | `submit` (`delegationKey` en la raíz) |
 | `zelqio_delegate` repetido **con** `key` | Devuelve la tarea existente | `delegate` (`delegationKey`) |
 | `zelqio_delegate` repetido **sin** `key` | Crea otra tarea (máximo 8 por run) | `delegate` |
 | Creación de agente repetida tras un fallo ambiguo | Misma clave de idempotencia de Paseo (`<run>-a<intento>`) | `launch` |
@@ -93,27 +94,88 @@ Viabilidad y decisión:
 | Nuevo objetivo del usuario tras terminar el run | **No**: el run es terminal y no se reabre | Identidad verificable de la invocación (PASEO-C01) o un nuevo run gestionado; `coordinationId` de #183 solo como referencia |
 | Sustituir al coordinador por cuota agotada | Parcial: reasignación con relevo si el vínculo puede conservarse | Que Paseo conserve permisos entre proveedores; no se fuerza |
 
-Siguiente paso técnico sin PASEO-C01: «New coordination» abre siempre un run gestionado nuevo (conversación nativa nueva) enlazado por proyecto. No se reabren runs terminales.
+Sin PASEO-C01, «New coordination» abre siempre un run gestionado nuevo (conversación nativa nueva) en el proyecto elegido. No se reabren runs terminales.
 
-## 8. Validación
+## 8. New coordination: arranque con interfaz
 
-Hecho:
-- Pruebas unitarias de la detección informativa (ver §2) y suite completa en verde en local y en la CI del PR (typecheck, lint y vitest en Ubuntu, macOS y Windows).
-- D1–D7 y S1–S8 existentes cubren delegación, paralelismo y retorno de resultados con proveedor sintético (0.20.2).
+Propuesta v1.0 aprobada por el propietario el 2026-12-09 (`docs/ux/S11-T10-new-coordination-proposal.md`). Base Paseo 0.20.3 (#204).
 
-No hecho, y por qué:
-- **Coordinación real con proveedores reales en 0.20.2 y 0.20.3:** exige proveedores autorizados con cuota y el daemon aislado con credenciales; no se lanzó sin que se hayan retirado los bloqueos conocidos (provider sin herramientas, Automatic como `developer`). Procedimiento en §9.
-- **Escenarios negativos con proveedor real** (sin herramientas, permisos, worker que pide autorización humana): los dos primeros tienen cobertura sintética; el tercero queda para la validación real.
+### 8.1 Servidor (#205, `af06fc9`)
 
-Esta sesión de desarrollo no tiene autoridad (`zelqio_authority`: `unverified`, `lease_expired`, run terminal): por eso el trabajo se hizo directamente, sin delegación de Zelqio, y no cuenta como coordinación gestionada.
+- `coordination.options` es una consulta: lista los proyectos abiertos en Paseo y calcula el coordinador previsto con los criterios de `runs.submit` (rol `orchestrator`, capacidad `coordinate`, ajustes y límites vigentes). No guarda estado, no limpia registros de agotamiento y no concede autoridad. Consultar la disponibilidad de los proveedores sigue siendo una llamada a Paseo.
+- `runs.submit` admite `key`: repetir la petición devuelve el mismo run en lugar de crear otro coordinador.
+- La sesión real del coordinador se vincula dentro del arranque. Sin esto, la primera llamada a `zelqio_authority` respondía `unverified (no_session_binding)` con el intervalo de reconciliación habitual; el arnés aislado lo ocultaba porque lo fuerza a 1 s.
 
-## 9. Procedimiento para la siguiente validación real (lo inicia el propietario)
+**Prueba sintética** (Paseo 0.20.3 aislado, proveedor sintético): `poc/e2e/coordination.mjs` con la reconciliación periódica alejada a 600 s: vista previa, arranque con worktree propio, `zelqio_authority` autoritativa como primera acción, dos tareas delegadas (`reviewer` y `assistant`), repetición con la misma clave sin duplicar, informe de vuelta a la misma conversación y resultado `ok`. D1–D7 de `poc/e2e/delegation.mjs` en verde. CI verde en Ubuntu, macOS y Windows.
 
-Condiciones: `main` con este cambio integrado, instalación habitual actualizada con la ventana segura (sin runs activos ni operaciones Git pendientes), consumo adicional desactivado, MiMo y modelos locales apagados.
+**Revisión independiente** (otro proveedor, sobre el SHA exacto): dos rondas no aptas (`8e030d0`: la vista previa escribía estado, el vínculo en segundo plano podía perderse y la clave ignoraba rol y capacidad; `1028485`: la vista previa aún podaba el registro de agotamiento y el vínculo podía quedar detrás de otro arranque) y aprobación de `eac9e3b`, el SHA integrado.
 
-1. Invocar `zelqio.runs.submit` con `role: "orchestrator"`, `capability: "coordinate"`, el proyecto como `cwd` y este encargo: leer `zelqio_authority`; seguir solo con `authoritative`; delegar en paralelo una tarea `reviewer` y otra `assistant` de solo lectura (modelos gratuitos autorizados); esperar con `zelqio_wait`; consolidar; no modificar código.
-2. Comprobar en Runs: coordinador con rol `orchestrator` y modelo elegido. Si el proveedor no entrega las herramientas, el coordinador no podrá confirmar autoridad y el run terminará con la nota de revisión del §2.
-3. Comprobar en Runs y Agents: dos hijos con el coordinador como padre, proveedores y modelos distintos o gratuitos, ejecuciones solapadas en el tiempo y un solo informe en la conversación del coordinador.
-4. Cerrar: el run debe terminar `delivered` y la autoridad caducar. Registrar el resultado como revisión informativa, no como aprobación ligada a un SHA.
+### 8.2 Interfaz
 
-Hasta que exista la interfaz «New coordination» (`docs/ux/S11-T10-new-coordination-proposal.md`), el paso 1 se hace por RPC con el cliente del daemon, como los E2E.
+Botón en la cabecera de Runs; panel lateral en escritorio y pantalla completa en estrecho. Muestra proyecto, objetivo, coordinador previsto, estrategia heredada, entrega, autorizaciones y consumo adicional. Start queda desactivado sin proyecto, objetivo, candidato o espacio de trabajo válido. Solo se abre la conversación cuando el servidor devuelve el agente creado; con la ejecución en cola, fallida, rechazada o sin respuesta, el panel conserva el objetivo y no reintenta solo. El inspector de un coordinador vivo muestra su autoridad y un acceso a la conversación.
+
+**Pruebas:** `test/coordination-view.test.ts` (bloqueos, resultados del arranque, claves de los envíos sin respuesta y proyecto fijado). El repositorio no tiene renderizador de componentes: el panel se comprueba de forma visual.
+
+**Validación visual y funcional** (cliente web de Paseo 0.20.3 contra un daemon aislado con proveedores sintéticos): escritorio claro y oscuro, anchura móvil emulada claro y oscuro, ES y EN, sin proyectos, formulario listo, sin candidato, Git no disponible, conexión perdida, arranque con la conversación nativa en su worktree y autoridad confirmada en Runs. No se probó la aplicación móvil nativa ni un dispositivo físico. La respuesta perdida tras enviar solo está cubierta por pruebas unitarias. Las capturas se entregan al propietario fuera del repositorio.
+
+## 9. Validación pendiente
+
+- **Coordinación real con proveedores reales:** no se ha ejecutado. La inicia el propietario con el §10. Hasta comprobar sus registros no se declara validada.
+- **Escenarios negativos con proveedor real** (sin herramientas, permisos, worker que pide autorización humana): los dos primeros tienen cobertura sintética.
+- Las sesiones de desarrollo que construyeron esto no tenían autoridad (`zelqio_authority`: `unverified`, `lease_expired`): el trabajo se hizo sin delegación de Zelqio y no cuenta como coordinación gestionada.
+
+## 10. Primera coordinación real (la inicia el propietario)
+
+**Condiciones** (la prueba consume cuota de los proveedores autorizados):
+
+- Actualización aplicada según `docs/COMPATIBILITY.md`.
+- Un proyecto Git abierto en Paseo, con README y varios documentos que leer.
+- **Autorización remota del proyecto denegada.** No basta con no aprobar después: con publicación autorizada, un cambio inesperado podría subirse y abrir un PR antes de revisarlo. Con la autorización denegada queda en local. Anotar el valor anterior y **no restaurarlo hasta superar la comprobación 8**.
+- Consumo adicional desactivado; MiMo y modelos locales apagados.
+- Roles `orchestrator`, `reviewer` y `assistant` con algún proveedor autorizado.
+- Para que intervenga un modelo gratuito: en los ajustes de roles de Zelqio Flow, elegir para `assistant` un proveedor cuyos modelos autorizados sean gratuitos (el rol queda limitado a ese proveedor; restaurarlo al terminar). Sin ese ajuste Zelqio puede preferir una suscripción. Si no hay ninguno elegible, no tocar el rol y anotar el motivo.
+
+**Pasos:** Zelqio Flow → Runs → **New coordination** → elegir el proyecto → comprobar coordinador, entrega, **remoto denegado** (si dice otra cosa, no iniciar) y consumo adicional desactivado → pegar este objetivo → **Start coordination**.
+
+```text
+Prueba de coordinación de Zelqio Flow. No modifiques archivos ni crees commits, ramas, push o PR.
+
+1. Tu primera acción es llamar a zelqio_authority. Continúa solo si responde "authoritative". Si la herramienta no existe o responde otra cosa, copia la respuesta exacta y termina.
+2. Delega con zelqio_delegate dos tareas independientes, una a continuación de la otra, sin esperar a la primera:
+   a) key "revision-1", role "reviewer", capability "review", title "Revisión de lectura", prompt: "Solo lectura. Lee el README y los demás documentos Markdown de la raíz y de docs, y señala como máximo tres instrucciones ambiguas o desactualizadas, citando el archivo. No modifiques ningún archivo."
+   b) key "resumen-1", role "assistant", capability "docs", title "Resumen del proyecto", prompt: "Solo lectura. Lee el README, los demás documentos de la raíz y la estructura del código, y resume en un máximo de diez líneas qué hace el proyecto y cómo se comprueba. No escribas ni modifiques ningún archivo."
+3. Repite la llamada a) con la misma key y comprueba que devuelve el mismo identificador.
+4. Termina tu turno sin usar zelqio_wait. Zelqio Flow te enviará los resultados a esta misma conversación.
+5. Cuando lleguen, llama a zelqio_status y responde con: la respuesta de zelqio_authority, y para cada tarea su identificador, proveedor, modelo, estado y un resumen del resultado.
+
+Si una delegación falla o se rechaza, informa el error. No la sustituyas con create_agent, subagentes ni otro mecanismo, y no hagas tú el trabajo delegado.
+```
+
+Si el proveedor pide permiso para usar una herramienta de Zelqio, se responde en su conversación. `assistant` solo admite la capacidad `docs`, que Zelqio trata como escritura: esa tarea recibe su propio worktree y el «solo lectura» es por encargo; por eso se comprueba después que no haya cambios.
+
+**Qué comprobar** (en los registros, no en lo que afirme el coordinador):
+
+| # | Comprobación | Dónde |
+|---|---|---|
+| 1 | La primera herramienta es `zelqio_authority` y responde `authoritative` | Conversación del coordinador |
+| 2 | Coordinador `orchestrator` en su worktree; autoridad confirmada mientras está activo | Runs → inspector |
+| 3 | Exactamente dos tareas hijas (la repetición no creó una tercera), con proveedor y modelo | Runs → inspector y Agents |
+| 4 | Las dos tareas estuvieron en ejecución a la vez; si una terminó antes de empezar la otra, queda como «no observado» y se repite con encargos más largos | Runs mientras corren, o marcas de tiempo del registro |
+| 5 | La tarea `assistant` usó el modelo gratuito, si se limitó el rol; si no, anotar el motivo | Runs / Resources |
+| 6 | Un solo informe de resultados en la misma conversación | Conversación del coordinador |
+| 7 | Run entregado sin notas de revisión; ninguna rama publicada ni PR | Runs y repositorio |
+| 8 | La entrega Git del coordinador y de la tarea `assistant` dice «Sin cambios en Git» (`reviewer` no crea worktree) | Runs → inspector → entrega |
+
+**Restaurar la autorización remota** (y el rol, si se cambió) solo tras la comprobación 8. «Entregado» no basta: la entrega Git se procesa después y, si siguiera pendiente, publicaría al recuperar el permiso. Con cualquier otro estado de entrega, mantenerla denegada y revisarlo antes.
+
+Es un fallo, y se registra como tal, que el coordinador use otro mecanismo de delegación, que la primera respuesta no sea `authoritative`, que aparezca una tercera tarea o que alguna entrega tenga cambios (con el remoto denegado quedan en local). Tras la prueba, anotar el identificador del run para contrastar `runs.json` y la línea de tiempo.
+
+## 11. Limitaciones que quedan
+
+- Las herramientas de coordinación no se pueden confirmar antes de crear el agente (§2).
+- Una invocación de herramienta no se puede atribuir a un turno (PASEO-C01, §3).
+- No hay continuidad tras un run terminal (§7).
+- La clave de idempotencia de New coordination vive mientras la pantalla siga abierta: tras salir de ella o recargar, se revisa Runs antes de repetir un arranque sin respuesta. El aviso «Coordinador creado» también se pierde al salir; el acceso queda en Runs → coordinador → Abrir conversación.
+- La autoridad se muestra solo en coordinadores vivos.
+- Observaciones no bloqueantes de la revisión de #205: el límite de 30 s para vincular la sesión cuenta las pausas, no la latencia del daemon, y retiene la cola mientras tanto; un error transitorio en la primera lectura aplaza el vínculo a la reconciliación (la autoridad responde `unverified` entretanto); la comparación de peticiones repetidas no incluye `complexity`.
+- Agentes y workspaces de fondo siguen sin activarse (§6).

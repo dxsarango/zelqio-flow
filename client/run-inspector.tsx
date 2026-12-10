@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Linking, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
+import { sessionStateRpc } from "../shared/session-state";
 import type { RunDetailData } from "../shared/run-views";
 import { dateFormatter } from "./format";
 import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
@@ -94,6 +95,12 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
   const read = useRpc(runsGetRpc);
   const query = useQuery({ queryKey: ["zelqio.flow.run", id], queryFn: async () => unwrapResult(await read({ id })), refetchInterval: 15_000, retry: false });
   const run = query.data;
+  // Only a live coordinator has an authority to show. The reading changes nothing and reconciles nothing.
+  const coordinator = !!run && run.parentRunId === null && run.capability === "coordinate" && (run.status === "running" || run.status === "waiting_quota");
+  const readSession = useRpc(sessionStateRpc);
+  const session = useQuery({ queryKey: ["zelqio.flow.session", id, run?.current?.agentId ?? null], queryFn: async () => unwrapResult(await readSession({ runId: id })), enabled: coordinator, refetchInterval: 5_000, retry: false });
+  // A reading that failed to refresh, or of another attempt than the one shown, says nothing about its authority.
+  const authority = session.isError || !session.data || session.data.epoch !== run?.attempts ? null : session.data.authority;
   const dates = dateFormatter(locale, "short");
   const aside = close ? <Button colors={colors} label={t("runList.back")} onPress={close} /> : null;
   if (query.isPending) return <Panel colors={colors} title={id} aside={aside}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;
@@ -121,6 +128,7 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
   const shownEvents = allEvents ? events : events.slice(0, eventLimit);
   const target = (agentId: string) => navigation?.openAgent ? () => navigation.openAgent({ agentId, serverId: host.id }) : null;
   const parent = summary.parentRunId;
+  const conversation = coordinator && run.current ? target(run.current.agentId) : null;
   return <Panel colors={colors} title={name} aside={aside}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingTop: 8 }}>
       <Dot color={toneColor(colors, statusTone(run.status))} />
@@ -129,6 +137,11 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
       {run.attempts > 1 ? <Tag colors={colors} text={t("runList.attempts", { count: run.attempts })} /> : null}
     </View>
     {stale}
+    {coordinator ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 12, paddingTop: 8 }}>
+      <Text accessibilityLiveRegion="polite" style={{ color: authority === "authoritative" ? colors.foreground : colors.statusWarning, fontSize: 12 }}>
+        {`${t("coordination.authority")}: ${authority ? t(`coordination.verdict.${authority}`) : t("flow.unknown")}`}</Text>
+      {conversation ? <Button colors={colors} label={t("coordination.openConversation")} onPress={conversation} /> : null}
+    </View> : null}
     <View style={{ borderBottomWidth: 1, borderColor: colors.border }}>
       <Tabs<Pane> items={panes} value={pane} label={item => t(`runInspector.${item}` as const)} onChange={setPane} colors={colors} />
     </View>

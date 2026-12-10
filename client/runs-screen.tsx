@@ -4,7 +4,7 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { runStatus } from "../shared/runs";
@@ -30,9 +30,11 @@ type Props = Pick<PluginScreenProps, "host" | "navigation"> & {
   setFilters(value: RunFilters): void;
   runId: string | null;
   setRunId(id: string | null): void;
+  /** New coordination while it is open: beside the list on a wide surface, in its place otherwise. */
+  compose?: ReactNode;
 };
 
-export function RunsScreen({ host, navigation, colors, width, project, setProject, filters, setFilters, runId, setRunId }: Props) {
+export function RunsScreen({ host, navigation, colors, width, project, setProject, filters, setFilters, runId, setRunId, compose }: Props) {
   const { t, locale } = useTranslation(messages);
   const read = useRpc(runsPageRpc);
   const readProjects = useRpc(projectsListRpc);
@@ -61,17 +63,19 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
     ? <RunInspector key={runId} id={runId} colors={colors} host={host} navigation={navigation} titles={titles} openRun={setRunId} openOperations={() => setOperations(true)}
       close={wide ? undefined : () => setRunId(null)} />
     : <Panel colors={colors}><Line colors={colors} muted>{t("runList.select")}</Line></Panel>;
-  if (operations) return <>
+  if (compose && !wide) return <View onLayout={event => setMeasured(event.nativeEvent.layout.width)}>{compose}</View>;
+  if (operations && !compose) return <>
     <View style={{ marginBottom: 8 }}><Button colors={colors} label={t("flow.back")} onPress={() => setOperations(false)} /></View>
     <RunsSection project={project} />
   </>;
-  if (!query.data) return <View style={{ gap: 12 }}>
+  // Its own key, so the measured list mounts as a new node (see the loading view of the screen).
+  if (!query.data) return <View key="pending" style={{ gap: 12 }}>
     <Panel colors={colors}><Line colors={colors}>{t(query.isPending ? "runs.loading" : "runs.unavailable")}</Line>
       <View style={{ padding: 12, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button colors={colors} label={t("resources.retry")} disabled={query.isFetching} onPress={() => void query.refetch()} />
         <Button colors={colors} label={t("runInspector.operations")} onPress={() => setOperations(true)} />
       </View></Panel>
-    {runId ? inspector : null}
+    {compose ?? (runId ? inspector : null)}
   </View>;
   const first = query.data.pages[0]!;
   const now = first.generatedAt;
@@ -161,7 +165,7 @@ export function RunsScreen({ host, navigation, colors, width, project, setProjec
           {query.isFetchNextPageError ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("agentScreen.olderUnavailable")}</Text> : null}
         </View>
       </View>
-      {wide ? <View style={{ width: panelWidth }}>{inspector}</View> : null}
+      {wide ? <View style={{ width: panelWidth }}>{compose ?? inspector}</View> : null}
     </View>
   </View>;
 }
