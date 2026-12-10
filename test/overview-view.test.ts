@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { projectViews, visibleCoordinations } from "../client/agents-view";
+import { classifyRun, countRuns, runViews } from "../client/run-attention";
+import { defaultRunFilters, groupRuns, visibleGroups } from "../client/runs-view";
 import { summarizeOverview } from "../client/overview-view";
 import type { RunSummary } from "../shared/run-views";
 
@@ -9,46 +12,64 @@ const run = (id: string, over: Partial<RunSummary> = {}): RunSummary => ({
   delivery: null, current: null, local: null, attempts: 1, effective: null, projectKey: "p1", createdAt: now - day, updatedAt: now - day / 2, resumeAt: null, history: {}, ...over,
 } as RunSummary);
 
-describe("overview", () => {
-  it("counts each run once, giving attention precedence and keeping waits apart", () => {
-    const data = summarizeOverview([
-      run("a", { status: "running", stalled: true }),
-      run("b", { status: "running" }),
-      run("c", { status: "waiting_quota" }),
-      run("d", { status: "queued" }),
-      run("e", { status: "failed" }),
-      run("f", { status: "failed", updatedAt: now - 9 * day }),
-      run("g", { status: "delivered", delivery: { state: "review", reason: null, sha: null, prUrl: null, iteration: null, fix: null, approval: null } }),
-      run("h", { status: "delivered" }),
-      run("i", { status: "cancelled" }),
-    ], now);
-    expect(data.counts).toEqual({ attention: 3, running: 1, waiting: 1, queued: 1, delivered: 2, past: 1 });
-    expect(data.attention.map(item => item.id)).toEqual(["e", "a", "g"]);
-    expect(data.past.map(item => item.id)).toEqual(["f"]);
-    expect(data.recent.map(item => item.id).sort()).toEqual(["h", "i"]);
-    const total = data.counts.attention + data.counts.running + data.counts.waiting + data.counts.queued + data.past.length + data.recent.length;
-    expect(total).toBe(9);
+const delivery = (state: string): NonNullable<RunSummary["delivery"]> => ({
+  state, reason: null, sha: null, prUrl: null, iteration: null, fix: null, approval: null,
+});
+
+describe("run activity", () => {
+  it.each(["running", "queued", "waiting_quota"] as const)("keeps %s active when attention is also needed", status => {
+    expect(classifyRun(run("waiting", { status, attention: true }))).toEqual({ active: true, attention: true, history: false });
   });
 
-  it("counts a delivery with a follow-up flag as delivered in the header and in its project", () => {
-    const review = { state: "manual", reason: "Manual delivery from the main checkout", sha: null, prUrl: null, iteration: null, fix: null, approval: null } as const;
-    const data = summarizeOverview([run("a", { status: "delivered", attention: true, delivery: review })], now);
-    expect(data.counts.delivered).toBe(1);
-    expect(data.projects[0]!.delivered).toBe(1);
+  it.each(["blocked", "review", "manual", "remote_denied"])("keeps %s delivery in Attention after the run ends", state => {
+    expect(classifyRun(run("retained", { status: "cancelled", delivery: delivery(state) }))).toEqual({ active: false, attention: true, history: false });
   });
 
-  it("keeps an old failure visible as an earlier result instead of hiding or resolving it", () => {
-    const data = summarizeOverview([run("old", { status: "failed", attention: true, updatedAt: now - 10 * day }), run("new", { status: "failed", attention: true })], now);
-    expect(data.attention.map(item => item.id)).toEqual(["new"]);
-    expect(data.past.map(item => item.id)).toEqual(["old"]);
-    expect(data.counts.delivered).toBe(0);
-    expect(data.projects[0]!.attention).toBe(1);
+  it.each(["pending", "checks"])("counts %s delivery as pending coordination work", state => {
+    expect(classifyRun(run("delivery", { delivery: { ...delivery(state), approval: state === "checks" ? { expiresAt: now } : null } }))).toEqual({ active: true, attention: false, history: false });
+    expect(classifyRun(run("failed", { status: "failed", delivery: delivery(state) }))).toEqual({ active: false, attention: true, history: false });
   });
 
-  it("summarizes projects with the busiest first", () => {
-    const data = summarizeOverview([
-      run("a", { projectKey: "p1" }), run("b", { projectKey: "p2", status: "running" }), run("c", { projectKey: "p2", status: "failed" }), run("d", { projectKey: null }),
-    ], now);
-    expect(data.projects.map(row => [row.key, row.total, row.open, row.attention])).toEqual([["p2", 2, 1, 1], ["p1", 1, 0, 0], [null, 1, 0, 0]]);
+  it("keeps result reviews, model authorizations and permission flags visible", () => {
+    const local: NonNullable<RunSummary["local"]> = {
+      id: "authorization", state: "proposed", target: { provider: "local", model: "model" }, operations: "read_only", budgetMs: 60000,
+      localOnly: true, expiresAt: now, decidedBy: null, policyId: null,
+    };
+    for (const changes of [
+      { outcome: { state: "needs_review", notes: [] } },
+      { local },
+      { local: { ...local, state: "postponed" } },
+      { status: "cancelled", attention: true },
+    ] satisfies Partial<RunSummary>[]) {
+      expect(classifyRun(run("review", changes))).toEqual({ active: false, attention: true, history: false });
+    }
+  });
+
+  it("keeps counts and membership consistent across Overview, Runs and Agents", () => {
+    const runs = [
+      run("root", { status: "running", stalled: true }),
+      run("done-child", { parentRunId: "root" }),
+      run("old-child", { parentRunId: "root", status: "failed", updatedAt: now - 90 * day }),
+      run("old-failure", { status: "failed", updatedAt: now - 120 * day, projectKey: "p2" }),
+      run("queued", { status: "queued" }),
+      run("cancelled", { status: "cancelled" }),
+      run("manual", { delivery: delivery("manual"), updatedAt: now - 30 * day }),
+    ];
+    const counts = countRuns(runs);
+    const overview = summarizeOverview(runs);
+    const groups = groupRuns(runs);
+    const projects = projectViews(runs, undefined);
+    expect(counts).toEqual({ active: 2, attention: 4, history: 2 });
+    for (const view of runViews) {
+      const inRuns = visibleGroups(groups, { ...defaultRunFilters, view }, now)
+        .flatMap(group => group.members.filter(({ run }) => classifyRun(run)[view]).map(({ run }) => run.id));
+      const inAgents = projects.flatMap(project => visibleCoordinations(project, view, "")
+        .flatMap(coordination => coordination.ids.filter(id => project.topology.nodes.get(id)!.classification[view])));
+      expect(inRuns.sort()).toEqual(overview[view].map(item => item.id).sort());
+      expect(inAgents.sort()).toEqual(inRuns);
+      expect(inRuns).toHaveLength(counts[view]);
+      expect(overview.projects.reduce((total, project) => total + project[view], 0)).toBe(counts[view]);
+    }
+    expect(overview.attention.find(item => item.id === "old-failure")?.status).toBe("failed");
   });
 });

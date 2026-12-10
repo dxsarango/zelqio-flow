@@ -12,7 +12,7 @@ import { anchorRef } from "../shared/runs";
 import { dateFormatter } from "./format";
 import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
 import { statusTone } from "./agent-topology";
-import { attentionMessage, needsAttention } from "./run-attention";
+import { attentionMessage, classifyRun } from "./run-attention";
 import { messages } from "./translations";
 
 const panes = ["result", "events", "agents", "delivery"] as const;
@@ -117,7 +117,7 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
     </View> : null;
   const name = run.title || `${run.role} · ${run.id.slice(0, 8)}`;
   const open = run.status === "running" || run.status === "waiting_quota" || run.status === "queued";
-  const attention = needsAttention(run);
+  const attention = classifyRun(run).attention;
   const why: string[] = [];
   if (run.status === "failed") why.push(run.error?.text ?? t("runList.failedNoReason"));
   if (run.status === "waiting_quota") why.push(run.resumeAt ? t("runs.waitingUntil", { at: dates.format(new Date(run.resumeAt)) }) : t("runList.waitingNoTime"));

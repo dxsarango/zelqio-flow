@@ -3,9 +3,10 @@ import type { RunSummary } from "../shared/run-views";
 const deliveryStops = ["blocked", "review", "manual", "remote_denied"];
 
 /** A run a person has to look at: recorded attention, a stall, a result to review, a model authorization or a delivery that stopped. */
-export function needsAttention(run: RunSummary): boolean {
-  return run.attention || run.stalled || run.outcome?.state === "needs_review" ||
-    run.local?.state === "proposed" || run.local?.state === "postponed" || deliveryStops.includes(run.delivery?.state ?? "");
+function needsAttention(run: RunSummary): boolean {
+  return run.status === "failed" || run.attention || run.stalled || run.outcome?.state === "needs_review" ||
+    run.local?.state === "proposed" || run.local?.state === "postponed" ||
+    deliveryStops.includes(run.delivery?.state ?? "");
 }
 
 export function attentionMessage(run: RunSummary) {
@@ -24,26 +25,34 @@ export function attentionMessage(run: RunSummary) {
     if (delivery.state === "remote_denied") return "flow.deliveryReasons.remoteDenied";
     return "flow.deliveryReasons.blocked";
   }
-  return run.outcome?.state === "needs_review" ? "flow.outcomeReview" : "flow.actionNeeded";
+  if (run.outcome?.state === "needs_review") return "flow.outcomeReview";
+  if (run.status === "failed") return "overview.failed";
+  return "flow.actionNeeded";
 }
 
-export const recentWindowMs = 7 * 86_400_000;
-export const isTerminal = (run: Pick<RunSummary, "status">) => run.status === "delivered" || run.status === "failed" || run.status === "cancelled";
+export const runViews = ["active", "attention", "history"] as const;
+export type RunView = typeof runViews[number];
+export type RunClassification = Record<RunView, boolean>;
+export type RunCounts = Record<RunView, number>;
 
-/**
- * `pending`: a person has something to do now: open work that needs a look, or a finished run whose follow-up is recent.
- * `past`: an older finished run that ended in failure or with a follow-up. Zelqio keeps no record that it was resolved, so it
- * stays visible and counted, but it is not presented as a pending intervention. Nothing is hidden or marked resolved.
- */
-export type AttentionClass = "pending" | "past";
-
-export function attentionClass(run: RunSummary, now: number): AttentionClass | null {
-  if (run.status === "cancelled") return null;
-  if (!(needsAttention(run) || run.status === "failed")) return null;
-  if (!isTerminal(run)) return "pending";
-  return run.updatedAt >= now - recentWindowMs ? "pending" : "past";
+export function pendingDelivery(run: RunSummary): "pending" | "checks" | undefined {
+  const state = run.delivery?.state;
+  if (run.status === "delivered" && (state === "pending" || state === "checks")) return state;
 }
 
-export const deliveredRecently = (run: RunSummary, now: number) => run.status === "delivered" && run.updatedAt >= now - recentWindowMs;
+export function classifyRun(run: RunSummary): RunClassification {
+  // The agent can have finished while the coordination still has delivery work in progress.
+  const active = run.status === "running" || run.status === "queued" || run.status === "waiting_quota" ||
+    pendingDelivery(run) !== undefined;
+  const attention = needsAttention(run);
+  return { active, attention, history: !active && !attention };
+}
 
-export const isOpen = (run: RunSummary) => run.status === "running" || run.status === "waiting_quota" || run.status === "queued";
+export function countRuns(runs: readonly RunSummary[]): RunCounts {
+  const counts = { active: 0, attention: 0, history: 0 };
+  for (const run of runs) {
+    const classification = classifyRun(run);
+    for (const view of runViews) if (classification[view]) counts[view]++;
+  }
+  return counts;
+}

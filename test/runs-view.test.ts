@@ -19,25 +19,25 @@ describe("runs view", () => {
   ];
 
   it("groups delegated runs under their coordinator and keeps orphans as roots", () => {
-    const groups = groupRuns(runs, now);
+    const groups = groupRuns(runs);
     expect(groups.map(group => group.root.id)).toEqual(["root", "orphan", "old"]);
     expect(groups[0]!.members.map(item => [item.run.id, item.depth])).toEqual([["root", 0], ["w2", 1], ["w1", 1]]);
-    expect(groups[0]!.active).toBe(true);
-    expect(groups[1]!.active).toBe(false);
+    expect(groups[0]!.views.active).toBe(true);
+    expect(groups[1]!.views.active).toBe(false);
   });
 
   it("separates active work from history and narrows history by period, status and search", () => {
-    const groups = groupRuns(runs, now);
+    const groups = groupRuns(runs);
     expect(visibleGroups(groups, defaultRunFilters, now).map(g => g.root.id)).toEqual(["root"]);
     const history = { ...defaultRunFilters, view: "history" as const };
-    expect(visibleGroups(groups, history, now).map(g => g.root.id)).toEqual(["orphan", "old"]);
-    expect(visibleGroups(groups, { ...history, period: "week" }, now).map(g => g.root.id)).toEqual(["orphan"]);
+    expect(visibleGroups(groups, history, now).map(g => g.root.id)).toEqual(["root", "orphan", "old"]);
+    expect(visibleGroups(groups, { ...history, period: "week" }, now).map(g => g.root.id)).toEqual(["root", "orphan"]);
     expect(visibleGroups(groups, { ...history, search: "LOGIN" }, now).map(g => g.root.id)).toEqual(["old"]);
     expect(visibleGroups(groups, { ...defaultRunFilters, status: "failed" }, now)[0]!.members).toHaveLength(3);
   });
 
   it("does not loop on a cyclic parent reference", () => {
-    const groups = groupRuns([run("a", { parentRunId: "b" }), run("b", { parentRunId: "a" })], now);
+    const groups = groupRuns([run("a", { parentRunId: "b" }), run("b", { parentRunId: "a" })]);
     expect(groups).toHaveLength(1);
     expect(groups[0]!.members).toHaveLength(2);
   });
