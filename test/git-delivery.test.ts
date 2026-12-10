@@ -135,6 +135,10 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     const task_ = task("integration", source);
     const plan = { ...(await delivery.plan(source, task_))!, baseRef: await integrationBase(delivery, source), baseSha: tip };
     await expect(delivery.requireBase(plan)).resolves.toBeUndefined();
+    // A queued start asks again: repointing the remote leaves the tracking ref in place and is still refused.
+    await git(source, "remote", "set-url", "origin", join(root, "elsewhere.git"));
+    await expect(delivery.requireBase(plan)).rejects.toThrow("base_diverged");
+    await git(source, "remote", "set-url", "origin", remote);
     const cwd = join(root, "integration");
     await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
     const run = { ...task_, gitPlan: await delivery.attach(plan, cwd, "integration") };

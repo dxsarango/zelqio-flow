@@ -269,6 +269,10 @@ export class GitDelivery {
     return sha.parse((await this.gitLocal(cwd, "show-ref", "--verify", "--hash", "--", ref)).trim());
   }
 
+  private async remoteUrl(cwd: string, name: string) {
+    return (await this.gitLocal(cwd, "remote", "get-url", "--all", name)).trim();
+  }
+
   private async checkout(path: string): Promise<Checkout> {
     const root = (await this.git(path, "rev-parse", "--show-toplevel")).trim();
     const cwd = await realpath(root);
@@ -343,7 +347,7 @@ export class GitDelivery {
       throw error;
     });
     let integration: CoordinationBase["integration"] = null;
-    const url = known && (await this.gitLocal(tree.cwd, "remote", "get-url", "--all", name).catch(() => "")).trim();
+    const url = known && await this.remoteUrl(tree.cwd, name).catch(() => "");
     if (known && url) {
       const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
       integration = { ref: ref.replace(/^refs\/remotes\//, ""), sha: known, remote: urlDigest(url), ahead: ahead!, behind: behind! };
@@ -486,11 +490,16 @@ export class GitDelivery {
 
   /**
    * Delivery needs the base branch. Asked before a worktree is created, so that a branch removed or rewritten since
-   * planning stops the run without leaving anything behind.
+   * planning, or an integration remote pointed elsewhere, stops the run without leaving anything behind.
    */
   async requireBase(plan: RunGitPlan): Promise<void> {
-    const anchor = await this.tip(plan.source, anchorRef(plan.baseRef)).catch(() => null);
+    const ref = anchorRef(plan.baseRef);
+    const anchor = await this.tip(plan.source, ref).catch(() => null);
     if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
+    if (ref === plan.baseRef) return;
+    const branch = ref.slice("refs/remotes/".length);
+    const url = await this.remoteUrl(plan.source, branch.slice(0, branch.indexOf("/"))).catch(() => "");
+    if (integrationBaseRef(branch, urlDigest(url)) !== plan.baseRef) block("base_diverged");
   }
 
   async attach(plan: RunGitPlan, path: string, workspaceId: string): Promise<RunGitPlan> {

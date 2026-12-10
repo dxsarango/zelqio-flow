@@ -1267,7 +1267,7 @@ export class RunManager {
         await this.deps.git!.requireBase(run.gitPlan);
       } catch {
         await this.save(this.note({ ...run, status: "failed", pending: null, delivery: { state: "blocked", reason: "base_diverged" },
-          error: "The base branch was removed or rewritten before the run started." }, "failed"));
+          error: "The base branch was removed or rewritten, or its remote was repointed, before the run started." }, "failed"));
         return true;
       }
     }
