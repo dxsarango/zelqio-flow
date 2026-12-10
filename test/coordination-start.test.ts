@@ -186,12 +186,23 @@ describe("starting a managed coordination", () => {
     const asked = manager.submit({ ...request, base: { ref, sha: letter.repeat(40) } });
     if (accepted) {
       const run = await asked;
-      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/main", baseSha: "b".repeat(40) });
+      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/zelqio-integration/origin/main", baseSha: "b".repeat(40) });
       expect((await manager.submit({ ...request, base: { ref, sha: "b".repeat(40) } })).id).toBe(run.id);
+      // The same commit under another ref is another request.
+      for (const other of ["refs/heads/main", "refs/remotes/upstream/main"]) {
+        await expect(manager.submit({ ...request, base: { ref: other, sha: "b".repeat(40) } })).rejects.toThrow(/another base/i);
+      }
     } else {
       await expect(asked).rejects.toThrow(/base changed/i);
       expect(await manager.list()).toEqual([]);
     }
+    git.describeBase = describe;
+  });
+
+  it("does not take the open branch for an integration branch of the same name the server cannot read", async () => {
+    const describe = git.describeBase;
+    git.describeBase = async cwd => ({ directory: cwd, ref: "refs/heads/main", sha: SHA, uncommitted: 0, integration: null });
+    await expect(build().submit({ ...request, base: { ref: "refs/remotes/origin/main", sha: SHA } })).rejects.toThrow(/base changed/i);
     git.describeBase = describe;
   });
 

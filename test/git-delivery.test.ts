@@ -124,7 +124,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/main", sha: tip, behind: 1 });
 
     const task_ = task("integration", source);
-    const plan = { ...(await delivery.plan(source, task_))!, baseRef: "refs/heads/main", baseSha: tip };
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: "refs/heads/zelqio-integration/origin/main", baseSha: tip };
     await expect(delivery.requireBase(plan)).resolves.toBeUndefined();
     const cwd = join(root, "integration");
     await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
@@ -136,6 +136,14 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await git(source, "rev-parse", "main")).toBe(old);
     expect(await git(source, "status", "--porcelain")).toBe("?? draft.md");
     expect(await git(remote, "rev-parse", "main")).toBe(tip);
+
+    // Only the chosen ref anchors it: another ref still holding the commit does not, nor does a local branch of the same name.
+    await git(source, "update-ref", "refs/remotes/upstream/main", tip);
+    await git(source, "update-ref", "refs/heads/keep", tip);
+    await git(source, "update-ref", "refs/remotes/origin/main", old);
+    await expect(delivery.requireBase(plan)).rejects.toThrow("base_diverged");
+    // And a local branch is never anchored by a fetched ref.
+    await expect(delivery.requireBase({ ...plan, baseRef: "refs/heads/main" })).rejects.toThrow("base_diverged");
   });
 
   it("asks for the base branch before a worktree is created", async () => {

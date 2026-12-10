@@ -41,8 +41,9 @@ export function baseStanding(base: CoordinationBase): "unknown" | "current" | "d
 
 export type BaseChoice = "current" | "integration";
 
-/** A choice exists only when the integration branch is known and points elsewhere than the open branch. */
-export const offersChoice = (base: CoordinationBase): boolean => !!base.integration && base.integration.sha !== base.sha;
+/** A choice exists when the integration branch is known, unless the open branch is that branch at that very commit. */
+export const offersChoice = (base: CoordinationBase): boolean => !!base.integration &&
+  (base.integration.sha !== base.sha || branchOfRef(base.ref) !== base.integration.ref.slice(base.integration.ref.indexOf("/") + 1));
 
 /**
  * What a start would use: the person's pick, or else the integration branch when the open branch is missing some of its

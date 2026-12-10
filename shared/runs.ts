@@ -238,6 +238,15 @@ export const localAbsolutePath = z.string().min(1).max(1024).refine(
 );
 
 /**
+ * A plan's base is persisted as a branch ref. A base taken from the integration branch keeps the exact ref it was read
+ * from under this reserved name, which is never a real branch: only that ref anchors it, and an older version that does
+ * not know the name blocks its delivery instead of anchoring it elsewhere.
+ */
+const integrationPrefix = "refs/heads/zelqio-integration/";
+export const recordedBaseRef = (ref: string): string => ref.startsWith("refs/remotes/") ? integrationPrefix + ref.slice("refs/remotes/".length) : ref;
+export const anchorRef = (baseRef: string): string => baseRef.startsWith(integrationPrefix) ? "refs/remotes/" + baseRef.slice(integrationPrefix.length) : baseRef;
+
+/**
  * The base a coordination's caller was shown; null when it was shown no Git base. The run starts from exactly it, or is
  * refused before anything is stored.
  */

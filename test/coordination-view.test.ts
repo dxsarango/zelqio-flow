@@ -34,9 +34,12 @@ describe("New coordination decisions", () => {
     expect(baseStanding(base(0, 0, head))).toBe("current");
     expect(baseStanding(base(0, 2))).toBe("differs");
     expect(baseStanding({ ...base(0, 0), integration: null })).toBe("unknown");
-    // No known integration branch, or the same commit: there is nothing to choose.
+    // No known integration branch, or the open branch is that branch at that commit: there is nothing to choose.
     expect(offersChoice({ ...base(0, 0), integration: null })).toBe(false);
-    expect(baseChoice(base(0, 0, head), "integration")).toBe("current");
+    expect(baseChoice({ ...base(0, 0, head), ref: "refs/heads/main" }, "integration")).toBe("current");
+    // Another branch at the same commit still moves on its own.
+    expect(baseChoice(base(0, 0, head), null)).toBe("current");
+    expect(chosenBase(base(0, 0, head), "integration")).toEqual({ ref: "refs/remotes/origin/main", sha: head });
     expect(baseChoice(base(6, 2), null)).toBe("integration");
     expect(baseChoice(base(0, 2), null)).toBe("current");
     expect(baseChoice(base(6, 2), "current")).toBe("current");
