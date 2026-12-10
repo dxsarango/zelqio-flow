@@ -4,7 +4,7 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { OnboardingScreen } from "./onboarding";
@@ -58,6 +58,17 @@ export function FlowScreen(props: PluginScreenProps) {
   const [setupOverride, setSetupOverride] = useState<boolean>();
   const [width, setWidth] = useState(0);
   const coordination = useNewCoordination({ host: props.host, navigation: props.navigation, project, onRun: setRunId });
+  const { coordinate, at } = props.params;
+  const { showWorkspace } = coordination;
+  const requested = useRef<string | null>(null);
+  useEffect(() => {
+    // "Coordinate here" opens this screen with the workspace; each press is handled once.
+    if (!coordinate || requested.current === `${coordinate}|${at}`) return;
+    requested.current = `${coordinate}|${at}`;
+    setSection("runs");
+    setRunId(null);
+    showWorkspace(coordinate);
+  }, [coordinate, at, showWorkspace]);
   const { colors } = props.theme;
   const compact = props.layout.compact || (width > 0 && width < 720);
   const surfaceProps = { ...props, layout: { ...props.layout, compact } };

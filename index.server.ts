@@ -5,7 +5,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ApprovalRequests } from "./server/approval-requests";
 import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
-import { coordinationProjects } from "./server/coordination-projects";
+import { coordinationProjects, coordinationWorkspace } from "./server/coordination-projects";
 import { coordinationOptionsRpc } from "./shared/coordination";
 import { delegationTools, type ChildSummary } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
@@ -238,20 +238,29 @@ export default function contribute(server: PluginServerContext) {
 
   handleZelqio(server, runsSubmitRpc, async (input, { paseo }) => {
     await ready(paseo);
-    return runs.submit(input);
+    const { workspaceId, ...request } = input;
+    if (!workspaceId) return runs.submit(request);
+    const found = coordinationWorkspace((await paseo.workspaces.list()).entries, workspaceId);
+    if (!found || normalizeProjectKey(found.cwd) !== normalizeProjectKey(request.cwd)) {
+      throw new ZelqioError("invalid_input", "That workspace is no longer open at that directory. Review it and start again.");
+    }
+    return runs.submit({ ...request, cwd: found.cwd, projectKey: found.key });
   });
   // Read-only: projects Paseo has open and what `runs.submit` would use for a coordinator there. It starts no runtime and never calls `remember`: that
   // would let the periodic maintenance run for a request that only reads.
   handleZelqio(server, coordinationOptionsRpc, async (input, { paseo }) => {
-    const projects = coordinationProjects(await paseo.workspaces.list().then(result => result.entries, () => {
+    const entries = await paseo.workspaces.list().then(result => result.entries, () => {
       throw new ZelqioError("unavailable", "Paseo could not list its projects.");
-    }));
-    const found = input.projectKey ? projects.find(project => project.key === normalizeProjectKey(input.projectKey!)) : undefined;
+    });
+    const projects = coordinationProjects(entries);
+    const found = input.workspaceId ? coordinationWorkspace(entries, input.workspaceId)
+      : input.projectKey ? projects.find(project => project.key === normalizeProjectKey(input.projectKey!)) : undefined;
+    if (input.workspaceId && !found) throw new ZelqioError("not_found", "Paseo has no open workspace with that id.");
     if (input.projectKey && !found) throw new ZelqioError("not_found", "Paseo has no open project with that key.");
     const preview = found ? await runs.previewCoordinator(found.cwd, {
       readCatalog: async () => readCatalog(paseoSnapshotSource(paseo)),
       readUsage: () => usage.read(() => paseo.providers.listUsage()).catch(() => null),
-    }) : null;
+    }, found.key) : null;
     return {
       projects: projects.map(({ key, name }) => ({ key, name })),
       selected: found && preview ? { key: found.key, cwd: found.cwd, preview } : null,

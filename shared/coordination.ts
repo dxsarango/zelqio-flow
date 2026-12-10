@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineZelqioRpc } from "./rpc";
-import { expectedBase, remoteDigest } from "./runs";
+import { expectedBase, remoteDigest, workspaceId } from "./runs";
 import { gitWorkflow, localExecutionPolicy, projectKey, remoteAuthorization, strategy, workMode } from "./settings";
 
 /** What a worktree would start from. Reading it changes nothing in the checkout. */
@@ -45,7 +45,8 @@ export type CoordinatorPreview = z.infer<typeof coordinatorPreview>;
 /** Read-only. Lists the projects Paseo has open and, for one of them, the preview. */
 export const coordinationOptionsRpc = defineZelqioRpc({
   name: "coordination.options",
-  input: z.strictObject({ projectKey: projectKey.optional() }),
+  /** `workspaceId` previews a start in that workspace's directory instead of a project's root. */
+  input: z.strictObject({ projectKey: projectKey.optional(), workspaceId: workspaceId.optional() }),
   data: z.strictObject({
     projects: z.array(z.strictObject({ key: z.string().min(1).max(400), name: z.string().max(200).nullable() })).max(200),
     selected: z.strictObject({ key: z.string().min(1).max(400), cwd: z.string().min(1).max(1024), preview: coordinatorPreview }).nullable(),

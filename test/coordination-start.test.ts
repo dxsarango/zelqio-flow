@@ -7,6 +7,7 @@ import type { GitDelivery } from "../server/git-delivery";
 import type { ProviderExhaustion } from "../server/provider-exhaustion";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
+import { normalizeProjectKey } from "../shared/project-key";
 import type { ProviderCatalogData } from "../shared/providers";
 import { runsState, type RunGitPlan } from "../shared/runs";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
@@ -380,6 +381,16 @@ describe("starting a managed coordination", () => {
     for (const change of [{ role: "developer" }, { capability: "implement" as const }, { strategy: "economy" as const }]) {
       await expect(manager.submit({ ...request, ...change })).rejects.toMatchObject({ code: "invalid_input" });
     }
+  });
+
+  it("applies the project's settings to a start in one of its workspaces", async () => {
+    const projectKey = normalizeProjectKey(WORK);
+    settings = { ...settings, projects: { [projectKey]: { strategy: "economy", elevatedConfirmed: false } } };
+    const manager = build();
+    expect(await manager.previewCoordinator("/work/trees/topic", undefined, projectKey)).toMatchObject({ strategy: "economy", strategySource: "project" });
+    // By its directory alone the workspace would be an unknown project.
+    expect(await manager.previewCoordinator("/work/trees/topic")).toMatchObject({ strategySource: "global" });
+    expect(await manager.submit({ ...request, cwd: "/work/trees/topic", projectKey })).toMatchObject({ projectKey, cwd: "/work/trees/topic" });
   });
 
   it("previews with the sources of the request that asks, not the ones launches use", async () => {
