@@ -22,11 +22,11 @@ export interface RunGroup {
 }
 
 /**
- * A root run whose capability is to coordinate is the root coordinator, whatever its state. Delegated runs never are,
- * even if their capability is to coordinate.
+ * A root run is the root coordinator when its capability is to coordinate or it has delegated runs (an adopted Automatic
+ * agent delegates while recorded as a writer), whatever its state. Delegated runs never are.
  */
-export function isRootCoordinator(run: Pick<RunSummary, "parentRunId" | "capability">): boolean {
-  return run.parentRunId === null && run.capability === "coordinate";
+export function isRootCoordinator(run: Pick<RunSummary, "parentRunId" | "capability"> & { childRunIds?: readonly string[] }): boolean {
+  return run.parentRunId === null && (run.capability === "coordinate" || !!run.childRunIds?.length);
 }
 
 const newest = (a: RunSummary, b: RunSummary) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1);

@@ -44,10 +44,12 @@ describe("runs view", () => {
   });
 
   it("identifies only a root that coordinates as the root coordinator, whatever its state", () => {
-    expect(isRootCoordinator(run("root", { capability: "coordinate" }))).toBe(true);
+    expect(isRootCoordinator(run("active", { capability: "coordinate", status: "running" }))).toBe(true);
     expect(isRootCoordinator(run("finished", { capability: "coordinate", status: "delivered" }))).toBe(true);
     expect(isRootCoordinator(run("plain", { capability: "implement" }))).toBe(false);
-    expect(isRootCoordinator(run("child", { parentRunId: "root", capability: "coordinate" }))).toBe(false);
+    expect(isRootCoordinator({ ...run("alone", { capability: "implement" }), childRunIds: [] })).toBe(false);
+    expect(isRootCoordinator({ ...run("adopted", { capability: "implement" }), childRunIds: ["child"] })).toBe(true);
+    expect(isRootCoordinator({ ...run("child", { parentRunId: "root", capability: "coordinate" }), childRunIds: ["x"] })).toBe(false);
     expect(resources.en.runList.rootCoordinator).toBe("This run is the root coordinator.");
     expect(resources.es.runList.rootCoordinator).toBe("Esta ejecución es la coordinadora raíz.");
     expect(resources.en.runList.noParent).toBe("This run has no coordinator.");
