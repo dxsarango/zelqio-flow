@@ -564,7 +564,7 @@ describe("delegation to native agents", () => {
       // The integrated head is its own value, shown only for a task recorded as integrated.
       expect(view({ state: "integrated", sha: work }, merged)).toEqual({ baseSha: base, delivery: "integrated", deliveredSha: work, integratedHead: merged });
       expect(view({ state: "local", sha: work }, merged)).not.toHaveProperty("integratedHead");
-      expect(view({ state: "blocked", sha: work, reason: "integration_conflict" })).toMatchObject({ delivery: "blocked", reason: "integration_conflict", deliveredSha: work });
+      expect(view({ state: "blocked", sha: work, reason: "integration_conflict" })).toEqual({ baseSha: base, delivery: "blocked", reason: "integration_conflict", candidateSha: work });
       expect(view({ state: "no_changes", sha: base })).toEqual({ baseSha: base, delivery: "no_changes" });
       expect(view({ state: "pending", sha: work })).toEqual({ baseSha: base, delivery: "pending" });
       expect(view(undefined)).toEqual({ baseSha: base, delivery: "not_recorded" });

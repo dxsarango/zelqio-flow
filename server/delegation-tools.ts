@@ -23,8 +23,10 @@ export interface ChildGit {
   baseSha?: string;
   delivery: RunDelivery["state"] | "not_recorded";
   reason?: string;
-  /** The commit recorded for this task's own work. */
+  /** The tip of the task's branch that Zelqio Flow recorded as its delivery. It does not show who wrote the commit. */
   deliveredSha?: string;
+  /** A commit recorded for the task that a blocked delivery did not accept. */
+  candidateSha?: string;
   /** The coordinator branch head produced by the recorded integration of this task. */
   integratedHead?: string;
 }
@@ -34,12 +36,12 @@ function childGit(run: RunRecord, integratedHead?: string | null): ChildGit | un
   const { state, sha, reason } = run.delivery ?? {};
   const baseSha = run.gitPlan?.baseSha;
   // A pending delivery may still hold an earlier commit, and an unchanged task records its base: neither is delivered work.
-  const delivered = state !== "pending" && state !== "no_changes" && sha !== baseSha ? sha : undefined;
+  const commit = state !== "pending" && state !== "no_changes" && sha !== baseSha ? sha : undefined;
   return {
     ...(baseSha ? { baseSha } : {}),
     delivery: state ?? "not_recorded",
     ...(reason ? { reason } : {}),
-    ...(delivered ? { deliveredSha: delivered } : {}),
+    ...(!commit ? {} : state === "blocked" ? { candidateSha: commit } : { deliveredSha: commit }),
     ...(state === "integrated" && integratedHead ? { integratedHead } : {}),
   };
 }
@@ -55,12 +57,13 @@ export function childSummary(run: RunRecord, integratedHead?: string | null): Ch
 }
 
 /** One line of the same record, for the models that only read text. */
-export function gitEvidence(git: ChildGit): string {
+function gitEvidence(git: ChildGit): string {
   const commit = git.delivery === "no_changes" ? "none, the task changed nothing" : git.deliveredSha ?? "not recorded";
   return [
     `delivery ${git.delivery}${git.reason ? ` (${git.reason})` : ""}`,
     `base commit ${git.baseSha ?? "not recorded"}`,
     `delivered commit ${commit}`,
+    ...(git.candidateSha ? [`candidate commit not accepted ${git.candidateSha}`] : []),
     ...(git.integratedHead ? [`coordinator branch after integration ${git.integratedHead}`] : []),
   ].join("; ");
 }
@@ -170,7 +173,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_status",
       title: "Status of delegated tasks",
-      description: "List the delegated tasks: status, model, the Git record Zelqio Flow holds for each one (base commit, delivery state, delivered commit and, when recorded, your branch after integrating it) and the worker's own report. Take commit hashes from the Git record, never from a report; 'not recorded' means unknown.",
+      description: "List the delegated tasks: status, model, the Git record Zelqio Flow holds for each one (base commit, delivery state, delivered commit and, when recorded, your branch after integrating it) and the worker's own report. Take commit hashes from the Git record, never from a report; 'not recorded' means unknown. The delivered commit is the branch tip Zelqio Flow recorded for the task, not proof of who wrote it.",
       input: z.strictObject({}),
       async execute(_input, { agent }) {
         const children = await port.children(agent.id);
@@ -190,7 +193,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
           const open = children.some(child => child.status === "queued" || child.status === "running" || child.status === "waiting_quota"
             || child.status === "delivered" && child.git?.delivery === "pending");
           if (!open || Date.now() >= deadline || signal.aborted) return { text: text(children), structuredContent: { children } };
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          await new Promise(resolve => setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now()))));
         }
       },
     }),
