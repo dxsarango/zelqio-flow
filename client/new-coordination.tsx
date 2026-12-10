@@ -82,7 +82,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     try {
       result = outcomeOfRun(unwrapResult(await submit({
         prompt: goal.trim(), cwd, role: "orchestrator", capability: "coordinate", key,
-        ...(base ? { base: { ref: base.ref, sha: base.sha } } : {}),
+        base: base ? { ref: base.ref, sha: base.sha } : null,
       })));
     } catch (error) {
       result = outcomeOfError(error);
@@ -108,7 +108,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     close,
     start,
     // The placeholder is not a choice: only picking a project replaces a pinned one.
-    choose: (key: string) => { if (key) setChosen(key); setOutcome(null); },
+    choose: (key: string) => { if (key) setChosen(key); setOutcome(null); setConfirmed(null); },
     write: (value: string) => { setChosen(current => pinProject(current, selected)); setGoal(value); setOutcome(null); },
     retry: () => { void list.refetch(); if (selected) void detail.refetch(); },
     viewRun: (runId: string) => { close(); onRun(runId); },

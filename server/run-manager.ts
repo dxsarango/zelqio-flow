@@ -287,27 +287,36 @@ export class RunManager {
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
    */
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string } } & SessionOverride): Promise<RunRecord> {
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string } | null } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
+      const startsFrom = (plan: RunRecord["gitPlan"]) => input.base === null ? !plan
+        : plan?.baseRef === input.base!.ref && plan.baseSha === input.base!.sha;
       if (input.key) {
         const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
         if (existing) {
           if (kind(existing) !== kind(asked)) throw new ZelqioError("invalid_input", "This request key was already used for another request.");
+          // Never answer for another base than the one on screen, and never create a second coordinator for the key.
+          if (input.base !== undefined && !startsFrom(existing.gitPlan)) {
+            throw new ZelqioError("invalid_input", `This request already created ${existing.id} from another base. Check it in Runs; change the goal to start another.`);
+          }
           return existing;
         }
       }
       let run: RunRecord = { ...asked, ...(input.key ? { delegationKey: input.key } : {}) };
       if (!resolveRoles(await this.roles()).some(role => role.id === run.role)) throw new ZelqioError("invalid_input", `Unknown role: ${run.role}`);
-      if (input.base) {
+      if (input.base !== undefined) {
+        // Only a coordinator always gets its own worktree: pinning another task would move it out of the checkout.
+        if (run.capability !== "coordinate") throw new ZelqioError("invalid_input", "Only a coordination can be started from a shown base.");
         // Planned now and stored with the run, so a later start cannot pick up another branch or commit.
-        const gitPlan = this.deps.git && this.deps.port.createWorktree && writes(run)
-          ? await this.deps.git.plan(run.cwd, run).catch(() => undefined) : undefined;
-        if (gitPlan?.baseRef !== input.base.ref || gitPlan.baseSha !== input.base.sha) {
+        let readable = true;
+        const gitPlan = this.deps.git && this.deps.port.createWorktree
+          ? await this.deps.git.plan(run.cwd, run).catch(() => { readable = false; return undefined; }) : undefined;
+        if (!readable || !startsFrom(gitPlan)) {
           throw new ZelqioError("invalid_input", "The base changed since it was shown, or Git cannot isolate it now. Review it and start again.");
         }
-        run = { ...run, gitPlan, delivery: { state: "pending" } };
+        if (gitPlan) run = { ...run, gitPlan, delivery: { state: "pending" } };
       }
       await this.save(run, true);
       await this.startQueued();
@@ -332,7 +341,7 @@ export class RunManager {
       try {
         if (await this.deps.git.plan(cwd, draft)) {
           workspace = "worktree";
-          base = await this.deps.git.describeBase(cwd);
+          base = await this.deps.git.describeBase(cwd, ctx.settings.git.workflow);
         }
       } catch {
         workspace = "blocked";
@@ -1686,6 +1695,12 @@ export class RunManager {
   private async advanceDelivery(original: RunRecord): Promise<void> {
     const git = this.deps.git;
     let run = original;
+    // A planned worktree that was never created has nothing to deliver.
+    if (git && run.gitPlan && !run.gitPlan.cwd && !run.adopted && !run.pending && run.delivery?.state === "pending" &&
+        (run.status === "failed" || run.status === "cancelled")) {
+      await this.save({ ...run, delivery: undefined });
+      return;
+    }
     if (!git || !run.gitPlan?.cwd && !run.adopted) return;
     let delivery = run.delivery;
     // An adopted run that ended without an answer leaves its checkout to the person: there is nothing to deliver.

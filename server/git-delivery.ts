@@ -240,6 +240,12 @@ export class GitDelivery {
       "-c", "protocol.file.allow=always", ...args], cwd);
   }
 
+  /** Reads objects already present: no transport is allowed, so a partial clone cannot download on demand. */
+  private gitLocal(cwd: string, ...args: string[]) {
+    return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+      "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args], cwd, { GIT_NO_LAZY_FETCH: "1" });
+  }
+
   /** Runs Git with a private index so the checkout's own staging area is never touched. */
   private gitIndex(cwd: string, index: string, ...args: string[]) {
     return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
@@ -305,31 +311,27 @@ export class GitDelivery {
   }
 
   /**
-   * What `plan` would start from in this checkout, and how that compares with the branch the project integrates into: the
-   * base of its delivery grant, else the default branch of `origin`, both as last fetched. Reads only; it never fetches.
+   * What `plan` would start from in this checkout, and how that compares with the branch the project integrates into, as
+   * last fetched: on the remote delivery would target (`upstream` for a fork, else `origin`), the base of the delivery
+   * grant or else that remote's default branch. Reads only; it never fetches.
    */
-  async describeBase(cwd: string): Promise<CoordinationBase> {
+  async describeBase(cwd: string, workflow: GitSettings["git"]["workflow"]): Promise<CoordinationBase> {
     const tree = await this.checkout(cwd);
     // An unreadable grant only leaves the comparison to the remote default: delivery still refuses on its own.
     const grant = await this.readGrant(tree.commonDir).catch(() => undefined);
     const declared = grant && samePath(grant.commonDir, tree.commonDir) && branchName.safeParse(grant.base).success ? grant : null;
-    const candidates = declared ? [
-      ...(declared.upstream ? ["refs/remotes/upstream/" + declared.base] : []),
-      "refs/remotes/origin/" + declared.base,
-    ] : [(await this.git(tree.cwd, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").catch(error => {
+    const absent = (error: unknown) => {
       if (errorCode(error, 1)) return "";
       throw error;
-    })).trim()];
+    };
+    const remote = "refs/remotes/" + (workflow === "fork" ? "upstream" : "origin") + "/";
+    const ref = declared ? remote + declared.base
+      : (await this.gitLocal(tree.cwd, "symbolic-ref", "-q", remote + "HEAD").catch(absent)).trim();
+    const known = ref && (await this.gitLocal(tree.cwd, "rev-parse", "-q", "--verify", "--end-of-options", ref + "^{commit}").catch(absent)).trim();
     let integration: CoordinationBase["integration"] = null;
-    for (const ref of candidates.filter(Boolean)) {
-      const known = await this.git(tree.cwd, "rev-parse", "-q", "--verify", "--end-of-options", ref + "^{commit}").catch(error => {
-        if (errorCode(error, 1)) return "";
-        throw error;
-      });
-      if (!known.trim()) continue;
-      const [ahead, behind] = (await this.git(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known.trim())).trim().split(/\s+/).map(Number);
+    if (known) {
+      const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
       integration = { ref: ref.replace(/^refs\/remotes\//, ""), ahead: ahead!, behind: behind! };
-      break;
     }
     return { ref: tree.ref, sha: tree.head, directory: tree.cwd, uncommitted: tree.tracked.length + tree.untracked.length, integration };
   }
@@ -472,6 +474,9 @@ export class GitDelivery {
     if (!workspaceId || tree.repository !== plan.repository || tree.ref !== branchRef(plan.branch) ||
         tree.head !== plan.baseSha || samePath(tree.cwd, plan.source) || samePath(tree.gitDir, tree.commonDir) ||
         tree.operation || tree.tracked.length || tree.untracked.length) block("isolation_unverified");
+    // Delivery needs the base branch: stop before any work when it was removed or rewritten since planning.
+    const anchor = await this.revision(tree.cwd, plan.baseRef).catch(() => null);
+    if (!anchor || !await this.ancestor(tree.cwd, plan.baseSha, anchor)) block("base_diverged");
     return { ...plan, cwd: tree.cwd, workspaceId };
   }
 

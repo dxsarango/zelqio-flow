@@ -77,9 +77,9 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
       await git(source, "commit", "-m", "docs: " + name);
     };
     // Without a grant or a remote default branch there is nothing to compare with.
-    expect(await delivery.describeBase(source)).toMatchObject({ ref: "refs/heads/main", sha: main, uncommitted: 0, integration: null });
+    expect(await delivery.describeBase(source, "pull_request")).toMatchObject({ ref: "refs/heads/main", sha: main, uncommitted: 0, integration: null });
     await git(source, "remote", "set-head", "origin", "main");
-    expect((await delivery.describeBase(source)).integration).toEqual({ ref: "origin/main", behind: 0, ahead: 0 });
+    expect((await delivery.describeBase(source, "pull_request")).integration).toEqual({ ref: "origin/main", behind: 0, ahead: 0 });
 
     // An older topic branch: main moved on after it was created.
     await git(source, "switch", "-c", "old/topic");
@@ -90,7 +90,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     await git(source, "switch", "old/topic");
     await writeFile(join(source, "draft.md"), "draft\n");
     const head = await git(source, "rev-parse", "HEAD");
-    expect(await delivery.describeBase(source)).toMatchObject({
+    expect(await delivery.describeBase(source, "pull_request")).toMatchObject({
       ref: "refs/heads/old/topic", sha: head, uncommitted: 1, integration: { ref: "origin/main", behind: 1, ahead: 1 },
     });
     expect(await git(source, "branch", "--show-current")).toBe("old/topic");
@@ -102,7 +102,23 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     await authorize();
     const grants = JSON.parse(await readFile(join(state, "git-projects.json"), "utf8")) as { base: string }[];
     await writeFile(join(state, "git-projects.json"), JSON.stringify([{ ...grants[0], base: "develop" }]));
-    expect((await delivery.describeBase(source)).integration).toEqual({ ref: "origin/develop", behind: 0, ahead: 1 });
+    expect((await delivery.describeBase(source, "pull_request")).integration).toEqual({ ref: "origin/develop", behind: 0, ahead: 1 });
+    // A fork integrates into upstream: without that ref there is nothing to compare with, never origin in its place.
+    expect((await delivery.describeBase(source, "fork")).integration).toBeNull();
+    await git(source, "update-ref", "refs/remotes/upstream/develop", head);
+    expect((await delivery.describeBase(source, "fork")).integration).toEqual({ ref: "upstream/develop", behind: 0, ahead: 0 });
+    expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/develop" });
+  });
+
+  it("stops before any work when the base branch is gone by the time the worktree exists", async () => {
+    const { root, source, delivery } = await fixture();
+    await git(source, "switch", "-c", "short/lived");
+    const plan = (await delivery.plan(source, task("pinned", source)))!;
+    await git(source, "switch", "main");
+    await git(source, "branch", "-D", "short/lived");
+    const cwd = join(root, "pinned");
+    await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
+    await expect(delivery.attach(plan, cwd, "pinned")).rejects.toThrow("base_diverged");
   });
 
   it("commits and retires a local run while preserving its branch and original checkout", async () => {

@@ -114,6 +114,32 @@ describe("starting a managed coordination", () => {
     expect(port.worktrees).toBe(0);
   });
 
+  it("starts from a plain directory only while it is still one", async () => {
+    const manager = build();
+    await expect(manager.submit({ ...request, base: null })).rejects.toThrow(/base changed/i);
+    repository = false;
+    const run = await manager.submit({ ...request, base: null });
+    expect(run.status).toBe("running");
+    expect(run.gitPlan).toBeUndefined();
+  });
+
+  it("leaves no delivery pending when a pinned run ends before it launches", async () => {
+    exhaustion.active.mockResolvedValue({ alpha: Date.now() + 3_600_000 });
+    const manager = build();
+    const ended = await manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    expect(ended).toMatchObject({ status: "failed", gitPlan: { baseSha: SHA } });
+    expect(port.created).toHaveLength(0);
+    await manager.tick();
+    expect((await manager.list()).find(entry => entry.id === ended.id)!.delivery).toBeUndefined();
+  });
+
+  it("pins a base only for a coordination", async () => {
+    const manager = build();
+    await expect(manager.submit({ ...request, role: "developer", capability: "implement", base: { ref: plan.baseRef, sha: SHA } }))
+      .rejects.toThrow(/only a coordination/i);
+    expect(await manager.list()).toEqual([]);
+  });
+
   it("refuses a shown base when Git cannot isolate the checkout any more", async () => {
     const manager = build();
     blocked = true;
@@ -124,10 +150,13 @@ describe("starting a managed coordination", () => {
     expect(await manager.list()).toEqual([]);
   });
 
-  it("answers a repeat of an accepted request even after the base moved", async () => {
+  it("answers a repeat of an accepted request only for its own base, and never launches a second one", async () => {
     const manager = build();
-    const first = await manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
-    expect((await manager.submit({ ...request, base: { ref: plan.baseRef, sha: "b".repeat(40) } })).id).toBe(first.id);
+    const shown = { ref: plan.baseRef, sha: SHA };
+    const first = await manager.submit({ ...request, base: shown });
+    expect((await manager.submit({ ...request, base: shown })).id).toBe(first.id);
+    await expect(manager.submit({ ...request, base: { ref: plan.baseRef, sha: "b".repeat(40) } })).rejects.toThrow(first.id);
+    await expect(manager.submit({ ...request, base: null })).rejects.toThrow(/another base/i);
     expect(port.created).toHaveLength(1);
   });
 
