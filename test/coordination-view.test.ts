@@ -24,6 +24,10 @@ describe("New coordination decisions", () => {
     expect(startBlocker({ ...ready, goal: "x".repeat(goalLimit + 1) })).toBe("goalTooLong");
     // A directory that is not a repository can still be coordinated.
     expect(startBlocker({ ...ready, preview: { ...preview, workspace: "directory" } })).toBeNull();
+    expect(startBlocker({ ...ready, preview: { ...preview, workspace: "managed" } })).toBeNull();
+    for (const workspace of ["retired", "inaccessible", "unverifiable"] as const) {
+      expect(startBlocker({ ...ready, preview: { ...preview, workspace, coordinator: null } })).toBe("workspace");
+    }
   });
 
   it("preselects the integration branch only when the open branch is missing its commits", () => {

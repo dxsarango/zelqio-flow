@@ -4,7 +4,7 @@ import { SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { coordinationOptionsRpc, type CoordinatorPreview } from "../shared/coordination";
+import { coordinationOptionsRpc, usableCoordinationLocation, type CoordinatorPreview } from "../shared/coordination";
 import { unwrapResult } from "../shared/rpc";
 import { runsSubmitRpc } from "../shared/runs";
 import { baseChoice, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, keyFor, offersChoice, outcomeOfError, outcomeOfRun, pinProject, settleKey, startBlocker, type BaseChoice, type StartOutcome } from "./coordination-view";
@@ -58,6 +58,8 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const selected = workspaceId ? detail.data?.selected?.key ?? null : draft;
   const preview = detail.data?.selected?.preview ?? null;
   const cwd = detail.data?.selected?.cwd ?? null;
+  const recoveryProject = detail.data?.selected?.recoveryProject;
+  const contextUnavailable = !!workspaceId && detail.isSuccess && !detail.data.selected;
   const failure = list.error ?? (selected || workspaceId ? detail.error : null);
   const blocker = startBlocker({ project: selected, goal, preview, failed: failure !== null });
   const base = preview?.base ?? null;
@@ -115,6 +117,16 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   };
   return {
     open, goal, busy, outcome, started, projects, selected, workspaceId, preview, cwd, blocker, failure, moved, picked,
+    recoveryProject, contextUnavailable,
+    useOriginalProject: () => {
+      if (!recoveryProject || inFlight.current) return;
+      setWorkspaceId(null);
+      setChosen(recoveryProject);
+      setOutcome(null);
+      setPicked("current");
+      setSeen(null);
+      setMoved(false);
+    },
     pickBase: (choice: BaseChoice) => {
       setPicked(choice);
       setSeen(base ? baseToken(base, choice) : null);
@@ -180,6 +192,12 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
   const coordinator = preview.coordinator;
   const base = preview.base;
   const standing = base ? baseStanding(base) : null;
+  if (!usableCoordinationLocation(preview.workspace)) {
+    return <Field colors={colors} label={t("coordination.directory")}>
+      <Value colors={colors}>{cwd}</Value>
+      <Value colors={colors} warning>{t(`coordination.workspace.${preview.workspace}`)}</Value>
+    </Field>;
+  }
   return <>
     <Field colors={colors} label={t("coordination.directory")}>
       <Value colors={colors}>{base?.directory ?? cwd}</Value>
@@ -229,7 +247,7 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
 export function NewCoordinationPanel({ state, colors }: { state: NewCoordination; colors: Colors }) {
   const { t } = useTranslation(messages);
   const { outcome, blocker, preview, projects, busy } = state;
-  const empty = !state.loadingProjects && !state.failure && projects.length === 0;
+  const empty = !state.workspaceId && !state.loadingProjects && !state.failure && projects.length === 0;
   // Escape closes on web. The text field stops its key events there, so it listens on its own; elsewhere Cancel is the way out.
   const dismiss = (key: string | undefined) => { if (key === "Escape" && !busy) state.close(); };
   const escape = { onKeyDown: (event: { key?: string }) => dismiss(event.key) } as object;
@@ -242,7 +260,7 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
     <Panel colors={colors} title={t("coordination.title")}>
       {state.loadingProjects ? <Line colors={colors} muted>{t("state.loading")}</Line> : null}
       {empty ? <Line colors={colors}>{t("coordination.noProjects")}</Line> : null}
-      {state.workspaceId ? <Line colors={colors}>{`${t("coordination.project")}: ${projects.find(item => item.key === state.selected)?.name ?? state.selected ?? t("state.loading")}`}</Line>
+      {state.workspaceId ? state.contextUnavailable ? null : <Line colors={colors}>{`${t("coordination.project")}: ${projects.find(item => item.key === state.selected)?.name ?? state.selected ?? t("state.loading")}`}</Line>
         : projects.length ? <SettingsSelect label={t("coordination.project")} value={state.selected ?? ""}
         options={[...(state.selected ? [] : [{ value: "", label: t("coordination.selectProject") }]), ...projects.map(item => ({ value: item.key, label: item.name || item.key }))]}
         onValueChange={state.choose} disabled={busy} /> : null}
@@ -253,6 +271,10 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
           style={{ minHeight: 96, textAlignVertical: "top", padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6, color: colors.foreground, backgroundColor: colors.surface0, fontSize: 13 }} />
       </View>
       {preview && state.cwd ? <Preview preview={preview} cwd={state.cwd} colors={colors} picked={state.picked} onPick={state.pickBase} busy={busy} /> : null}
+      {state.contextUnavailable ? <Line colors={colors}>{t("coordination.workspace.unverifiable")}</Line> : null}
+      {state.recoveryProject && !state.failure ? <View style={{ alignItems: "flex-start", paddingHorizontal: 12, paddingVertical: 6 }}>
+        <Button colors={colors} label={t("coordination.useOriginalProject")} disabled={busy} onPress={state.useOriginalProject} />
+      </View> : null}
       {state.failure ? <View style={{ paddingBottom: 8 }}>
         <Line colors={colors}>{[t("coordination.blocker.unavailable"), state.failure.message].join(" ")}</Line>
         <View style={{ paddingHorizontal: 12 }}><Button colors={colors} label={t("resources.retry")} onPress={state.retry} /></View>
@@ -261,7 +283,7 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
         {message ? <Text style={{ color: colors.statusWarning, fontSize: 12, paddingHorizontal: 12, paddingVertical: 6 }}>{message}</Text> : null}
         {busy ? <Line colors={colors} muted>{t("coordination.starting")}</Line> : null}
         {!busy && state.moved ? <Line colors={colors}>{t("coordination.baseMoved")}</Line> : null}
-        {!busy && blocker && blocker !== "unavailable" && blocker !== "noCoordinator" && !empty
+        {!busy && blocker && blocker !== "unavailable" && blocker !== "noCoordinator" && blocker !== "workspace" && !empty && !state.contextUnavailable
           ? <Line colors={colors} muted>{t(`coordination.blocker.${blocker}`)}</Line> : null}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8, padding: 12, borderTopWidth: 1, borderColor: colors.border }}>

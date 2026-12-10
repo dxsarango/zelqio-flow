@@ -539,9 +539,14 @@ export const resources = {
       },
       workspace: {
         worktree: "Works in its own worktree",
+        managed: "Starts a new worktree from this managed worktree",
+        retired: "This worktree was retired. Coordination cannot start here.",
+        inaccessible: "This directory is missing or inaccessible.",
+        unverifiable: "The project context for this directory could not be verified.",
         directory: "Works in the project directory (not a Git repository)",
         blocked: "Git cannot isolate this checkout now",
       },
+      useOriginalProject: "Use original project",
       local: {
         ask_per_task: "Ask per task",
         allow_temporarily: "Temporarily allowed",
@@ -1378,10 +1383,15 @@ export const resources = {
         project: "Ajuste del proyecto",
       },
       workspace: {
+        managed: "Crea un nuevo árbol de trabajo a partir de este árbol gestionado",
+        retired: "Este árbol de trabajo se retiró. No se puede iniciar una coordinación aquí.",
+        inaccessible: "Este directorio no existe o no es accesible.",
+        unverifiable: "No se pudo verificar el proyecto asociado a este directorio.",
         worktree: "Trabaja en su propio worktree",
         directory: "Trabaja en el directorio del proyecto (no es un repositorio Git)",
         blocked: "Git no puede aislar este checkout ahora",
       },
+      useOriginalProject: "Usar el proyecto original",
       local: {
         ask_per_task: "Preguntar en cada tarea",
         allow_temporarily: "Permitidos temporalmente",

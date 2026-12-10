@@ -1,4 +1,4 @@
-import type { CoordinationBase, CoordinatorPreview } from "../shared/coordination";
+import { usableCoordinationLocation, type CoordinationBase, type CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import type { RunRecord } from "../shared/runs";
 
@@ -24,8 +24,8 @@ export function startBlocker(input: { project: string | null; goal: string; prev
   if (!input.project) return "project";
   if (input.failed) return "unavailable";
   if (!input.preview) return "loading";
+  if (!usableCoordinationLocation(input.preview.workspace)) return "workspace";
   if (!input.preview.coordinator) return "noCoordinator";
-  if (input.preview.workspace === "blocked") return "workspace";
   const goal = input.goal.trim();
   if (!goal) return "goal";
   return goal.length > goalLimit ? "goalTooLong" : null;
