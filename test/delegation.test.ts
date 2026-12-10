@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import { AttemptJournal } from "../server/attempt-journal";
-import { delegationTools, type ChildSummary } from "../server/delegation-tools";
+import { childSummary, delegationTools } from "../server/delegation-tools";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 import { runsState, type RunRecord } from "../shared/runs";
@@ -517,7 +517,7 @@ describe("delegation to native agents", () => {
   });
 
   describe("coordinator tools", () => {
-    const summary = (run: RunRecord): ChildSummary => ({ id: run.id, title: run.title ?? "", status: run.status, provider: run.current?.provider, result: run.result, error: run.error });
+    const summary = (run: RunRecord) => childSummary(run);
     const context = (agentId: string): AgentToolContext => ({ agent: { id: agentId } as never, paseo: {} as never, signal: new AbortController().signal });
     const tool = (tools: AgentToolDefinition[], name: string) => tools.find(entry => entry.name === name)!;
 
@@ -548,6 +548,57 @@ describe("delegation to native agents", () => {
 
       const refused = await delegate.execute(parsed, context("agent-someone-else"));
       expect(refused.isError).toBe(true);
+    });
+
+    it("gives the coordinator the recorded commits in the data and in the text, and nothing it did not record", async () => {
+      const base = "a".repeat(40), work = "b".repeat(40), merged = "c".repeat(40), claimed = "d".repeat(40);
+      const { agentId } = await root();
+      const child = await manager.delegate(agentId, { title: "Edit", prompt: "Edit", capability: "implement" });
+      paseo.finish(child.current!.agentId, `Committed ${claimed}.`);
+      await manager.tick();
+      const stored = (await manager.children(agentId))[0];
+      const gitPlan = { source: directory, repository: "repo", branch: "feat/edit", baseRef: "refs/heads/main", baseSha: base, workspaceKey: "key" };
+      const view = (delivery: RunRecord["delivery"], head?: string) => childSummary({ ...stored, gitPlan, delivery }, head).git;
+
+      expect(view({ state: "local", sha: work })).toEqual({ baseSha: base, delivery: "local", deliveredSha: work });
+      // The integrated head is its own value, shown only for a task recorded as integrated.
+      expect(view({ state: "integrated", sha: work }, merged)).toEqual({ baseSha: base, delivery: "integrated", deliveredSha: work, integratedHead: merged });
+      expect(view({ state: "local", sha: work }, merged)).not.toHaveProperty("integratedHead");
+      expect(view({ state: "blocked", sha: work, reason: "integration_conflict" })).toMatchObject({ delivery: "blocked", reason: "integration_conflict", deliveredSha: work });
+      expect(view({ state: "no_changes", sha: base })).toEqual({ baseSha: base, delivery: "no_changes" });
+      expect(view({ state: "pending", sha: work })).toEqual({ baseSha: base, delivery: "pending" });
+      expect(view(undefined)).toEqual({ baseSha: base, delivery: "not_recorded" });
+      expect(view({ state: "local" })).toEqual({ baseSha: base, delivery: "local" });
+      // A record from before managed Git stays without any Git claim.
+      expect(childSummary({ ...stored, gitPlan: undefined, delivery: undefined })).not.toHaveProperty("git");
+
+      let record: RunRecord = { ...stored, gitPlan, delivery: { state: "pending" } };
+      let reads = 0;
+      const tools = delegationTools({
+        delegate: async () => childSummary(record), cancel: async () => childSummary(record),
+        children: async () => {
+          if (++reads === 2) record = { ...record, delivery: { state: "integrated", sha: work } };
+          return [childSummary(record, merged)];
+        },
+        authority: id => manager.authority(id), recordReview: (id, input) => manager.recordReview(id, input),
+      });
+      const waited = await tool(tools, "zelqio_wait").execute({ timeoutSeconds: 5 }, context(agentId));
+      expect(reads).toBe(2);
+      const listed = await tool(tools, "zelqio_status").execute({}, context(agentId));
+      for (const output of [waited, listed]) {
+        expect(output.structuredContent).toEqual({ children: [expect.objectContaining({ git: { baseSha: base, delivery: "integrated", deliveredSha: work, integratedHead: merged } })] });
+        expect(output.text).toContain(`delivery integrated; base commit ${base}; delivered commit ${work}; coordinator branch after integration ${merged}`);
+        expect(output.text).toContain("records no test or CI results");
+      }
+      record = { ...record, delivery: undefined };
+      expect((await tool(tools, "zelqio_status").execute({}, context(agentId))).text).toContain("delivered commit not recorded");
+    });
+
+    it("lists only the coordinator's own tasks", async () => {
+      const { agentId } = await root();
+      await manager.delegate(agentId, { title: "Edit", prompt: "Edit", capability: "implement" });
+      expect(await manager.children(agentId)).toHaveLength(1);
+      expect(await manager.children("agent-someone-else")).toEqual([]);
     });
   });
   describe("coordinator authority", () => {

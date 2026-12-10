@@ -9,6 +9,7 @@ import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } 
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
 import type { AttemptJournal } from "./attempt-journal";
+import { childSummary, gitEvidence } from "./delegation-tools";
 import { chooseEffort, estimateComplexity } from "./effort";
 import type { ProviderExhaustion } from "./provider-exhaustion";
 import type { GitDelivery } from "./git-delivery";
@@ -221,7 +222,8 @@ function childReport(children: RunRecord[]): string {
     const label = child.title ?? clip(child.prompt, 60) ?? child.id;
     const body = child.status === "delivered" ? clip(child.result, 1500) ?? "(no message)"
       : child.status === "failed" ? `failed: ${child.error ?? "unknown error"}` : child.status;
-    return `- ${label} [${child.status}]: ${body}`;
+    const git = childSummary(child).git;
+    return `- ${label} [${child.status}]${git ? ` (${gitEvidence(git)})` : ""}: ${body}`;
   });
   return ["The delegated tasks finished. Review their results and finish the work.", ...lines].join("\n");
 }

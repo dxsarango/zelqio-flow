@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { capability } from "../shared/roles";
+import type { RunDelivery, RunRecord } from "../shared/runs";
 import type { AuthorityReport } from "./run-manager";
 
 const reference = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/);
@@ -13,6 +14,55 @@ export interface ChildSummary {
   model?: string;
   result?: string | null;
   error?: string | null;
+  git?: ChildGit;
+}
+
+/** What Zelqio Flow itself recorded about a task's Git work. An absent value is unknown, never inferred. */
+export interface ChildGit {
+  /** The commit the task started from. */
+  baseSha?: string;
+  delivery: RunDelivery["state"] | "not_recorded";
+  reason?: string;
+  /** The commit recorded for this task's own work. */
+  deliveredSha?: string;
+  /** The coordinator branch head produced by the recorded integration of this task. */
+  integratedHead?: string;
+}
+
+function childGit(run: RunRecord, integratedHead?: string | null): ChildGit | undefined {
+  if (!run.gitPlan && !run.delivery) return undefined;
+  const { state, sha, reason } = run.delivery ?? {};
+  const baseSha = run.gitPlan?.baseSha;
+  // A pending delivery may still hold an earlier commit, and an unchanged task records its base: neither is delivered work.
+  const delivered = state !== "pending" && state !== "no_changes" && sha !== baseSha ? sha : undefined;
+  return {
+    ...(baseSha ? { baseSha } : {}),
+    delivery: state ?? "not_recorded",
+    ...(reason ? { reason } : {}),
+    ...(delivered ? { deliveredSha: delivered } : {}),
+    ...(state === "integrated" && integratedHead ? { integratedHead } : {}),
+  };
+}
+
+/** The read-only view of one delegated task, built only from its stored record and the recorded integration. */
+export function childSummary(run: RunRecord, integratedHead?: string | null): ChildSummary {
+  const git = childGit(run, integratedHead);
+  return {
+    id: run.id, title: run.title ?? run.prompt.slice(0, 80), status: run.status,
+    provider: run.current?.provider, model: run.current?.model, result: run.result, error: run.error,
+    ...(git ? { git } : {}),
+  };
+}
+
+/** One line of the same record, for the models that only read text. */
+export function gitEvidence(git: ChildGit): string {
+  const commit = git.delivery === "no_changes" ? "none, the task changed nothing" : git.deliveredSha ?? "not recorded";
+  return [
+    `delivery ${git.delivery}${git.reason ? ` (${git.reason})` : ""}`,
+    `base commit ${git.baseSha ?? "not recorded"}`,
+    `delivered commit ${commit}`,
+    ...(git.integratedHead ? [`coordinator branch after integration ${git.integratedHead}`] : []),
+  ].join("; ");
 }
 
 /** What the coordinator tools need from the run manager. Every call is made on behalf of one coordinator agent. */
@@ -38,12 +88,18 @@ const MAX_TEXT = 3000;
 
 function text(children: ChildSummary[]): string {
   if (children.length === 0) return "No delegated tasks yet.";
-  return children.map(child => {
+  const lines = children.map(child => {
     const where = child.provider ? ` on ${child.provider}/${child.model ?? "?"}` : "";
-    const detail = child.status === "delivered" ? `\n${(child.result ?? "").slice(0, MAX_TEXT)}`
+    const git = child.git ? `\n  Git record: ${gitEvidence(child.git)}` : "";
+    const detail = child.status === "delivered" ? `\nWorker report:\n${(child.result ?? "").slice(0, MAX_TEXT)}`
       : child.status === "failed" ? ` — ${child.error ?? "failed"}` : "";
-    return `- ${child.id} [${child.status}]${where}: ${child.title}${detail}`;
-  }).join("\n");
+    return child.status === "failed" ? `- ${child.id} [${child.status}]${where}: ${child.title}${detail}${git}`
+      : `- ${child.id} [${child.status}]${where}: ${child.title}${git}${detail}`;
+  });
+  if (children.some(child => child.git)) {
+    lines.push("Git records come from Zelqio Flow. It records no test or CI results for delegated tasks: those are only what a worker reports.");
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -78,7 +134,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_review",
       title: "Record a review verdict",
-      description: "After a delegated review task has finished and you read its result, record its verdict for the exact commit it was asked to review (the task's instructions must name the full commit hash). It counts as independent only when that hash was the delivered commit of one of your tasks, as listed in their delivery, before you created the review task, and the reviewer's providers did not work on this coordination. Zelqio Flow derives this; a change to the commit makes the verdict stale.",
+      description: "After a delegated review task has finished and you read its result, record its verdict for the exact commit it was asked to review (the task's instructions must name the full commit hash). It counts as independent only when that hash was the delivered commit of one of your tasks, as listed by zelqio_status, before you created the review task, and the reviewer's providers did not work on this coordination. Zelqio Flow derives this; a change to the commit makes the verdict stale.",
       input: z.strictObject({
         reviewTask: reference,
         sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
@@ -114,7 +170,7 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_status",
       title: "Status of delegated tasks",
-      description: "List the delegated tasks with their status, the model they run on and, once delivered, their result.",
+      description: "List the delegated tasks: status, model, the Git record Zelqio Flow holds for each one (base commit, delivery state, delivered commit and, when recorded, your branch after integrating it) and the worker's own report. Take commit hashes from the Git record, never from a report; 'not recorded' means unknown.",
       input: z.strictObject({}),
       async execute(_input, { agent }) {
         const children = await port.children(agent.id);
@@ -124,13 +180,15 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
     defineAgentTool({
       name: "zelqio_wait",
       title: "Wait for delegated tasks",
-      description: "Wait until every delegated task is delivered, failed or stopped, or until the timeout. Returns the same listing as zelqio_status.",
+      description: "Wait until every delegated task is delivered, failed or stopped and its delivery is recorded, or until the timeout. Returns the same listing as zelqio_status.",
       input: z.strictObject({ timeoutSeconds: z.number().int().min(1).max(600).default(120) }),
       async execute(input, { agent, signal }) {
         const deadline = Date.now() + input.timeoutSeconds * 1000;
         for (;;) {
           const children = await port.children(agent.id);
-          const open = children.some(child => child.status === "queued" || child.status === "running" || child.status === "waiting_quota");
+          // A task is delivered a moment before its commit is recorded.
+          const open = children.some(child => child.status === "queued" || child.status === "running" || child.status === "waiting_quota"
+            || child.status === "delivered" && child.git?.delivery === "pending");
           if (!open || Date.now() >= deadline || signal.aborted) return { text: text(children), structuredContent: { children } };
           await new Promise(resolve => setTimeout(resolve, 1000));
         }
