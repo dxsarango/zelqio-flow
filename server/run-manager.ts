@@ -291,6 +291,11 @@ export class RunManager {
     return this.exclusive(work);
   }
 
+  private async projectWorkflow(run: RunRecord) {
+    const settings = await this.deps.readSettings();
+    return settings ? resolveSettings(settings, { project: run.projectKey ?? run.cwd }).values.workflow : undefined;
+  }
+
   /**
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
@@ -323,8 +328,7 @@ export class RunManager {
           ? await this.deps.git.plan(run.cwd, run).catch(() => { readable = false; return undefined; }) : undefined;
         if (gitPlan && input.base?.remote) {
           // The integration branch is whatever the server reads now, never a ref the caller names.
-          const settings = await this.deps.readSettings();
-          const workflow = settings && resolveSettings(settings, { project: run.projectKey ?? run.cwd }).values.workflow;
+          const workflow = await this.projectWorkflow(run);
           const found = workflow ? (await this.deps.git!.describeBase(run.cwd, workflow).catch(() => null))?.integration : null;
           if (found && input.base.ref === "refs/remotes/" + found.ref && input.base.sha === found.sha && input.base.remote === found.remote) {
             gitPlan = { ...gitPlan, baseRef: recordedBaseRef(input.base), baseSha: found.sha };
@@ -1264,10 +1268,10 @@ export class RunManager {
     // may hold the worktree under the key.
     if (!retry && run.gitPlan && !run.gitPlan.cwd) {
       try {
-        await this.deps.git!.requireBase(run.gitPlan);
+        await this.deps.git!.requireBase(run.gitPlan, await this.projectWorkflow(run));
       } catch {
         await this.save(this.note({ ...run, status: "failed", pending: null, delivery: { state: "blocked", reason: "base_diverged" },
-          error: "The base branch was removed or rewritten, or its remote was repointed, before the run started." }, "failed"));
+          error: "The base branch was removed or rewritten, or is no longer the integration branch, before the run started." }, "failed"));
         return true;
       }
     }
