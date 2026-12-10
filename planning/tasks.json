@@ -3902,10 +3902,10 @@
       "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
       "status": "in_progress",
       "owner": "orchestrator",
-      "branch": "feat/new-coordination-ui",
-      "pr": 206,
+      "branch": "fix/coordination-base",
+      "pr": 208,
       "blockers": [
-        "La validación con proveedores reales la inicia el propietario con docs/evidence/S11-T10-managed-coordination.md §10, tras actualizar según docs/COMPATIBILITY.md.",
+        "Falta validar con proveedores reales el desarrollo con entrega por PR y revisión independiente ligada al SHA (docs/evidence/S11-T10-managed-coordination.md §15, lo inicia el propietario).",
         "La continuidad tras un run terminal depende de PASEO-C01."
       ],
       "evidence": [
@@ -3926,6 +3926,24 @@
           "date": "2026-12-09",
           "notes": "Propuesta visual S11-T10 New coordination v1.0 aprobada por el propietario sin observaciones (2026-12-09). Integrados #203 (deteccion informativa), #205 (vista previa y arranque seguro, af06fc9) y #206 (interfaz New coordination, ba537d1). Revision independiente apta sobre eac9e3b y 4d1048f.",
           "limitations": "Solo proveedores sinteticos. Sin coordinacion real ni aplicacion movil nativa. La respuesta perdida tras enviar solo tiene pruebas unitarias."
+        },
+        {
+          "kind": "manual",
+          "command": "Coordinación real iniciada por el propietario desde New coordination; contraste de solo lectura con runs.json, sesión nativa y Git",
+          "result": "PASS",
+          "sha": "ba537d13de511c657cef50bbe7292cb481560aaf",
+          "date": "2026-12-10",
+          "notes": "run-84b4904a: coordinador Codex autoritativo, dos hijas con modelos gratuitos OpenCode simultáneas 37.7 s, repetición sin duplicar, un informe a la misma conversación, entrega sin cambios en Git (§12).",
+          "limitations": "No acredita entrega remota, revisión independiente ligada a SHA, recuperación por cuota ni continuidad tras un run terminal. La base fue una rama antigua abierta en el checkout principal (§14)."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; revisión independiente por SHA; CI de #208",
+          "result": "PASS",
+          "sha": "64247b07756454933d3f29690b28e96de1047877",
+          "date": "2026-12-10",
+          "notes": "New coordination muestra la base Git y arranca desde la mostrada o rechaza. Integrado en 6b4af6a. Cuatro rondas no aptas corregidas antes de la aprobación.",
+          "limitations": "Sin comprobar en la interfaz real. Sin selector de base (propuesta pendiente)."
         }
       ]
     }
