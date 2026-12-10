@@ -83,9 +83,19 @@ export function classifyCreateFailure(error: unknown, phase: "worktree" | "agent
   return name === "DaemonRpcError" || name === "DaemonAuthenticationError" ? "definite" : "ambiguous";
 }
 
-/** The provider's own automatic permission review, when it offers one. Never a mode that skips permission prompts. */
-export function nativeReviewMode(modes: Array<{ id: string }>): string | undefined {
-  return ["auto", "auto-review"].find(id => modes.some(mode => mode.id === id));
+/**
+ * Mode ids mean different things in different providers, so each one is named: Claude's `auto` reviews prompts by itself,
+ * while Codex's `auto` is its default approval flow, which asks the person, and its automatic review is `auto-review`.
+ * A provider not listed keeps its own permission settings. None of these modes skips permission prompts.
+ */
+const automaticReview = new Map([["claude", "auto"], ["codex", "auto-review"]]);
+const supervisedFallback = new Map([["codex", "auto"]]);
+
+const reviewsAutomatically = (provider: string, modes: Array<{ id: string }>) => modes.some(mode => mode.id === automaticReview.get(provider));
+
+/** The mode a writer in its own worktree starts with: the automatic review, or else the supervised default. */
+export function nativeReviewMode(provider: string, modes: Array<{ id: string }>): string | undefined {
+  return [automaticReview.get(provider), supervisedFallback.get(provider)].find(id => modes.some(mode => mode.id === id));
 }
 
 export interface CreateAgentInput {
@@ -355,7 +365,8 @@ export class RunManager {
       strategy: resolution.values.strategy, strategySource: resolution.sources.strategy === "project" ? "project" : "global",
       mode: resolution.values.mode, workflow: resolution.values.workflow, remoteAuthorization: resolution.values.remoteAuthorization,
       workspace, base,
-      permissions: workspace === "worktree" && ctx.settings.nativePermissionReview && nativeReviewMode(modes) ? "native_review" : "provider_default",
+      permissions: workspace === "worktree" && ctx.settings.nativePermissionReview && target && reviewsAutomatically(target.provider, modes)
+        ? "native_review" : "provider_default",
       localExecution: ctx.settings.localExecution.mode, extraUsage: ctx.settings.consumptionOptIn,
     };
   }
@@ -1285,7 +1296,7 @@ export class RunManager {
       // A run that edits needs its own worktree: never the owner's checkout, whichever way it was routed.
       if (run.local?.operations === "write_worktree" && !working.gitPlan?.cwd) throw new Error("A local run that writes needs its own worktree.");
       const modeId = run.local?.operations === "read_only" ? "plan"
-        : !run.local && working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(providerModes) : undefined;
+        : !run.local && working.gitPlan?.cwd && !run.adopted && writes(run) && ctx.settings.nativePermissionReview ? nativeReviewMode(target.provider, providerModes) : undefined;
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
       if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = { runId: working.id, done: new Promise(resolve => { launched = resolve; }) };
