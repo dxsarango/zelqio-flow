@@ -3902,11 +3902,10 @@
       "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
       "status": "in_progress",
       "owner": "orchestrator",
-      "branch": "feat/managed-coordination-submit",
-      "pr": null,
+      "branch": "feat/new-coordination-ui",
+      "pr": 206,
       "blockers": [
-        "La validación con proveedores reales la inicia el propietario con el procedimiento de docs/evidence/S11-T10-managed-coordination.md.",
-        "La interfaz New coordination espera la aprobación de docs/ux/S11-T10-new-coordination-proposal.md.",
+        "La validación con proveedores reales la inicia el propietario con docs/evidence/S11-T10-managed-coordination.md §10, tras actualizar según docs/COMPATIBILITY.md.",
         "La continuidad tras un run terminal depende de PASEO-C01."
       ],
       "evidence": [
@@ -3918,6 +3917,15 @@
           "date": "2026-12-09",
           "notes": "Una puerta previa por capabilities.supportsMcpServers se implemento y se descarto: solo el agente vivo informa true, agentes inactivos de Claude y Codex informan false. Se entrega una deteccion informativa: un coordinador gestionado que termina sin hijos ni llamadas zelqio_* queda needs_review con nota. No bloquea ni sustituye proveedor. La inspeccion del daemon habitual leyo solo indicadores de capacidades de agentes, no contenido de proyectos ni conversaciones. La deteccion trata una ventana de lectura llena como no se sabe (correccion posterior al SHA indicado, con prueba).",
           "limitations": "Deteccion posterior, no preventiva; depende de que Paseo exponga la capacidad por proveedor antes de crear el agente. Sin coordinacion real con proveedores reales en 0.20.2."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; poc/e2e/coordination.mjs y delegation.mjs en Paseo 0.20.3 aislado; validación visual del cliente web; revisión independiente por SHA; CI de #205 y #206",
+          "result": "PASS",
+          "sha": "4d1048f2bb3370b5a84e34546fd94dc1b03d05a7",
+          "date": "2026-12-09",
+          "notes": "Propuesta visual S11-T10 New coordination v1.0 aprobada por el propietario sin observaciones (2026-12-09). Integrados #203 (deteccion informativa), #205 (vista previa y arranque seguro, af06fc9) y #206 (interfaz New coordination, ba537d1). Revision independiente apta sobre eac9e3b y 4d1048f.",
+          "limitations": "Solo proveedores sinteticos. Sin coordinacion real ni aplicacion movil nativa. La respuesta perdida tras enviar solo tiene pruebas unitarias."
         }
       ]
     }
