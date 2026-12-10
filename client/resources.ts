@@ -547,6 +547,7 @@ export const resources = {
       },
       permissions: {
         native_review: "Permission review by the provider",
+        supervised: "The provider's supervised mode: it asks you",
         provider_default: "The provider's own permission settings apply",
       },
       blocker: {
@@ -713,7 +714,7 @@ export const resources = {
       categories: "Categories",
       back: "Back",
       nativePermissionReview: "Provider permission review in isolated worktrees",
-      nativePermissionReviewHint: "Agents that write in their own worktree use the provider's automatic permission review for routine prompts. It never applies to your own checkout and never skips prompts.",
+      nativePermissionReviewHint: "Agents that write in their own worktree use the provider's automatic permission review for routine prompts (Claude: Auto mode; Codex: Auto-review). The review may use your plan's quota. It never applies to your own checkout and never skips prompts.",
       automaticEffort: "Automatic reasoning level",
       automaticEffortHint: "Zelqio Flow cannot see your request when it picks the model in a new agent, so it uses this level. Requests sent from Zelqio Flow itself are judged from their text.",
       preventSleep: "Prevent sleep while working",
@@ -1383,6 +1384,7 @@ export const resources = {
       },
       permissions: {
         native_review: "Revisión de permisos del proveedor",
+        supervised: "Modo supervisado del proveedor: te pregunta",
         provider_default: "Se aplican los permisos configurados en el proveedor",
       },
       blocker: {
@@ -1549,7 +1551,7 @@ export const resources = {
       categories: "Categorías",
       back: "Atr?s",
       nativePermissionReview: "Revisión de permisos del proveedor en worktrees aislados",
-      nativePermissionReviewHint: "Los agentes que escriben en su propio worktree usan la revisión automática de permisos del proveedor para los avisos rutinarios. Nunca se aplica a tu propio checkout y nunca omite los avisos.",
+      nativePermissionReviewHint: "Los agentes que escriben en su propio worktree usan la revisión automática de permisos del proveedor para los avisos rutinarios (Claude: Auto mode; Codex: Auto-review). La revisión puede consumir cuota de tu plan. Nunca se aplica a tu propio checkout y nunca omite los avisos.",
       automaticEffort: "Nivel de razonamiento de Automatic",
       automaticEffortHint: "Zelqio Flow no ve tu solicitud al elegir el modelo en un agente nuevo, así que usa este nivel. Las solicitudes enviadas desde Zelqio Flow se valoran por su texto.",
       preventSleep: "Evitar la suspensión mientras trabaja",

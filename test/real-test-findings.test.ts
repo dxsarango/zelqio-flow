@@ -56,10 +56,16 @@ describe("findings from the first real tests", () => {
   } as unknown as GitDelivery;
   let settings: ZelqioSettings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
   const withModes = (...ids: string[]) => { catalog.providers[0].modes = ids.map(id => ({ id, label: id })); };
+  const asProvider = (id: string, ...modes: string[]) => {
+    catalog.providers[0].id = id;
+    settings = { ...settings, providers: { [id]: { use: "primary", funding: "subscription" } } };
+    withModes(...modes);
+  };
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "zelqio-findings-"));
     port = new Port();
+    catalog.providers[0].id = "alpha";
     withModes();
     settings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
     planned = 0;
@@ -164,20 +170,28 @@ describe("findings from the first real tests", () => {
   describe("native permission review", () => {
     const substantial = { prompt: "Refactor the module and update the tests.\n".repeat(8), cwd: WORK, complexity: "high" as const };
 
-    it("uses the provider's automatic review for a writer in an isolated worktree", async () => {
-      withModes("default", "auto", "bypassPermissions");
+    it.each([
+      ["claude", ["default", "auto", "bypassPermissions"], "auto"],
+      ["codex", ["auto", "auto-review", "full-access"], "auto-review"],
+      // Without the automatic review Codex stays supervised, never on a mode that stops asking.
+      ["codex", ["auto", "full-access"], "auto"],
+      ["codex", ["full-access"], undefined],
+      // The same id in another provider may mean something else.
+      ["other", ["auto", "auto-review"], undefined],
+    ])("starts a %s writer offering %j with %s", async (id, modes, expected) => {
+      asProvider(id, ...modes);
       await manager.submit(substantial);
-      expect(port.created[0].modeId).toBe("auto");
+      expect(port.created[0].modeId).toBe(expected);
     });
 
     it("never selects a mode that skips permission prompts", async () => {
-      withModes("default", "bypassPermissions", "full-access");
+      asProvider("claude", "default", "bypassPermissions", "full-access");
       await manager.submit(substantial);
       expect(port.created[0].modeId).toBeUndefined();
     });
 
     it("leaves the mode alone when the setting is off, in the user's checkout, and for readers", async () => {
-      withModes("auto");
+      asProvider("codex", "auto", "auto-review");
       settings = { ...settings, nativePermissionReview: false };
       await manager.submit(substantial);
       settings = { ...settings, nativePermissionReview: true };

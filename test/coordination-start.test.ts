@@ -231,13 +231,25 @@ describe("starting a managed coordination", () => {
     const manager = build();
     const preview = await manager.previewCoordinator(WORK);
     expect(preview).toMatchObject({
-      coordinator: { provider: "alpha", model: "alpha-model" }, reasons: [], workspace: "worktree", permissions: "native_review",
+      coordinator: { provider: "alpha", model: "alpha-model" }, reasons: [], workspace: "worktree", permissions: "provider_default",
       strategy: "balanced", strategySource: "global", mode: "review_first", localExecution: "ask_per_task", extraUsage: false,
     });
     expect(port.created).toHaveLength(0);
     expect(await manager.list()).toEqual([]);
     const run = await manager.submit(request);
     expect(run.current).toMatchObject(preview.coordinator!);
+  });
+
+  it("announces the automatic review only when the coordinator will start with it", async () => {
+    settings = { ...settings, providers: { codex: { use: "primary", funding: "subscription" } } };
+    catalog = { ...catalog, providers: [provider("codex", ["auto", "auto-review", "full-access"])] };
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ permissions: "native_review" });
+    await build().submit(request);
+    expect(port.created[0]!.modeId).toBe("auto-review");
+    catalog = { ...catalog, providers: [provider("codex", ["auto", "full-access"])] };
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ permissions: "supervised" });
+    await build().submit({ ...request, key: "nc-2", prompt: "Another goal." });
+    expect(port.created.at(-1)!.modeId).toBe("auto");
   });
 
   it("says why there is no eligible coordinator", async () => {
