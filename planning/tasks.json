@@ -3902,8 +3902,8 @@
       "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
       "status": "in_progress",
       "owner": "orchestrator",
-      "branch": "fix/coordination-base",
-      "pr": 208,
+      "branch": "feat/base-selector",
+      "pr": 211,
       "blockers": [
         "Falta validar con proveedores reales el desarrollo con entrega por PR y revisión independiente ligada al SHA (docs/evidence/S11-T10-managed-coordination.md §15, lo inicia el propietario).",
         "La continuidad tras un run terminal depende de PASEO-C01."
@@ -3944,6 +3944,24 @@
           "date": "2026-12-10",
           "notes": "New coordination muestra la base Git y arranca desde la mostrada o rechaza. Integrado en 6b4af6a. Cuatro rondas no aptas corregidas antes de la aprobación.",
           "limitations": "Sin comprobar en la interfaz real. Sin selector de base (propuesta pendiente)."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; revisión independiente por SHA; CI de #210",
+          "result": "PASS",
+          "sha": "f88f90aa383fd297d8de495fb5088e5cf1819eba",
+          "date": "2026-12-10",
+          "notes": "El propietario aprueba las propuestas A–E (docs/ux/S11-T10-next-proposals.md). E integrada en d875e17: Codex usa auto-review cuando el proveedor lo ofrece y, si no, el modo supervisado. Una ronda no apta corregida.",
+          "limitations": "Sin comprobar con un agente real de Codex gestionado. Un proveedor personalizado conserva sus ajustes."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (91 ficheros, 1291 pruebas, 7 omitidas); revisión independiente por SHA; CI de #211",
+          "result": "PASS",
+          "sha": "78468cea6c940be88f7541971090277f5f1eb024",
+          "date": "2026-12-10",
+          "notes": "A integrada en 2e1787a: New coordination permite empezar desde la rama de integración sin tocar el checkout. La base conserva ref, commit e identidad del remoto, y se comprueba al arrancar y al entregar. Siete rondas no aptas corregidas antes de la aprobación.",
+          "limitations": "Sin comprobar en la interfaz real. B, C y D aprobadas y pendientes."
         }
       ]
     }
