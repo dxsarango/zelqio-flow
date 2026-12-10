@@ -237,6 +237,15 @@ export const localAbsolutePath = z.string().min(1).max(1024).refine(
   "The working directory must be an absolute local path.",
 );
 
+/**
+ * The base a coordination's caller was shown; null when it was shown no Git base. The run starts from exactly it, or is
+ * refused before anything is stored.
+ */
+export const expectedBase = z.strictObject({
+  ref: z.string().max(300),
+  sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+});
+
 export const runSubmitInput = z.strictObject({
   prompt: z.string().trim().min(1).max(20_000),
   title: z.string().trim().min(1).max(100).optional(),
@@ -246,6 +255,7 @@ export const runSubmitInput = z.strictObject({
   complexity: z.enum(["low", "medium", "high"]).optional(),
   /** Makes the request idempotent: repeating it with the same key returns the run it created. */
   key: reference.optional(),
+  base: expectedBase.nullable().optional(),
   /** Session overrides for this run only. A mode more elevated than the project's is ignored. */
   strategy: sessionOverride.shape.strategy,
   mode: sessionOverride.shape.mode,

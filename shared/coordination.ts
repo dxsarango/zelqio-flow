@@ -1,6 +1,21 @@
 import { z } from "zod";
 import { defineZelqioRpc } from "./rpc";
+import { expectedBase } from "./runs";
 import { gitWorkflow, localExecutionPolicy, projectKey, remoteAuthorization, strategy, workMode } from "./settings";
+
+/** What a worktree would start from. Reading it changes nothing in the checkout. */
+export const coordinationBase = z.strictObject({
+  ...expectedBase.shape,
+  /** The checkout that was read. */
+  directory: z.string().min(1).max(1024),
+  /** Modified or untracked entries there: they are not part of the base. */
+  uncommitted: z.number().int().nonnegative(),
+  /** The branch the project integrates into, as last fetched; null when none can be told. */
+  integration: z.strictObject({
+    ref: z.string().min(1).max(300), behind: z.number().int().nonnegative(), ahead: z.number().int().nonnegative(),
+  }).nullable(),
+});
+export type CoordinationBase = z.infer<typeof coordinationBase>;
 
 /**
  * What a coordination started now in one project would use. It is a reading of the current routing and settings, not a
@@ -17,6 +32,8 @@ export const coordinatorPreview = z.strictObject({
   remoteAuthorization,
   /** `blocked`: Git cannot isolate this checkout now, so a start would fail. */
   workspace: z.enum(["worktree", "directory", "blocked"]),
+  /** Null outside Git, or when the base could not be read. */
+  base: coordinationBase.nullable(),
   permissions: z.enum(["native_review", "provider_default"]),
   /** The owner's policy for local models, which never coordinate; shown with the other authorizations. */
   localExecution: localExecutionPolicy.shape.mode.unwrap(),

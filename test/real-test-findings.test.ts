@@ -48,6 +48,7 @@ describe("findings from the first real tests", () => {
     plan: async () => { planned++; return plan; },
     inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     baseline: async () => { baselines++; return { repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }; },
+    requireBase: async () => undefined,
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
     deliver: async () => ({ state: "local" as const, sha: SHA }),
     retire: async () => false,

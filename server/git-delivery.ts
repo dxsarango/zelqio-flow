@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
+import type { CoordinationBase } from "../shared/coordination";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
 import type { RunAdoption, RunDelivery, RunGitPlan, RunRecord } from "../shared/runs";
@@ -239,6 +240,12 @@ export class GitDelivery {
       "-c", "protocol.file.allow=always", ...args], cwd);
   }
 
+  /** Reads objects already present: no transport is allowed, so a partial clone cannot download on demand. */
+  private gitLocal(cwd: string, ...args: string[]) {
+    return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+      "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args], cwd, { GIT_NO_LAZY_FETCH: "1" });
+  }
+
   /** Runs Git with a private index so the checkout's own staging area is never touched. */
   private gitIndex(cwd: string, index: string, ...args: string[]) {
     return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
@@ -301,6 +308,32 @@ export class GitDelivery {
     const slug = subject.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "");
     return { repository: base.repository, source: base.cwd, baseRef: base.ref, baseSha: base.head,
       branch: type + "/" + (slug || "task") + "-" + run.id.replace(/^run-/, "") };
+  }
+
+  /**
+   * What `plan` would start from in this checkout, and how that compares with the branch the project integrates into, as
+   * last fetched: on the remote delivery would target (`upstream` for a fork, else `origin`), the base of the delivery
+   * grant or else that remote's default branch. Reads only; it never fetches.
+   */
+  async describeBase(cwd: string, workflow: GitSettings["git"]["workflow"]): Promise<CoordinationBase> {
+    const tree = await this.checkout(cwd);
+    // An unreadable grant only leaves the comparison to the remote default: delivery still refuses on its own.
+    const grant = await this.readGrant(tree.commonDir).catch(() => undefined);
+    const declared = grant && samePath(grant.commonDir, tree.commonDir) && branchName.safeParse(grant.base).success ? grant : null;
+    const absent = (error: unknown) => {
+      if (errorCode(error, 1)) return "";
+      throw error;
+    };
+    const remote = "refs/remotes/" + (workflow === "fork" ? "upstream" : "origin") + "/";
+    const ref = declared ? remote + declared.base
+      : (await this.gitLocal(tree.cwd, "symbolic-ref", "-q", remote + "HEAD").catch(absent)).trim();
+    const known = ref && (await this.gitLocal(tree.cwd, "rev-parse", "-q", "--verify", "--end-of-options", ref + "^{commit}").catch(absent)).trim();
+    let integration: CoordinationBase["integration"] = null;
+    if (known) {
+      const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
+      integration = { ref: ref.replace(/^refs\/remotes\//, ""), ahead: ahead!, behind: behind! };
+    }
+    return { ref: tree.ref, sha: tree.head, directory: tree.cwd, uncommitted: tree.tracked.length + tree.untracked.length, integration };
   }
 
   private preflight(checkout: Checkout, baseRef: string, baseSha: string, base: Checkout, allowDirty = false) {
@@ -434,6 +467,15 @@ export class GitDelivery {
     if (!["operation_uncertain", "git_evidence_unavailable"].includes(reason)) return { reason };
     const polls = (run.delivery?.polls ?? 0) + 1;
     return polls > MAX_UNCERTAIN_POLLS ? { reason: "uncertain_retries_exhausted", polls } : { reason, nextAt: this.clock() + 60_000, polls };
+  }
+
+  /**
+   * Delivery needs the base branch. Asked before a worktree is created, so that a branch removed or rewritten since
+   * planning stops the run without leaving anything behind.
+   */
+  async requireBase(plan: RunGitPlan): Promise<void> {
+    const anchor = await this.revision(plan.source, plan.baseRef).catch(() => null);
+    if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
   }
 
   async attach(plan: RunGitPlan, path: string, workspaceId: string): Promise<RunGitPlan> {

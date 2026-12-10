@@ -223,6 +223,7 @@ describe("the effective values drive runs, delivery and routing", () => {
   const git = {
     inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     plan: async () => plan,
+    requireBase: async () => undefined,
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
     deliver: async (_run: unknown, value: ZelqioSettings) => { delivered.push(value); return { state: "local" as const, sha: SHA }; },
     retire: async () => false,

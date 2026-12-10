@@ -55,7 +55,9 @@ describe("starting a managed coordination", () => {
     plan: async () => { if (blocked) throw new Error("operation in progress"); return repository ? plan : undefined; },
     inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     baseline: async () => ({ repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }),
+    requireBase: async () => undefined,
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
+    describeBase: async () => ({ directory: WORK, ref: plan.baseRef, sha: SHA, uncommitted: 0, integration: null }),
     deliver: async () => ({ state: "no_changes" as const, sha: SHA }),
     retire: async () => false,
   } as unknown as GitDelivery;
@@ -91,6 +93,111 @@ describe("starting a managed coordination", () => {
     expect(port.worktrees).toBe(1);
     expect(port.created[0].cwd).toBe("/wt/run");
     expect(run.adopted).toBeUndefined();
+  });
+
+  it("shows the base and starts from exactly the one that was shown", async () => {
+    const manager = build();
+    const { base } = await manager.previewCoordinator(WORK);
+    expect(base).toMatchObject({ ref: plan.baseRef, sha: SHA });
+    const run = await manager.submit({ ...request, base: { ref: base!.ref, sha: base!.sha } });
+    expect(run).toMatchObject({ status: "running", gitPlan: { baseRef: plan.baseRef, baseSha: SHA } });
+    expect(port.worktrees).toBe(1);
+  });
+
+  it.each([
+    ["the branch changed", { ref: "refs/heads/other", sha: SHA }],
+    ["the commit moved", { ref: "refs/heads/main", sha: "b".repeat(40) }],
+  ])("stores and launches nothing when %s since the base was shown", async (_name, base) => {
+    const manager = build();
+    await expect(manager.submit({ ...request, base })).rejects.toThrow(/base changed/i);
+    expect(await manager.list()).toEqual([]);
+    expect(port.created).toHaveLength(0);
+    expect(port.worktrees).toBe(0);
+  });
+
+  it("starts from a plain directory only while it is still one", async () => {
+    const manager = build();
+    await expect(manager.submit({ ...request, base: null })).rejects.toThrow(/base changed/i);
+    repository = false;
+    const run = await manager.submit({ ...request, base: null });
+    expect(run.status).toBe("running");
+    expect(run.gitPlan).toBeUndefined();
+  });
+
+  it("leaves no delivery pending when a pinned run ends before it launches", async () => {
+    exhaustion.active.mockResolvedValue({ alpha: Date.now() + 3_600_000 });
+    const manager = build();
+    const ended = await manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    expect(ended).toMatchObject({ status: "failed", gitPlan: { baseSha: SHA } });
+    expect(port.created).toHaveLength(0);
+    await manager.tick();
+    expect((await manager.list()).find(entry => entry.id === ended.id)!.delivery).toBeUndefined();
+  });
+
+  it("compares the base on the remote the project's own workflow delivers to", async () => {
+    settings = { ...settings, projects: { [WORK]: { git: { workflow: "fork" }, elevatedConfirmed: false } } };
+    const seen: string[] = [];
+    const describe = git.describeBase;
+    git.describeBase = async (cwd, workflow) => { seen.push(workflow); return describe.call(git, cwd, workflow); };
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workflow: "fork" });
+    git.describeBase = describe;
+    expect(seen).toEqual(["fork"]);
+  });
+
+  it("records and requests nothing when the base branch is gone before the start", async () => {
+    const previous = git.requireBase;
+    git.requireBase = async () => { throw new Error("base_diverged"); };
+    const run = await build().submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    git.requireBase = previous;
+    expect(run).toMatchObject({ status: "failed", delivery: { state: "blocked", reason: "base_diverged" } });
+    expect(run.pending).toBeNull();
+    expect(port.worktrees).toBe(0);
+    expect(port.created).toHaveLength(0);
+  });
+
+  it("recovers a requested worktree after a restart even if the base branch is gone by then", async () => {
+    const manager = build();
+    const create = port.createWorktree.bind(port);
+    let interrupted: Awaited<ReturnType<typeof manager.list>>[number] | undefined;
+    port.createWorktree = async () => { interrupted ??= (await manager.list())[0]; return create(); };
+    await manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    expect(interrupted).toMatchObject({ pending: { kind: "create" }, gitPlan: { baseSha: SHA } });
+    await new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }).save({ runs: [interrupted!] });
+    const asked = vi.fn(async () => { throw new Error("base_diverged"); });
+    const previous = git.requireBase;
+    git.requireBase = asked;
+    await build().tick();
+    git.requireBase = previous;
+    expect(asked).not.toHaveBeenCalled();
+    expect(port.worktrees).toBe(2);
+    expect((await manager.list())[0]!.gitPlan).toMatchObject({ cwd: "/wt/run", workspaceId: "ws-1" });
+  });
+
+  it("pins a base only for a coordination", async () => {
+    const manager = build();
+    await expect(manager.submit({ ...request, role: "developer", capability: "implement", base: { ref: plan.baseRef, sha: SHA } }))
+      .rejects.toThrow(/only a coordination/i);
+    expect(await manager.list()).toEqual([]);
+  });
+
+  it("refuses a shown base when Git cannot isolate the checkout any more", async () => {
+    const manager = build();
+    blocked = true;
+    await expect(manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } })).rejects.toThrow(/base changed/i);
+    repository = false;
+    blocked = false;
+    await expect(manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } })).rejects.toThrow(/base changed/i);
+    expect(await manager.list()).toEqual([]);
+  });
+
+  it("answers a repeat of an accepted request only for its own base, and never launches a second one", async () => {
+    const manager = build();
+    const shown = { ref: plan.baseRef, sha: SHA };
+    const first = await manager.submit({ ...request, base: shown });
+    expect((await manager.submit({ ...request, base: shown })).id).toBe(first.id);
+    await expect(manager.submit({ ...request, base: { ref: plan.baseRef, sha: "b".repeat(40) } })).rejects.toThrow(first.id);
+    await expect(manager.submit({ ...request, base: null })).rejects.toThrow(/another base/i);
+    expect(port.created).toHaveLength(1);
   });
 
   it("answers a repeated request with the same key with the run it already created", async () => {
@@ -142,9 +249,9 @@ describe("starting a managed coordination", () => {
 
   it("predicts a plain directory and a checkout that cannot be isolated", async () => {
     repository = false;
-    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "directory", permissions: "provider_default" });
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "directory", permissions: "provider_default", base: null });
     blocked = true;
-    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "blocked" });
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workspace: "blocked", base: null });
   });
 
   it("never clears or prunes a remembered provider limit while previewing", async () => {
