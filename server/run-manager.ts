@@ -1262,7 +1262,8 @@ export class RunManager {
     try {
       if (working.gitPlan && !working.gitPlan.cwd) {
         const plan = working.gitPlan;
-        await this.deps.git!.requireBase(plan);
+        // On a recovery Paseo may already hold the worktree under this key: ask for it again instead of losing it.
+        if (!retry) await this.deps.git!.requireBase(plan);
         const native = await this.deps.port.createWorktree!({ ...plan, key: run.id });
         const attached = await this.deps.git!.attach(plan, native.cwd, native.workspaceId);
         working = { ...working, gitPlan: attached };

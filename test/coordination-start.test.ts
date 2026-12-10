@@ -144,6 +144,24 @@ describe("starting a managed coordination", () => {
     expect(seen).toEqual(["fork"]);
   });
 
+  it("recovers a requested worktree after a restart even if the base branch is gone by then", async () => {
+    const manager = build();
+    const create = port.createWorktree.bind(port);
+    let interrupted: Awaited<ReturnType<typeof manager.list>>[number] | undefined;
+    port.createWorktree = async () => { interrupted ??= (await manager.list())[0]; return create(); };
+    await manager.submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    expect(interrupted).toMatchObject({ pending: { kind: "create" }, gitPlan: { baseSha: SHA } });
+    await new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }).save({ runs: [interrupted!] });
+    const asked = vi.fn(async () => { throw new Error("base_diverged"); });
+    const previous = git.requireBase;
+    git.requireBase = asked;
+    await build().tick();
+    git.requireBase = previous;
+    expect(asked).not.toHaveBeenCalled();
+    expect(port.worktrees).toBe(2);
+    expect((await manager.list())[0]!.gitPlan).toMatchObject({ cwd: "/wt/run", workspaceId: "ws-1" });
+  });
+
   it("pins a base only for a coordination", async () => {
     const manager = build();
     await expect(manager.submit({ ...request, role: "developer", capability: "implement", base: { ref: plan.baseRef, sha: SHA } }))

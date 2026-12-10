@@ -275,7 +275,7 @@ export class GitDelivery {
       }),
       this.revision(cwd, "HEAD"),
       // Status can refresh the index under an optional lock. Concurrent snapshots must stay read-only.
-      this.gitLocal(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
+      this.git(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
       this.git(cwd, "ls-files", "-z", "--others", "--exclude-standard"),
     ]);
     const [commonDir, gitDir] = await Promise.all([realpath(common.trim()), realpath(dir.trim())]);
