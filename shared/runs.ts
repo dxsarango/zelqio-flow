@@ -264,10 +264,14 @@ export const expectedBase = z.strictObject({
 export const recordedBaseRef = (base: z.infer<typeof expectedBase>): string =>
   base.remote ? integrationBaseRef(base.ref.replace(/^refs\/remotes\//, ""), base.remote) : base.ref;
 
+export const workspaceId = z.string().min(1).max(256);
+
 export const runSubmitInput = z.strictObject({
   prompt: z.string().trim().min(1).max(20_000),
   title: z.string().trim().min(1).max(100).optional(),
   cwd: localAbsolutePath,
+  /** Starting from a workspace: the server verifies `cwd` is its directory and applies its project's settings. */
+  workspaceId: workspaceId.optional(),
   role: reference.default("developer"),
   capability: capability.default("implement"),
   complexity: z.enum(["low", "medium", "high"]).optional(),

@@ -31,6 +31,8 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const submit = useRpc(runsSubmitRpc);
   const [open, setOpen] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
+  /** Set when the panel was opened from a workspace: it fixes the project and the directory. */
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
@@ -47,15 +49,16 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     enabled: open, retry: false, refetchOnMount: "always",
   });
   const projects = list.data?.projects ?? [];
-  const selected = draftProject(projects.map(item => item.key), chosen, project);
+  const draft = workspaceId ? null : draftProject(projects.map(item => item.key), chosen, project);
   const detail = useQuery({
-    queryKey: ["zelqio.coordination.preview", host.id, selected],
-    queryFn: async () => unwrapResult(await readOptions({ projectKey: selected! })),
-    enabled: open && selected !== null, retry: false, refetchOnMount: "always", refetchInterval: 15_000,
+    queryKey: ["zelqio.coordination.preview", host.id, workspaceId, draft],
+    queryFn: async () => unwrapResult(await readOptions(workspaceId ? { workspaceId } : { projectKey: draft! })),
+    enabled: open && (workspaceId !== null || draft !== null), retry: false, refetchOnMount: "always", refetchInterval: 15_000,
   });
+  const selected = workspaceId ? detail.data?.selected?.key ?? null : draft;
   const preview = detail.data?.selected?.preview ?? null;
   const cwd = detail.data?.selected?.cwd ?? null;
-  const failure = list.error ?? (selected ? detail.error : null);
+  const failure = list.error ?? (selected || workspaceId ? detail.error : null);
   const blocker = startBlocker({ project: selected, goal, preview, failed: failure !== null });
   const base = preview?.base ?? null;
   const token = base ? baseToken(base, picked) : null;
@@ -65,6 +68,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     setOpen(false);
     setGoal("");
     setChosen(null);
+    setWorkspaceId(null);
     setOutcome(null);
     setPicked(null);
     setSeen(null);
@@ -90,6 +94,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
       result = outcomeOfRun(unwrapResult(await submit({
         prompt: goal.trim(), cwd, role: "orchestrator", capability: "coordinate", key,
         base: base ? chosenBase(base, picked) : null,
+        ...(workspaceId ? { workspaceId } : {}),
       })));
     } catch (error) {
       result = outcomeOfError(error);
@@ -109,7 +114,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     conversation(result.agentId)?.();
   };
   return {
-    open, goal, busy, outcome, started, projects, selected, preview, cwd, blocker, failure, moved, picked,
+    open, goal, busy, outcome, started, projects, selected, workspaceId, preview, cwd, blocker, failure, moved, picked,
     pickBase: (choice: BaseChoice) => {
       setPicked(choice);
       setSeen(base ? baseToken(base, choice) : null);
@@ -118,12 +123,24 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     },
     loadingProjects: list.isPending && open,
     show: () => { setStarted(null); setOpen(true); },
+    /** Opens the panel for one workspace, keeping a goal already written. */
+    showWorkspace: (id: string) => {
+      if (inFlight.current) return;
+      setStarted(null);
+      setOpen(true);
+      setWorkspaceId(id);
+      setChosen(null);
+      setOutcome(null);
+      setPicked(null);
+      setSeen(null);
+      setMoved(false);
+    },
     close,
     start,
     // The placeholder is not a choice: only picking a project replaces a pinned one.
     choose: (key: string) => { if (key) setChosen(key); setOutcome(null); setPicked(null); setSeen(null); setMoved(false); },
     write: (value: string) => { setChosen(current => pinProject(current, selected)); setSeen(current => current ?? token); setGoal(value); setOutcome(null); },
-    retry: () => { void list.refetch(); if (selected) void detail.refetch(); },
+    retry: () => { void list.refetch(); if (selected || workspaceId) void detail.refetch(); },
     viewRun: (runId: string) => { close(); onRun(runId); },
     dismissStarted: () => setStarted(null),
     conversation,
@@ -172,7 +189,7 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
       {offersChoice(base) && base.integration ? <View accessibilityRole="radiogroup">
         <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "current"} onPress={() => onPick("current")}
           title={`${t("coordination.openBranch")}: ${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}
-          warning={standing === "differs"} detail={t("coordination.baseDiffers", { ...base.integration })} />
+          warning={standing === "differs"} detail={t(standing === "differs" ? "coordination.baseDiffers" : "coordination.baseCurrent", { ...base.integration })} />
         <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "integration"} onPress={() => onPick("integration")}
           title={`${t("coordination.integrationBranch")}: ${base.integration.ref} @ ${base.integration.sha.slice(0, 8)}`}
           detail={t("coordination.asFetched")} />
@@ -225,7 +242,8 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
     <Panel colors={colors} title={t("coordination.title")}>
       {state.loadingProjects ? <Line colors={colors} muted>{t("state.loading")}</Line> : null}
       {empty ? <Line colors={colors}>{t("coordination.noProjects")}</Line> : null}
-      {projects.length ? <SettingsSelect label={t("coordination.project")} value={state.selected ?? ""}
+      {state.workspaceId ? <Line colors={colors}>{`${t("coordination.project")}: ${projects.find(item => item.key === state.selected)?.name ?? state.selected ?? t("state.loading")}`}</Line>
+        : projects.length ? <SettingsSelect label={t("coordination.project")} value={state.selected ?? ""}
         options={[...(state.selected ? [] : [{ value: "", label: t("coordination.selectProject") }]), ...projects.map(item => ({ value: item.key, label: item.name || item.key }))]}
         onValueChange={state.choose} disabled={busy} /> : null}
       <View style={{ paddingHorizontal: 12, paddingVertical: 8, gap: 4 }}>

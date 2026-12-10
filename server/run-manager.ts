@@ -300,7 +300,7 @@ export class RunManager {
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
    */
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string; remote?: string } | null } & SessionOverride): Promise<RunRecord> {
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string; remote?: string } | null; projectKey?: string } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
@@ -351,8 +351,8 @@ export class RunManager {
    * remembered limit. It promises nothing about the coordination tools, which only the session can confirm after it starts.
    * `sources` reads Paseo through the asking request, so that asking never connects the runtime's periodic maintenance.
    */
-  async previewCoordinator(cwd: string, sources?: Pick<RunManagerDeps, "readCatalog" | "readUsage">): Promise<CoordinatorPreview> {
-    const draft = this.queuedRun({ prompt: "preview", cwd, role: "orchestrator", capability: "coordinate" });
+  async previewCoordinator(cwd: string, sources?: Pick<RunManagerDeps, "readCatalog" | "readUsage">, projectKey?: string): Promise<CoordinatorPreview> {
+    const draft = this.queuedRun({ prompt: "preview", cwd, projectKey, role: "orchestrator", capability: "coordinate" });
     const ctx = await this.context(true, sources);
     const decision = await this.choose(draft, ctx);
     const resolution = resolveSettings(ctx.settings, { project: draft.projectKey ?? cwd });
@@ -383,7 +383,8 @@ export class RunManager {
     };
   }
 
-  private queuedRun(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"] } & SessionOverride): RunRecord {
+  /** `projectKey` is given when `cwd` is a workspace of a project rather than its root, so its settings still apply. */
+  private queuedRun(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; projectKey?: string } & SessionOverride): RunRecord {
       const now = this.clock();
       const overrides = input.strategy || input.mode ? { ...(input.strategy ? { strategy: input.strategy } : {}), ...(input.mode ? { mode: input.mode } : {}) } : undefined;
       return {
@@ -403,7 +404,7 @@ export class RunManager {
         userBaseline: null,
         title: input.title ?? clip(input.prompt.split(/\r?\n/, 1)[0], 100),
         parentRunId: null,
-        projectKey: normalizeProjectKey(input.cwd),
+        projectKey: input.projectKey ?? normalizeProjectKey(input.cwd),
         ...(overrides ? { overrides } : {}),
         dependsOn: [],
         reported: false, outcome: null,

@@ -2,6 +2,7 @@ import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plug
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { OnboardingScreen } from "./client/onboarding";
 import { DraftOrchestrationControl } from "./client/orchestration";
+import { contributeCoordinateHere } from "./client/coordinate-here";
 import { SettingsScreen } from "./client/settings";
 import { FlowScreen } from "./client/flow";
 import { messages } from "./client/translations";
@@ -22,5 +23,9 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: "onboarding", title: messages.message("setup.title"), Component: OnboardingScreen });
   client.addSettingsScreen({ id: "settings", title: messages.message("prefs.title"), icon: "Workflow", Component: SettingsScreen });
   client.addSidebarHeaderItem({ id: "status", title: messages.message("title"), Component: StatusItem });
-  return removeOrchestration;
+  const removeCoordinateHere = contributeCoordinateHere(client);
+  return () => {
+    removeCoordinateHere();
+    removeOrchestration();
+  };
 }

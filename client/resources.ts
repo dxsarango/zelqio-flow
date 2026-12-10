@@ -502,6 +502,7 @@ export const resources = {
     },
     coordination: {
       title: "New coordination",
+      here: "Coordinate here",
       project: "Project",
       selectProject: "Select a project",
       goal: "Goal",
@@ -1341,6 +1342,7 @@ export const resources = {
     },
     coordination: {
       title: "Nueva coordinación",
+      here: "Coordinar aquí",
       project: "Proyecto",
       selectProject: "Elige un proyecto",
       goal: "Objetivo",
@@ -1350,7 +1352,7 @@ export const resources = {
       directory: "Origen",
       base: "Base",
       baseCurrent: "Mismo commit que {{ref}} en el último fetch.",
-      baseDiffers: "{{behind}} commits por detrás y {{ahead}} por delante de {{ref}} en el último fetch. Un pull request desde esta base puede quedar bloqueado.",
+      baseDiffers: "Por detrás de {{ref}}: {{behind}}; por delante: {{ahead}}, según el último fetch. Un pull request desde esta base puede quedar bloqueado.",
       baseUnknown: "No hay rama de integración con la que comparar.",
       uncommitted_one: "{{count}} cambio sin commit queda fuera de la base.",
       uncommitted_other: "{{count}} cambios sin commit quedan fuera de la base.",
