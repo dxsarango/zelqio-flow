@@ -538,7 +538,7 @@ export const resources = {
       },
       permissions: {
         native_review: "Permission review by the provider",
-        provider_default: "The provider asks as it is configured",
+        provider_default: "The provider's own permission settings apply",
       },
       blocker: {
         project: "Select a project.",
@@ -568,10 +568,11 @@ export const resources = {
       },
       accepted: {
         queued: "The run is queued. No coordinator has started yet.",
-        waiting_quota: "The run is waiting for a usage limit. No coordinator has started yet.",
+        waiting_quota: "The run is waiting for a usage limit. Check it in Runs.",
         launching: "The run was accepted and the coordinator is not confirmed yet.",
       },
-      failed: "The coordination did not start.",
+      failed: "The run failed. Check Paseo for its agent before starting again: starting again creates a new coordinator.",
+      cancelled: "This run was cancelled. Its coordinator may still be active in Paseo, and starting again creates a new one.",
       rejected: "The request was refused.",
       unknown: "No answer: the coordination may have started. Check Runs before trying again. Only while this screen stays open does starting the same goal again reach the same run.",
       startedTitle: "Coordinator created",
@@ -1364,7 +1365,7 @@ export const resources = {
       },
       permissions: {
         native_review: "Revisión de permisos del proveedor",
-        provider_default: "El proveedor pregunta según su configuración",
+        provider_default: "Se aplican los permisos configurados en el proveedor",
       },
       blocker: {
         project: "Elige un proyecto.",
@@ -1394,10 +1395,11 @@ export const resources = {
       },
       accepted: {
         queued: "La ejecución está en cola. Todavía no ha arrancado ningún coordinador.",
-        waiting_quota: "La ejecución espera un límite de uso. Todavía no ha arrancado ningún coordinador.",
+        waiting_quota: "La ejecución espera un límite de uso. Revísala en Ejecuciones.",
         launching: "La ejecución se aceptó y el coordinador aún no está confirmado.",
       },
-      failed: "La coordinación no arrancó.",
+      failed: "La ejecución falló. Comprueba en Paseo si quedó su agente antes de reintentar: iniciar de nuevo crea otro coordinador.",
+      cancelled: "Esta ejecución se canceló. Su coordinador puede seguir activo en Paseo e iniciar de nuevo crea otro.",
       rejected: "Se rechazó la solicitud.",
       unknown: "Sin respuesta: la coordinación puede haber arrancado. Revisa Ejecuciones antes de reintentar. Solo mientras esta pantalla siga abierta, iniciar de nuevo el mismo objetivo vuelve a la misma ejecución.",
       startedTitle: "Coordinador creado",

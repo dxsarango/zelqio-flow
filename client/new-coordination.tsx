@@ -7,7 +7,7 @@ import { Text, View } from "react-native";
 import { coordinationOptionsRpc, type CoordinatorPreview } from "../shared/coordination";
 import { unwrapResult } from "../shared/rpc";
 import { runsSubmitRpc } from "../shared/runs";
-import { goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, startBlocker, type StartOutcome } from "./coordination-view";
+import { draftProject, goalLimit, keyFor, outcomeOfError, outcomeOfRun, settleKey, startBlocker, type StartOutcome } from "./coordination-view";
 import { Button, Line, Panel, type Colors } from "./flow-ui";
 import { messages } from "./translations";
 
@@ -36,15 +36,14 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
   const [started, setStarted] = useState<{ runId: string; agentId: string } | null>(null);
   const inFlight = useRef(false);
-  const request = useRef<{ signature: string; key: string } | null>(null);
+  const requests = useRef(new Map<string, string>());
   const list = useQuery({
     queryKey: ["zelqio.coordination.projects", host.id],
     queryFn: async () => unwrapResult(await readOptions({})),
     enabled: open, retry: false, refetchOnMount: "always",
   });
   const projects = list.data?.projects ?? [];
-  const known = (key: string | null) => key !== null && projects.some(item => item.key === key) ? key : null;
-  const selected = known(chosen) ?? known(project) ?? (projects.length === 1 ? projects[0]!.key : null);
+  const selected = draftProject(projects.map(item => item.key), chosen, project);
   const detail = useQuery({
     queryKey: ["zelqio.coordination.preview", host.id, selected],
     queryFn: async () => unwrapResult(await readOptions({ projectKey: selected! })),
@@ -68,16 +67,17 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     inFlight.current = true;
     setBusy(true);
     setOutcome(null);
-    request.current = keyFor(request.current, cwd, goal);
+    setChosen(selected);
+    const key = keyFor(requests.current, cwd, goal);
     let result: StartOutcome;
     try {
-      result = outcomeOfRun(unwrapResult(await submit({ prompt: goal.trim(), cwd, role: "orchestrator", capability: "coordinate", key: request.current.key })));
+      result = outcomeOfRun(unwrapResult(await submit({ prompt: goal.trim(), cwd, role: "orchestrator", capability: "coordinate", key })));
     } catch (error) {
       result = outcomeOfError(error);
     }
     inFlight.current = false;
     setBusy(false);
-    if (!keepsKey(result)) request.current = null;
+    settleKey(requests.current, cwd, goal, result);
     if (result.kind !== "started") {
       setOutcome(result);
       return;
@@ -94,7 +94,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     close,
     start,
     choose: (key: string) => { setChosen(key || null); setOutcome(null); },
-    write: (value: string) => { setGoal(value); setOutcome(null); },
+    write: (value: string) => { setChosen(selected); setGoal(value); setOutcome(null); },
     retry: () => { void list.refetch(); if (selected) void detail.refetch(); },
     viewRun: (runId: string) => { close(); onRun(runId); },
     dismissStarted: () => setStarted(null),
@@ -156,6 +156,7 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
   const escape = { onKeyDown: (event: { key?: string }) => dismiss(event.key) } as object;
   const message = outcome ? outcome.kind === "accepted" ? t(`coordination.accepted.${outcome.state}`)
     : outcome.kind === "failed" ? [t("coordination.failed"), outcome.message].filter(Boolean).join(" ")
+      : outcome.kind === "cancelled" ? t("coordination.cancelled")
       : outcome.kind === "rejected" ? `${t("coordination.rejected")} ${outcome.message}`
         : outcome.kind === "unknown" ? t("coordination.unknown") : null : null;
   return <View {...escape}>
@@ -185,7 +186,7 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8, padding: 12, borderTopWidth: 1, borderColor: colors.border }}>
         <Button colors={colors} label={t("coordination.cancel")} disabled={busy} onPress={state.close} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {outcome && (outcome.kind === "accepted" || outcome.kind === "failed")
+          {outcome && "runId" in outcome && outcome.kind !== "started"
             ? <Button colors={colors} label={t("coordination.viewRun")} onPress={() => state.viewRun(outcome.runId)} /> : null}
           <Button colors={colors} label={t(busy ? "coordination.starting" : "coordination.start")} disabled={busy || blocker !== null} onPress={() => void state.start()} />
         </View>

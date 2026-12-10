@@ -114,7 +114,7 @@ Propuesta v1.0 aprobada por el propietario el 2026-12-09 (`docs/ux/S11-T10-new-c
 
 Botón en la cabecera de Runs; panel lateral en escritorio y pantalla completa en estrecho. Muestra proyecto, objetivo, coordinador previsto, estrategia heredada, entrega, autorizaciones y consumo adicional. Start queda desactivado sin proyecto, objetivo, candidato o espacio de trabajo válido. Solo se abre la conversación cuando el servidor devuelve el agente creado; con la ejecución en cola, fallida, rechazada o sin respuesta, el panel conserva el objetivo y no reintenta solo. El inspector de un coordinador vivo muestra su autoridad y un acceso a la conversación.
 
-**Pruebas:** `test/coordination-view.test.ts` (bloqueos, resultados del arranque y reutilización de la clave). El repositorio no tiene renderizador de componentes: el panel se comprueba de forma visual.
+**Pruebas:** `test/coordination-view.test.ts` (bloqueos, resultados del arranque, claves de los envíos sin respuesta y proyecto fijado). El repositorio no tiene renderizador de componentes: el panel se comprueba de forma visual.
 
 **Validación visual y funcional** (cliente web de Paseo 0.20.3 contra un daemon aislado con proveedores sintéticos): escritorio claro y oscuro, anchura móvil emulada claro y oscuro, ES y EN, sin proyectos, formulario listo, sin candidato, Git no disponible, conexión perdida, arranque con la conversación nativa en su worktree y autoridad confirmada en Runs. No se probó la aplicación móvil nativa ni un dispositivo físico. La respuesta perdida tras enviar solo está cubierta por pruebas unitarias. Las capturas se entregan al propietario fuera del repositorio.
 
@@ -126,17 +126,24 @@ Botón en la cabecera de Runs; panel lateral en escritorio y pantalla completa e
 
 ## 10. Primera coordinación real (la inicia el propietario)
 
-**Condiciones:** actualización aplicada según `docs/COMPATIBILITY.md`; un proyecto Git abierto en Paseo con README; consumo adicional desactivado; MiMo y modelos locales apagados; roles `orchestrator`, `reviewer` y `assistant` con algún proveedor autorizado y, si es posible, al menos un modelo gratuito elegible para `reviewer` o `assistant`. Consume cuota de los proveedores autorizados.
+**Condiciones** (la prueba consume cuota de los proveedores autorizados):
 
-**Pasos:** Zelqio Flow → Runs → **New coordination** → elegir el proyecto → comprobar coordinador, entrega, autorizaciones y «consumo adicional: desactivado» → pegar este objetivo → **Start coordination**.
+- Actualización aplicada según `docs/COMPATIBILITY.md`.
+- Un proyecto Git abierto en Paseo, con README y varios documentos que leer.
+- **Autorización remota del proyecto denegada.** No basta con no aprobar después: con publicación autorizada, un cambio inesperado podría subirse y abrir un PR antes de revisarlo. Con la autorización denegada queda en local. Anotar el valor anterior y restaurarlo al terminar.
+- Consumo adicional desactivado; MiMo y modelos locales apagados.
+- Roles `orchestrator`, `reviewer` y `assistant` con algún proveedor autorizado.
+- Para que intervenga un modelo gratuito: en los ajustes de roles de Zelqio Flow, elegir para `assistant` un proveedor cuyos modelos autorizados sean gratuitos (el rol queda limitado a ese proveedor; restaurarlo al terminar). Sin ese ajuste Zelqio puede preferir una suscripción. Si no hay ninguno elegible, no tocar el rol y anotar el motivo.
+
+**Pasos:** Zelqio Flow → Runs → **New coordination** → elegir el proyecto → comprobar coordinador, entrega, **remoto denegado** (si dice otra cosa, no iniciar) y consumo adicional desactivado → pegar este objetivo → **Start coordination**.
 
 ```text
 Prueba de coordinación de Zelqio Flow. No modifiques archivos ni crees commits, ramas, push o PR.
 
 1. Tu primera acción es llamar a zelqio_authority. Continúa solo si responde "authoritative". Si la herramienta no existe o responde otra cosa, copia la respuesta exacta y termina.
 2. Delega con zelqio_delegate dos tareas independientes, una a continuación de la otra, sin esperar a la primera:
-   a) key "revision-1", role "reviewer", capability "review", title "Revisión de lectura", prompt: "Solo lectura. Lee el README y señala como máximo tres instrucciones ambiguas o desactualizadas. No modifiques ningún archivo."
-   b) key "resumen-1", role "assistant", capability "docs", title "Resumen del proyecto", prompt: "Solo lectura. Resume en un máximo de diez líneas qué hace este proyecto y cómo se comprueba. No escribas ni modifiques ningún archivo."
+   a) key "revision-1", role "reviewer", capability "review", title "Revisión de lectura", prompt: "Solo lectura. Lee el README y los demás documentos Markdown de la raíz y de docs, y señala como máximo tres instrucciones ambiguas o desactualizadas, citando el archivo. No modifiques ningún archivo."
+   b) key "resumen-1", role "assistant", capability "docs", title "Resumen del proyecto", prompt: "Solo lectura. Lee el README, los demás documentos de la raíz y la estructura del código, y resume en un máximo de diez líneas qué hace el proyecto y cómo se comprueba. No escribas ni modifiques ningún archivo."
 3. Repite la llamada a) con la misma key y comprueba que devuelve el mismo identificador.
 4. Termina tu turno sin usar zelqio_wait. Zelqio Flow te enviará los resultados a esta misma conversación.
 5. Cuando lleguen, llama a zelqio_status y responde con: la respuesta de zelqio_authority, y para cada tarea su identificador, proveedor, modelo, estado y un resumen del resultado.
@@ -153,12 +160,12 @@ Si el proveedor pide permiso para usar una herramienta de Zelqio, se responde en
 | 1 | La primera herramienta es `zelqio_authority` y responde `authoritative` | Conversación del coordinador |
 | 2 | Coordinador `orchestrator` en su worktree; autoridad confirmada mientras está activo | Runs → inspector |
 | 3 | Exactamente dos tareas hijas (la repetición no creó una tercera), con proveedor y modelo | Runs → inspector y Agents |
-| 4 | Las dos tareas estuvieron en ejecución a la vez | Runs mientras corren, o marcas de tiempo del registro |
-| 5 | Al menos un modelo gratuito si había alguno elegible; si no, anotar el motivo | Runs / Resources |
+| 4 | Las dos tareas estuvieron en ejecución a la vez; si una terminó antes de empezar la otra, queda como «no observado» y se repite con encargos más largos | Runs mientras corren, o marcas de tiempo del registro |
+| 5 | La tarea `assistant` usó el modelo gratuito, si se limitó el rol; si no, anotar el motivo | Runs / Resources |
 | 6 | Un solo informe de resultados en la misma conversación | Conversación del coordinador |
 | 7 | Run entregado sin notas de revisión; ninguna rama publicada ni PR | Runs y repositorio |
 
-Es un fallo, y se registra como tal, que el coordinador use otro mecanismo de delegación, que la primera respuesta no sea `authoritative`, que aparezca una tercera tarea o que alguna entrega tenga cambios (no autorizar su publicación). Tras la prueba, anotar el identificador del run para contrastar `runs.json` y la línea de tiempo.
+Es un fallo, y se registra como tal, que el coordinador use otro mecanismo de delegación, que la primera respuesta no sea `authoritative`, que aparezca una tercera tarea o que alguna entrega tenga cambios (con el remoto denegado quedan en local). Tras la prueba, anotar el identificador del run para contrastar `runs.json` y la línea de tiempo.
 
 ## 11. Limitaciones que quedan
 

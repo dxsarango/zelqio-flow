@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, requestKey, startBlocker } from "../client/coordination-view";
+import { draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, requestKey, settleKey, startBlocker } from "../client/coordination-view";
 import type { CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import { runSubmitInput, type RunRecord } from "../shared/runs";
@@ -53,12 +53,31 @@ describe("New coordination decisions", () => {
     expect(keepsKey(outcomeOfRun(run({ status: "queued" })))).toBe(true);
   });
 
-  it("reuses the key only for the same checkout and goal", () => {
+  it("keeps a key for every unanswered request, also after sending something else", () => {
     let count = 0;
     const make = () => `nc-${++count}`;
-    const first = keyFor(null, "/work/repo", "Review.", make);
-    expect(keyFor(first, "/work/repo", "  Review.  ", make)).toBe(first);
-    expect(keyFor(first, "/work/repo", "Review again.", make).key).toBe("nc-2");
-    expect(keyFor(first, "/work/other", "Review.", make).key).toBe("nc-3");
+    const keys = new Map<string, string>();
+    const lost = outcomeOfError(new Error("RPC timed out"));
+    expect(keyFor(keys, "/work/repo", "Review.", make)).toBe("nc-1");
+    settleKey(keys, "/work/repo", "Review.", lost);
+    expect(keyFor(keys, "/work/repo", "Something else.", make)).toBe("nc-2");
+    expect(keyFor(keys, "/work/other", "Review.", make)).toBe("nc-3");
+    // Back to the unanswered one: the server must see the same request.
+    expect(keyFor(keys, "/work/repo", "  Review.  ", make)).toBe("nc-1");
+    settleKey(keys, "/work/repo", "Review.", outcomeOfRun(run({ current: { agentId: "agent-1", provider: "alpha", model: "alpha-model", startedAt: 1 } })));
+    expect(keyFor(keys, "/work/repo", "Review.", make)).toBe("nc-4");
+  });
+
+  it("tells a cancelled run from one that failed", () => {
+    expect(outcomeOfRun(run({ status: "cancelled" }))).toEqual({ kind: "cancelled", runId: "run-1" });
+    expect(keepsKey(outcomeOfRun(run({ status: "cancelled" })))).toBe(false);
+  });
+
+  it("never moves a pinned draft to another project", () => {
+    expect(draftProject(["a", "b"], null, "b")).toBe("b");
+    expect(draftProject(["a"], null, null)).toBe("a");
+    expect(draftProject(["a", "b"], null, null)).toBeNull();
+    expect(draftProject(["a", "b"], "a", "b")).toBe("a");
+    expect(draftProject(["b"], "a", "b")).toBeNull();
   });
 });
