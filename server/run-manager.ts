@@ -91,8 +91,6 @@ export function classifyCreateFailure(error: unknown, phase: "worktree" | "agent
 const automaticReview = new Map([["claude", "auto"], ["codex", "auto-review"]]);
 const supervisedFallback = new Map([["codex", "auto"]]);
 
-const reviewsAutomatically = (provider: string, modes: Array<{ id: string }>) => modes.some(mode => mode.id === automaticReview.get(provider));
-
 /** The mode a writer in its own worktree starts with: the automatic review, or else the supervised default. */
 export function nativeReviewMode(provider: string, modes: Array<{ id: string }>): string | undefined {
   return [automaticReview.get(provider), supervisedFallback.get(provider)].find(id => modes.some(mode => mode.id === id));
@@ -359,14 +357,15 @@ export class RunManager {
     }
     const target = decision.selected;
     const modes = ctx.catalog.providers.find(entry => entry.id === target?.provider)?.modes ?? [];
+    // What the launch will send for this coordinator: the same condition and the same choice.
+    const modeId = workspace === "worktree" && ctx.settings.nativePermissionReview && target ? nativeReviewMode(target.provider, modes) : undefined;
     return {
       coordinator: target ? { provider: target.provider, model: target.model } : null,
       reasons: target ? [] : [...new Set(decision.excluded.map(entry => entry.reason))],
       strategy: resolution.values.strategy, strategySource: resolution.sources.strategy === "project" ? "project" : "global",
       mode: resolution.values.mode, workflow: resolution.values.workflow, remoteAuthorization: resolution.values.remoteAuthorization,
       workspace, base,
-      permissions: workspace === "worktree" && ctx.settings.nativePermissionReview && target && reviewsAutomatically(target.provider, modes)
-        ? "native_review" : "provider_default",
+      permissions: !modeId ? "provider_default" : modeId === automaticReview.get(target!.provider) ? "native_review" : "supervised",
       localExecution: ctx.settings.localExecution.mode, extraUsage: ctx.settings.consumptionOptIn,
     };
   }

@@ -34,7 +34,7 @@ export const coordinatorPreview = z.strictObject({
   workspace: z.enum(["worktree", "directory", "blocked"]),
   /** Null outside Git, or when the base could not be read. */
   base: coordinationBase.nullable(),
-  permissions: z.enum(["native_review", "provider_default"]),
+  permissions: z.enum(["native_review", "supervised", "provider_default"]),
   /** The owner's policy for local models, which never coordinate; shown with the other authorizations. */
   localExecution: localExecutionPolicy.shape.mode.unwrap(),
   extraUsage: z.boolean(),

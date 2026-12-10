@@ -547,6 +547,7 @@ export const resources = {
       },
       permissions: {
         native_review: "Permission review by the provider",
+        supervised: "The provider's supervised mode: it asks you",
         provider_default: "The provider's own permission settings apply",
       },
       blocker: {
@@ -1383,6 +1384,7 @@ export const resources = {
       },
       permissions: {
         native_review: "Revisión de permisos del proveedor",
+        supervised: "Modo supervisado del proveedor: te pregunta",
         provider_default: "Se aplican los permisos configurados en el proveedor",
       },
       blocker: {

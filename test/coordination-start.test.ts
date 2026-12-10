@@ -247,7 +247,9 @@ describe("starting a managed coordination", () => {
     await build().submit(request);
     expect(port.created[0]!.modeId).toBe("auto-review");
     catalog = { ...catalog, providers: [provider("codex", ["auto", "full-access"])] };
-    expect(await build().previewCoordinator(WORK)).toMatchObject({ permissions: "provider_default" });
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ permissions: "supervised" });
+    await build().submit({ ...request, key: "nc-2", prompt: "Another goal." });
+    expect(port.created.at(-1)!.modeId).toBe("auto");
   });
 
   it("says why there is no eligible coordinator", async () => {
