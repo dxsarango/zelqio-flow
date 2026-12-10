@@ -89,6 +89,13 @@ export interface DelegationPort {
 
 const MAX_TEXT = 3000;
 
+/** The result of `work`, or undefined when it has not arrived by the deadline. */
+function before<T>(work: Promise<T>, deadline: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout>;
+  const expired = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now())); });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 function text(children: ChildSummary[]): string {
   if (children.length === 0) return "No delegated tasks yet.";
   const lines = children.map(child => {
@@ -187,14 +194,19 @@ export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
       input: z.strictObject({ timeoutSeconds: z.number().int().min(1).max(600).default(120) }),
       async execute(input, { agent, signal }) {
         const deadline = Date.now() + input.timeoutSeconds * 1000;
+        let latest: ChildSummary[] | undefined;
         for (;;) {
-          const children = await port.children(agent.id);
+          const children = await before(port.children(agent.id), deadline);
+          latest = children ?? latest;
           // A task is delivered a moment before its commit is recorded.
-          const open = children.some(child => child.status === "queued" || child.status === "running" || child.status === "waiting_quota"
+          const open = !children || children.some(child => child.status === "queued" || child.status === "running" || child.status === "waiting_quota"
             || child.status === "delivered" && child.git?.delivery === "pending");
-          if (!open || Date.now() >= deadline || signal.aborted) return { text: text(children), structuredContent: { children } };
+          if (!open || Date.now() >= deadline || signal.aborted) break;
           await new Promise(resolve => setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now()))));
+          if (Date.now() >= deadline) break;
         }
+        if (!latest) return { isError: true, text: "The delegated tasks could not be listed within the timeout." };
+        return { text: text(latest), structuredContent: { children: latest } };
       },
     }),
     defineAgentTool({

@@ -590,6 +590,17 @@ describe("delegation to native agents", () => {
         expect(output.text).toContain(`delivery integrated; base commit ${base}; delivered commit ${work}; coordinator branch after integration ${merged}`);
         expect(output.text).toContain("records no test or CI results");
       }
+      // A listing that stalls cannot hold the wait past its timeout: the last one read is returned.
+      let polls = 0;
+      const stalling = delegationTools({
+        delegate: async () => childSummary(record), cancel: async () => childSummary(record),
+        children: () => (++polls === 1 ? Promise.resolve([childSummary({ ...record, delivery: { state: "pending" } })]) : new Promise<never>(() => {})),
+        authority: id => manager.authority(id), recordReview: (id, input) => manager.recordReview(id, input),
+      });
+      const stalled = await tool(stalling, "zelqio_wait").execute({ timeoutSeconds: 2 }, context(agentId));
+      expect(polls).toBe(2);
+      expect(stalled.text).toContain("delivery pending");
+
       record = { ...record, delivery: undefined };
       expect((await tool(tools, "zelqio_status").execute({}, context(agentId))).text).toContain("delivered commit not recorded");
     });
