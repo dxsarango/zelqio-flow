@@ -124,7 +124,7 @@ La CI de `4d1048f` falló una vez en macOS por una carrera de Git al crear workt
 
 ## 9. Validación pendiente
 
-- **Coordinación real con proveedores reales:** no se ha ejecutado. La inicia el propietario con el §10. Hasta comprobar sus registros no se declara validada.
+- **Coordinación real con proveedores reales:** ejecutada por el propietario el 2026-12-10 y contrastada con los registros (§12).
 - **Escenarios negativos con proveedor real** (sin herramientas, permisos, worker que pide autorización humana): los dos primeros tienen cobertura sintética.
 - Las sesiones de desarrollo que construyeron esto no tenían autoridad (`zelqio_authority`: `unverified`, `lease_expired`): el trabajo se hizo sin delegación de Zelqio y no cuenta como coordinación gestionada.
 
@@ -183,3 +183,82 @@ Es un fallo, y se registra como tal, que el coordinador use otro mecanismo de de
 - La autoridad se muestra solo en coordinadores vivos.
 - Observaciones no bloqueantes de la revisión de #205: el límite de 30 s para vincular la sesión cuenta las pausas, no la latencia del daemon, y retiene la cola mientras tanto; un error transitorio en la primera lectura aplaza el vínculo a la reconciliación (la autoridad responde `unverified` entretanto); la comparación de peticiones repetidas no incluye `complexity`.
 - Agentes y workspaces de fondo siguen sin activarse (§6).
+
+## 12. Primera coordinación real (2026-12-10)
+
+La inició el propietario con el §10. Contraste de solo lectura contra los registros; no se repitió ni consumió cuota. Horas en UTC.
+
+Entorno: Paseo 0.20.3, plugin en `ba537d1` sin cambios locales.
+
+| Run | Rol y modelo | Cola → inicio → entregado | Git |
+|---|---|---|---|
+| `run-84b4904a` | coordinador, Codex `gpt-6.2-sol` | 03:30:05 → 03:30:52 → 04:00:01 | sin cambios |
+| `run-314923f3` | `reviewer`, OpenCode `deepseek-v4.1-flash-free` | 03:56:40 → 03:56:51 → 03:59:15 | sin worktree |
+| `run-698c6c60` | `assistant`, OpenCode `hy4-flash-free` | 03:57:59 → 03:58:22 → 03:58:59 | sin cambios |
+
+| # (§10) | Resultado |
+|---|---|
+| 1, 2 | `zelqio_authority` respondió `authoritative`, con checkout listo (registro y confirmación visual del propietario) |
+| 3 | Exactamente dos hijas. Tres llamadas de delegación, dos identificadores: la repetición no duplicó |
+| 4 | Ejecución simultánea durante 37,7 s |
+| 5 | Las dos hijas usaron modelos gratuitos |
+| 6 | Un solo informe, en la misma conversación; dos turnos |
+| 7 | Entregado con resultado `ok`; remoto denegado; las ramas locales siguen en la base, ninguna en el remoto y sin PR |
+| 8 | Coordinador y `assistant`: entrega `no_changes`, worktrees retirados |
+
+El propietario confirmó además el arranque desde New coordination, el árbol y el grafo en Agents y el historial de la conversación archivada.
+
+**No acreditado con proveedores reales:** entrega remota, revisión independiente ligada a un SHA, recuperación por cuota y continuidad después de un run terminal.
+
+**Observado:** la base fue `fix/automatic-root-activation` en `8710e5f3`, una rama antigua que el checkout principal tenía abierta (§14).
+
+## 13. Duración del primer turno
+
+Primer turno 27 min 43 s, segundo 17 s, ambos con esfuerzo bajo. En el primero, entre la llamada y la respuesta de `zelqio_authority` pasaron 484 s con 31 s de ejecución, y entre la primera `zelqio_delegate` y su respuesta 1032 s con 1 s de ejecución. Los workers tardaron menos de 3 minutos. Se deduce que el tiempo fue espera de aprobaciones: el turno se ejecutó con aprobaciones del usuario.
+
+Causa: el ajuste de revisión de permisos estaba activado, pero `nativeReviewMode` elige `auto` antes que `auto-review`, y en Codex `auto` es «Default Permissions». El segundo turno se ejecutó ya con el revisor automático; los registros no dicen quién cambió el modo. Corrección propuesta, pendiente de aprobación: `docs/ux/S11-T10-next-proposals.md` §E. El SDK 0.20.3 no permite que un plugin declare una herramienta como de solo lectura.
+
+## 14. Base Git de una coordinación
+
+Causa: el plan toma la rama y el commit actuales del directorio elegido, y New coordination ofrece el directorio principal de cada proyecto. Corrección (#208): el panel muestra origen, rama, commit, cambios sin commit y distancia a la rama de integración según el último `fetch`; `runs.submit` arranca desde la base mostrada o rechaza; si faltan commits integrados pide una segunda pulsación. No cambia de rama ni hace `fetch`. Elegir otra base queda como propuesta.
+
+**Revisión independiente** (otro proveedor, sobre el SHA exacto): cuatro rondas no aptas (`4d5ecb8`, `8cc9120`, `a72bdbb`, `7be6f85`: clave repetida que devolvía un run de otra base, arranques sin base mostrada, remoto de comparación equivocado, descargas en clones parciales y ventanas de recuperación) y aprobación de `64247b0`, integrado en `6b4af6a`. CI verde en Ubuntu, macOS y Windows; 1278 pruebas.
+
+**Límites:** sin comprobar en la interfaz real de Paseo. La comparación es la del último `fetch`. En un clon parcial, el estado del checkout puede descargar objetos, como ya hacía antes de #208. Un directorio sin Git que se convierta en repositorio mientras el run espera en cola se aísla desde su HEAD de entonces.
+
+## 15. Siguiente escenario: desarrollo real con entrega por PR (lo inicia el propietario)
+
+Valida delegación de implementación, aislamiento Git, verificación por otro agente, revisión independiente ligada al SHA, entrega por PR y cierre. Consume cuota de tres proveedores.
+
+**Preparación (decisiones del propietario):**
+
+1. Actualizar la instalación según `docs/COMPATIBILITY.md`, sin actividad.
+2. En el checkout del proyecto, sin descartar cambios: cambiar a `main` y actualizar. El panel debe decir «Mismo commit que origin/main».
+3. Para que haya PR: autorización remota por proyecto y una concesión en `git-projects.json` del directorio de datos de Zelqio, limitada a subir ramas `fix/*` y crear PR hacia `main`. Sin `pr.merge`: la fusión queda para el propietario.
+
+```json
+[{ "commonDir": "<ruta-del-repositorio>/.git", "base": "main", "origin": "dxsarango/zelqio-flow",
+   "policy": { "project": [
+     { "effect": "allow", "action": "git.push", "resource": "dxsarango/zelqio-flow:refs/heads/fix/*" },
+     { "effect": "allow", "action": "pr.create", "resource": "dxsarango/zelqio-flow:refs/heads/main" } ] } }]
+```
+
+4. Que `reviewer` use un proveedor distinto del coordinador y del implementador (por ejemplo Codex coordina, OpenCode implementa, Claude revisa). Si no, la revisión no cuenta como independiente.
+5. Consumo adicional, MiMo y modelos locales apagados.
+
+**Objetivo para pegar:**
+
+```text
+fix: identify the root coordinator in the run inspector
+
+En el inspector de Runs, la ejecución raíz que coordina dice "This run has no coordinator" ("Esta ejecución no tiene coordinadora"). Debe identificarse como la coordinadora raíz, en inglés y español. Una raíz que no coordina conserva el texto actual. Cambio pequeño con su prueba; sin tocar servidor, permisos ni esquemas.
+
+1. Primera acción: zelqio_authority. Continúa solo si responde "authoritative".
+2. Delega la implementación con zelqio_delegate (role "developer", capability "implement", key "impl-1") y espera su informe.
+3. Delega la verificación (role "qa", key "qa-1"): ejecutar npm run check sobre el commit entregado.
+4. Cuando la implementación esté entregada, delega la revisión (role "reviewer", capability "review", key "rev-1") nombrando el hash completo del commit entregado, y registra el veredicto con zelqio_review.
+5. Si hay cambios pedidos, delega la corrección y vuelve a revisar el nuevo hash. No fusiones.
+6. Informa identificadores, proveedores, modelos, hash revisado, veredicto, si cuenta como independiente y el estado de la entrega.
+```
+
+**Criterios:** worktree propio desde `main`; implementación y revisión por proveedores distintos; veredicto independiente sobre el hash entregado; PR abierto sin fusionar; ningún permiso ampliado durante la ejecución. Si algo se bloquea, anotar el punto exacto y conservar ramas y worktrees. Después, retirar la concesión o la autorización remota si no se quieren mantener.

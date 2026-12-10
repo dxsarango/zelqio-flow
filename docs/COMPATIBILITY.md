@@ -65,49 +65,26 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-La aplica el propietario. Dos pasos en este orden: **Paseo 0.20.3** y después **Zelqio Flow `ba537d1`** (main tras #203, #204, #205 y #206).
+La aplica el propietario: **Zelqio Flow `6b4af6a`** (main tras #207 y #208). Paseo se queda en 0.20.3.
 
-Estado leído el 2026-12-09, sin modificar nada: Paseo 0.20.2 con daemon gestionado por la aplicación de escritorio; plugin `zelqio-flow` `running` y habilitado desde `C:\dev\zelqio-flow-live`, en HEAD desacoplado `74febc4` y sin cambios locales. La candidata exige `>=0.20.3 <0.21.0`, así que el plugin no se actualiza antes que Paseo.
+Estado leído el 2026-12-10, sin modificar nada: Paseo 0.20.3; plugin `zelqio-flow` desde `C:devzelqio-flow-live`, en HEAD desacoplado `ba537d1` y sin cambios locales.
 
-**0. Ventana segura** (si algo falla aquí, no seguir):
+**0. Ventana segura** (si algo falla, no seguir): Runs → Activas vacío y ninguna entrega Git pendiente; `paseo agent ls -g` sin agentes en ejecución; `paseo permit ls` sin permisos pendientes.
 
-- Zelqio Flow → Runs → Activas vacío (nada en cola, en ejecución ni esperando cuota) y ninguna entrega Git pendiente.
-- `paseo agent ls -g`: ningún agente en ejecución. `paseo permit ls`: sin permisos pendientes. Actualizar Paseo puede interrumpir agentes activos, también los ajenos a Zelqio.
-
-**1. Copia de seguridad y estado de partida** (PowerShell):
+**1. Copia y actualización** (PowerShell):
 
 ```powershell
-$backup = "$HOME\zelqio-backup-$(Get-Date -Format yyyyMMdd-HHmm)"
-New-Item -ItemType Directory "$backup\state", "$backup\settings" | Out-Null
-Copy-Item "$HOME\.zelqio-flow\*" "$backup\state" -Recurse
-Copy-Item "$HOME\.paseo\plugin-settings\zelqio-flow*" "$backup\settings" -Recurse
-paseo --version
-paseo plugin ls zelqio-flow
-git -C C:\dev\zelqio-flow-live rev-parse HEAD      # anotar: es el SHA de rollback
-git -C C:\dev\zelqio-flow-live status --short      # debe salir vacío
-```
-
-**2. Paseo 0.20.3:** en la aplicación de escritorio, Settings → About → **Check** ([documentación de actualizaciones](https://paseo.sh/docs/updates.md)). Después, `paseo daemon status` debe informar `daemonVersion: 0.20.3`. Si sigue en 0.20.2, cerrar y volver a abrir Paseo, sin agentes activos. Si ofreciera una 0.21 o posterior, no instalarla: la candidata la rechaza. Comprobar que `zelqio-flow` sigue `running` (`paseo plugin ls`) antes de continuar.
-
-**3. Zelqio Flow** (repetir la comprobación del paso 0):
-
-```powershell
-git -C C:\dev\zelqio-flow-live fetch origin
-git -C C:\dev\zelqio-flow-live merge-base --is-ancestor 74febc4 ba537d13de511c657cef50bbe7292cb481560aaf; $LASTEXITCODE   # 0
-git -C C:\dev\zelqio-flow-live checkout --detach ba537d13de511c657cef50bbe7292cb481560aaf
+$backup = "$HOMEzelqio-backup-$(Get-Date -Format yyyyMMdd-HHmm)"
+New-Item -ItemType Directory "$backupstate" | Out-Null
+Copy-Item "$HOME.zelqio-flow*" "$backupstate" -Recurse
+git -C C:devzelqio-flow-live status --short      # debe salir vacío
+git -C C:devzelqio-flow-live fetch origin
+git -C C:devzelqio-flow-live checkout --detach 6b4af6a5e0e733bce962df16a7942c514d9a2ff0
 paseo plugin reload zelqio-flow
 ```
 
-No hay dependencias de ejecución nuevas (solo cambia la versión del SDK de desarrollo), así que no hace falta `npm install` ni reinstalar el plugin.
+No hay dependencias nuevas ni cambios en el formato de los datos.
 
-**4. Comprobación posterior**, sin lanzar trabajo:
+**2. Comprobación**, sin lanzar trabajo: `paseo plugin ls zelqio-flow` → `running`; Runs → **New coordination** → elegir un proyecto: aparecen **Origen** y **Base** con rama, commit y distancia a la rama de integración. Cerrar con Cancelar.
 
-- `git -C C:\dev\zelqio-flow-live rev-parse HEAD` → `ba537d13de511c657cef50bbe7292cb481560aaf`.
-- `paseo plugin ls zelqio-flow` → `running`, habilitado, sin error. Si hay error: `paseo plugin logs zelqio-flow`.
-- Zelqio Flow → Runs muestra el botón **New coordination** y el historial anterior. Abrirlo y elegir un proyecto no inicia nada: debe mostrar coordinador previsto, entrega y autorizaciones. Cerrar con Cancelar.
-
-**Recuperación** (misma ventana segura):
-
-- Plugin: `git -C C:\dev\zelqio-flow-live checkout --detach <SHA anotado>` y `paseo plugin reload zelqio-flow`. `74febc4` declara `>=0.20.2 <0.21.0`, así que funciona con Paseo 0.20.3 sin bajar de versión. El formato de los datos no cambia.
-- Datos: solo si quedaran dañados, `paseo plugin disable zelqio-flow`, restaurar los archivos de `$backup` y `paseo plugin enable zelqio-flow`. Restaurar descarta lo registrado después de la copia.
-- Paseo: la documentación no describe cómo volver a una versión anterior. Si 0.20.3 diera problemas ajenos a Zelqio, se informa antes de intentar nada.
+**Recuperación:** `git -C C:devzelqio-flow-live checkout --detach ba537d13de511c657cef50bbe7292cb481560aaf` y `paseo plugin reload zelqio-flow`.
