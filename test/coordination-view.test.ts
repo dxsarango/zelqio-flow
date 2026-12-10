@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseChoice, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, offersChoice, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
+import { baseChoice, basePickFor, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
 import type { CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import { runSubmitInput, type RunRecord } from "../shared/runs";
@@ -26,29 +26,38 @@ describe("New coordination decisions", () => {
     expect(startBlocker({ ...ready, preview: { ...preview, workspace: "directory" } })).toBeNull();
   });
 
-  it("preselects the integration branch only when the open branch is missing its commits", () => {
+  it("defaults to the exact configured integration ref even when the open branch is ahead or at the same commit", () => {
     const head = "a".repeat(40), tip = "b".repeat(40);
     const base = (behind: number, ahead: number, sha = tip) => ({ directory: "/work/repo", ref: "refs/heads/old/topic", sha: head,
-      uncommitted: 0, integration: { ref: "origin/main", sha, remote: "d".repeat(16), behind, ahead } });
+      uncommitted: 0, integration: { ref: "origin/develop", sha, remote: "d".repeat(16), behind, ahead } });
     expect(branchOfRef(base(0, 0).ref)).toBe("old/topic");
     expect(baseStanding(base(0, 0, head))).toBe("current");
     expect(baseStanding(base(0, 2))).toBe("differs");
     expect(baseStanding({ ...base(0, 0), integration: null })).toBe("unknown");
-    // No known integration branch, or the open branch is that branch at that commit: there is nothing to choose.
-    expect(offersChoice({ ...base(0, 0), integration: null })).toBe(false);
-    expect(baseChoice({ ...base(0, 0, head), ref: "refs/heads/main" }, "integration")).toBe("current");
-    // Another branch at the same commit still moves on its own.
-    expect(baseChoice(base(0, 0, head), null)).toBe("current");
-    expect(chosenBase(base(0, 0, head), "integration")).toEqual({ ref: "refs/remotes/origin/main", sha: head, remote: "d".repeat(16) });
+    const sameBranch = { ...base(0, 0, head), ref: "refs/heads/develop" };
+    expect(chosenBase(sameBranch, null)).toEqual({ ref: "refs/remotes/origin/develop", sha: head, remote: "d".repeat(16) });
+    expect(chosenBase(sameBranch, "current")).toEqual({ ref: "refs/heads/develop", sha: head });
+    expect(baseChoice(base(0, 0, head), null)).toBe("integration");
     expect(baseChoice(base(6, 2), null)).toBe("integration");
-    expect(baseChoice(base(0, 2), null)).toBe("current");
+    expect(baseChoice(base(0, 2), null)).toBe("integration");
     expect(baseChoice(base(6, 2), "current")).toBe("current");
-    expect(chosenBase(base(6, 2), null)).toEqual({ ref: "refs/remotes/origin/main", sha: tip, remote: "d".repeat(16) });
+    expect(chosenBase(base(6, 2), null)).toEqual({ ref: "refs/remotes/origin/develop", sha: tip, remote: "d".repeat(16) });
     expect(chosenBase(base(6, 2), "current")).toEqual({ ref: "refs/heads/old/topic", sha: head });
     expect(baseToken(base(6, 2), null)).not.toBe(baseToken(base(6, 2), "current"));
     expect(baseToken(base(6, 2), null)).not.toBe(baseToken(base(7, 2, "c".repeat(40)), null));
     // The same ref and commit with the remote pointed elsewhere is not what was seen.
     expect(baseToken(base(6, 2), null)).not.toBe(baseToken({ ...base(6, 2), integration: { ...base(6, 2).integration, remote: "e".repeat(16) } }, null));
+  });
+
+  it("keeps explicit picks through a refresh of the same checkout and falls back to its open ref without integration", () => {
+    const base = { directory: "/work/repo", ref: "refs/heads/topic", sha: "a".repeat(40), uncommitted: 0,
+      integration: { ref: "origin/develop", sha: "b".repeat(40), remote: "d".repeat(16), behind: 1, ahead: 0 } };
+    const pick = { project: ready.project, directory: base.directory, choice: "current" as const };
+    const refreshed = { ...base, sha: "c".repeat(40) };
+    expect(chosenBase(refreshed, basePickFor(pick, ready.project, refreshed))).toEqual({ ref: base.ref, sha: refreshed.sha });
+    expect(basePickFor(pick, "/work/other", refreshed)).toBeNull();
+    expect(basePickFor(pick, ready.project, { ...refreshed, directory: "/work/trees/topic" })).toBeNull();
+    expect(chosenBase({ ...base, integration: null }, "integration")).toEqual({ ref: base.ref, sha: base.sha });
   });
 
   it("makes a request key the server accepts", () => {
