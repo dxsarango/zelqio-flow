@@ -186,7 +186,7 @@ describe("starting a managed coordination", () => {
     const asked = manager.submit({ ...request, base: { ref, sha: letter.repeat(40) } });
     if (accepted) {
       const run = await asked;
-      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/zelqio-integration/origin/main", baseSha: "b".repeat(40) });
+      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/^integration/origin/main", baseSha: "b".repeat(40) });
       expect((await manager.submit({ ...request, base: { ref, sha: "b".repeat(40) } })).id).toBe(run.id);
       // The same commit under another ref is another request.
       for (const other of ["refs/heads/main", "refs/remotes/upstream/main"]) {

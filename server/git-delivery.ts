@@ -261,6 +261,11 @@ export class GitDelivery {
     return sha.parse((await this.git(cwd, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")).trim());
   }
 
+  /** The commit of exactly this ref: `rev-parse` would fall back to another ref whose name ends the same way. */
+  private async tip(cwd: string, ref: string) {
+    return sha.parse((await this.gitLocal(cwd, "show-ref", "--verify", "--hash", "--", ref)).trim());
+  }
+
   private async checkout(path: string): Promise<Checkout> {
     const root = (await this.git(path, "rev-parse", "--show-toplevel")).trim();
     const cwd = await realpath(root);
@@ -328,7 +333,10 @@ export class GitDelivery {
     const remote = "refs/remotes/" + (workflow === "fork" ? "upstream" : "origin") + "/";
     const ref = declared ? remote + declared.base
       : (await this.gitLocal(tree.cwd, "symbolic-ref", "-q", remote + "HEAD").catch(absent)).trim();
-    const known = ref && (await this.gitLocal(tree.cwd, "rev-parse", "-q", "--verify", "--end-of-options", ref + "^{commit}").catch(absent)).trim();
+    const known = ref && await this.tip(tree.cwd, ref).catch(error => {
+      if (errorCode(error, 128)) return "";
+      throw error;
+    });
     let integration: CoordinationBase["integration"] = null;
     if (known) {
       const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
@@ -475,7 +483,7 @@ export class GitDelivery {
    * planning stops the run without leaving anything behind.
    */
   async requireBase(plan: RunGitPlan): Promise<void> {
-    const anchor = await this.revision(plan.source, anchorRef(plan.baseRef)).catch(() => null);
+    const anchor = await this.tip(plan.source, anchorRef(plan.baseRef)).catch(() => null);
     if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
   }
 
@@ -579,7 +587,7 @@ export class GitDelivery {
 
   private async commit(run: RunRecord, plan: RunGitPlan) {
     const tree = await this.managed(plan);
-    const base = await this.revision(tree.cwd, anchorRef(plan.baseRef));
+    const base = await this.tip(tree.cwd, anchorRef(plan.baseRef));
     const recorded = await this.revision(tree.cwd, plan.baseSha);
     if (!await this.ancestor(tree.cwd, recorded, base)) block("base_diverged");
     const anchor = "refs/zelqio/base/" + run.id;
@@ -937,6 +945,10 @@ export class GitDelivery {
       const target = await this.destination(tree, settings);
       if (!target) return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
         : { state: "remote_denied", sha: candidate };
+      // A base taken from the integration branch is delivered into that branch, not into whatever the grant names later.
+      const chosen = anchorRef(plan.baseRef);
+      const remote = settings.git.workflow === "fork" ? "upstream" : "origin";
+      if (chosen !== plan.baseRef && chosen !== "refs/remotes/" + remote + "/" + target.base) return block("integration_target_changed");
       const direct = settings.git.workflow === "direct";
       if (prUrl && (direct || !prUrl.startsWith("https://github.com/" + target.repository + "/pull/"))) {
         return { state: "review", sha: candidate, prUrl, reason: "delivery_settings_changed" };

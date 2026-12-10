@@ -239,10 +239,10 @@ export const localAbsolutePath = z.string().min(1).max(1024).refine(
 
 /**
  * A plan's base is persisted as a branch ref. A base taken from the integration branch keeps the exact ref it was read
- * from under this reserved name, which is never a real branch: only that ref anchors it, and an older version that does
- * not know the name blocks its delivery instead of anchoring it elsewhere.
+ * from under a name Git refuses for any ref (`^`), so no branch can collide with it: only the recorded ref anchors it,
+ * and an older version that does not know the name blocks its delivery instead of anchoring it elsewhere.
  */
-const integrationPrefix = "refs/heads/zelqio-integration/";
+const integrationPrefix = "refs/heads/^integration/";
 export const recordedBaseRef = (ref: string): string => ref.startsWith("refs/remotes/") ? integrationPrefix + ref.slice("refs/remotes/".length) : ref;
 export const anchorRef = (baseRef: string): string => baseRef.startsWith(integrationPrefix) ? "refs/remotes/" + baseRef.slice(integrationPrefix.length) : baseRef;
 
@@ -251,7 +251,8 @@ export const anchorRef = (baseRef: string): string => baseRef.startsWith(integra
  * refused before anything is stored.
  */
 export const expectedBase = z.strictObject({
-  ref: z.string().max(300),
+  // Room for the longest integration branch a reading can show (300) behind `refs/remotes/`.
+  ref: z.string().max(320),
   sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
 });
 
