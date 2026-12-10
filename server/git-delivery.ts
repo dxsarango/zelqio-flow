@@ -479,7 +479,7 @@ export class GitDelivery {
 
   /**
    * Whether the base branch still contains the base commit. A base taken from the integration branch is recorded under
-   * that branch's name, which the local branch may lag or lack, so its remote-tracking refs count too.
+   * that branch's name, which the local branch may lag or lack, so the refs last fetched for it count too.
    */
   private async anchored(cwd: string, plan: Pick<RunGitPlan, "baseRef" | "baseSha">): Promise<boolean> {
     const name = plan.baseRef.replace(/^refs\/heads\//, "");
