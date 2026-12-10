@@ -247,6 +247,8 @@ export const integrationBaseRef = (ref: string, remote: string): string => integ
 export const anchorRef = (baseRef: string): string => baseRef.startsWith(integrationPrefix)
   ? "refs/remotes/" + baseRef.slice(baseRef.indexOf("/", integrationPrefix.length) + 1) : baseRef;
 
+export const remoteDigest = z.string().regex(/^[a-f0-9]{16}$/);
+
 /**
  * The base a coordination's caller was shown; null when it was shown no Git base. The run starts from exactly it, or is
  * refused before anything is stored.
@@ -255,7 +257,12 @@ export const expectedBase = z.strictObject({
   // Room for the longest integration branch a reading can show (300) behind `refs/remotes/`.
   ref: z.string().max(320),
   sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  /** For an integration branch: where its remote pointed when it was shown. */
+  remote: remoteDigest.optional(),
 });
+/** The `baseRef` a plan records for a shown base. */
+export const recordedBaseRef = (base: z.infer<typeof expectedBase>): string =>
+  base.remote ? integrationBaseRef(base.ref.replace(/^refs\/remotes\//, ""), base.remote) : base.ref;
 
 export const runSubmitInput = z.strictObject({
   prompt: z.string().trim().min(1).max(20_000),

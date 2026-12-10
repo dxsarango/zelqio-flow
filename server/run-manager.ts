@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
-import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState, anchorRef } from "../shared/runs";
+import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState, recordedBaseRef } from "../shared/runs";
 import { deriveSessionState, type SessionState } from "../shared/session-state";
 import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } from "../shared/scoped-settings";
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
@@ -295,12 +295,12 @@ export class RunManager {
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
    */
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string } | null } & SessionOverride): Promise<RunRecord> {
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string; remote?: string } | null } & SessionOverride): Promise<RunRecord> {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
       const startsFrom = (plan: RunRecord["gitPlan"]) => input.base === null ? !plan
-        : !!plan && anchorRef(plan.baseRef) === input.base!.ref && plan.baseSha === input.base!.sha;
+        : plan?.baseRef === recordedBaseRef(input.base!) && plan.baseSha === input.base!.sha;
       if (input.key) {
         const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
         if (existing) {
@@ -321,14 +321,13 @@ export class RunManager {
         let readable = true;
         let gitPlan = this.deps.git && this.deps.port.createWorktree
           ? await this.deps.git.plan(run.cwd, run).catch(() => { readable = false; return undefined; }) : undefined;
-        if (gitPlan && input.base?.ref.startsWith("refs/remotes/")) {
+        if (gitPlan && input.base?.remote) {
           // The integration branch is whatever the server reads now, never a ref the caller names.
           const settings = await this.deps.readSettings();
           const workflow = settings && resolveSettings(settings, { project: run.projectKey ?? run.cwd }).values.workflow;
           const found = workflow ? (await this.deps.git!.describeBase(run.cwd, workflow).catch(() => null))?.integration : null;
-          if (found && input.base.ref === "refs/remotes/" + found.ref && input.base.sha === found.sha) {
-            const baseRef = await this.deps.git!.integrationBase(run.cwd, found.ref).catch(() => null);
-            if (baseRef) gitPlan = { ...gitPlan, baseRef, baseSha: found.sha };
+          if (found && input.base.ref === "refs/remotes/" + found.ref && input.base.sha === found.sha && input.base.remote === found.remote) {
+            gitPlan = { ...gitPlan, baseRef: recordedBaseRef(input.base), baseSha: found.sha };
           }
         }
         if (!readable || !startsFrom(gitPlan)) {

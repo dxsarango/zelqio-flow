@@ -29,7 +29,7 @@ describe("New coordination decisions", () => {
   it("preselects the integration branch only when the open branch is missing its commits", () => {
     const head = "a".repeat(40), tip = "b".repeat(40);
     const base = (behind: number, ahead: number, sha = tip) => ({ directory: "/work/repo", ref: "refs/heads/old/topic", sha: head,
-      uncommitted: 0, integration: { ref: "origin/main", sha, behind, ahead } });
+      uncommitted: 0, integration: { ref: "origin/main", sha, remote: "d".repeat(16), behind, ahead } });
     expect(branchOfRef(base(0, 0).ref)).toBe("old/topic");
     expect(baseStanding(base(0, 0, head))).toBe("current");
     expect(baseStanding(base(0, 2))).toBe("differs");
@@ -39,14 +39,16 @@ describe("New coordination decisions", () => {
     expect(baseChoice({ ...base(0, 0, head), ref: "refs/heads/main" }, "integration")).toBe("current");
     // Another branch at the same commit still moves on its own.
     expect(baseChoice(base(0, 0, head), null)).toBe("current");
-    expect(chosenBase(base(0, 0, head), "integration")).toEqual({ ref: "refs/remotes/origin/main", sha: head });
+    expect(chosenBase(base(0, 0, head), "integration")).toEqual({ ref: "refs/remotes/origin/main", sha: head, remote: "d".repeat(16) });
     expect(baseChoice(base(6, 2), null)).toBe("integration");
     expect(baseChoice(base(0, 2), null)).toBe("current");
     expect(baseChoice(base(6, 2), "current")).toBe("current");
-    expect(chosenBase(base(6, 2), null)).toEqual({ ref: "refs/remotes/origin/main", sha: tip });
+    expect(chosenBase(base(6, 2), null)).toEqual({ ref: "refs/remotes/origin/main", sha: tip, remote: "d".repeat(16) });
     expect(chosenBase(base(6, 2), "current")).toEqual({ ref: "refs/heads/old/topic", sha: head });
     expect(baseToken(base(6, 2), null)).not.toBe(baseToken(base(6, 2), "current"));
     expect(baseToken(base(6, 2), null)).not.toBe(baseToken(base(7, 2, "c".repeat(40)), null));
+    // The same ref and commit with the remote pointed elsewhere is not what was seen.
+    expect(baseToken(base(6, 2), null)).not.toBe(baseToken({ ...base(6, 2), integration: { ...base(6, 2).integration, remote: "e".repeat(16) } }, null));
   });
 
   it("makes a request key the server accepts", () => {

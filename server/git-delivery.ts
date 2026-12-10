@@ -109,6 +109,7 @@ const errorCode = (error: unknown, code: number | string) =>
   error instanceof GitCommandError ? error.code === code : (error as NodeJS.ErrnoException)?.code === code;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const branchRef = (branch: string) => "refs/heads/" + branch;
+const urlDigest = (url: string) => digest(url).slice(0, 16);
 const nul = (value: string) => value.split("\0").filter(Boolean);
 const canonical = (path: string) => process.platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path;
 const samePath = (a: string, b: string) => canonical(a) === canonical(b);
@@ -185,6 +186,8 @@ interface Destination {
   origin: string;
   repository: string;
   base: string;
+  /** What a plan taken from this destination's integration branch records, from the very URL read here. */
+  integration: string;
   local: boolean;
   grant: ProjectGrant;
 }
@@ -316,12 +319,6 @@ export class GitDelivery {
       branch: type + "/" + (slug || "task") + "-" + run.id.replace(/^run-/, "") };
   }
 
-  /** The base recorded for an integration branch (`origin/main`), tied to where that remote points now. */
-  async integrationBase(cwd: string, ref: string): Promise<string> {
-    const url = (await this.gitLocal(cwd, "remote", "get-url", "--all", ref.slice(0, ref.indexOf("/")))).trim();
-    return integrationBaseRef(ref, digest(url).slice(0, 16));
-  }
-
   /**
    * What `plan` would start from in this checkout, and how that compares with the branch the project integrates into, as
    * last fetched: on the remote delivery would target (`upstream` for a fork, else `origin`), the base of the delivery
@@ -336,7 +333,8 @@ export class GitDelivery {
       if (errorCode(error, 1)) return "";
       throw error;
     };
-    const remote = "refs/remotes/" + (workflow === "fork" ? "upstream" : "origin") + "/";
+    const name = workflow === "fork" ? "upstream" : "origin";
+    const remote = "refs/remotes/" + name + "/";
     const ref = declared ? remote + declared.base
       : (await this.gitLocal(tree.cwd, "symbolic-ref", "-q", remote + "HEAD").catch(absent)).trim();
     // A remote HEAD pointing outside that remote's refs is not an integration branch.
@@ -345,9 +343,10 @@ export class GitDelivery {
       throw error;
     });
     let integration: CoordinationBase["integration"] = null;
-    if (known) {
+    const url = known && (await this.gitLocal(tree.cwd, "remote", "get-url", "--all", name).catch(() => "")).trim();
+    if (known && url) {
       const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
-      integration = { ref: ref.replace(/^refs\/remotes\//, ""), sha: known, ahead: ahead!, behind: behind! };
+      integration = { ref: ref.replace(/^refs\/remotes\//, ""), sha: known, remote: urlDigest(url), ahead: ahead!, behind: behind! };
     }
     return { ref: tree.ref, sha: tree.head, directory: tree.cwd, uncommitted: tree.tracked.length + tree.untracked.length, integration };
   }
@@ -656,13 +655,16 @@ export class GitDelivery {
     const origin = githubRemote(url);
     if (!origin && settings.git.workflow === "direct" && grant.localDirect && isAbsolute(url) && samePath(url, grant.origin) &&
         samePath(await realpath(url), url) && (await this.git(url, "rev-parse", "--is-bare-repository")).trim() === "true") {
-      return { url, origin: "local", repository: "local", base: grant.base, local: true, grant };
+      return { url, origin: "local", repository: "local", base: grant.base, integration: integrationBaseRef("origin/" + grant.base, urlDigest(url)), local: true, grant };
     }
     if (!origin || origin !== grant.origin.toLowerCase()) return block("remote_changed");
-    if (settings.git.workflow !== "fork") return { url, origin, repository: origin, base: grant.base, local: false, grant };
-    const upstream = githubRemote(await readRemote("upstream"));
+    if (settings.git.workflow !== "fork") {
+      return { url, origin, repository: origin, base: grant.base, integration: integrationBaseRef("origin/" + grant.base, urlDigest(url)), local: false, grant };
+    }
+    const upstreamUrl = await readRemote("upstream");
+    const upstream = githubRemote(upstreamUrl);
     if (!upstream || upstream !== grant.upstream?.toLowerCase() || upstream === origin) return block("fork_unverified");
-    return { url, origin, repository: upstream, base: grant.base, local: false, grant };
+    return { url, origin, repository: upstream, base: grant.base, integration: integrationBaseRef("upstream/" + grant.base, urlDigest(upstreamUrl)), local: false, grant };
   }
 
   private resource(destination: Destination, action: ActionId, branch: string) {
@@ -953,10 +955,7 @@ export class GitDelivery {
       if (!target) return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
         : { state: "remote_denied", sha: candidate };
       // A base taken from the integration branch is delivered into that branch, not into whatever the grant names later.
-      if (anchorRef(plan.baseRef) !== plan.baseRef) {
-        const remote = settings.git.workflow === "fork" ? "upstream" : "origin";
-        if (await this.integrationBase(cwd, remote + "/" + target.base) !== plan.baseRef) return block("integration_target_changed");
-      }
+      if (anchorRef(plan.baseRef) !== plan.baseRef && plan.baseRef !== target.integration) return block("integration_target_changed");
       const direct = settings.git.workflow === "direct";
       if (prUrl && (direct || !prUrl.startsWith("https://github.com/" + target.repository + "/pull/"))) {
         return { state: "review", sha: candidate, prUrl, reason: "delivery_settings_changed" };

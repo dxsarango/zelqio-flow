@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runRecord, type RunRecord } from "../shared/runs";
+import { integrationBaseRef, runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
 import { DeliveryBlocked, GitDelivery } from "../server/git-delivery";
 import { runGitCommand, type GitRunner } from "../server/git-runner";
@@ -32,6 +32,12 @@ const policyRun = (run: RunRecord, files: string[]): RunRecord => ({
     files, proposedAt: 1, decidedAt: 1, expiresAt: 1 + 30 * 60_000, decidedBy: "policy", policyId: "window-1",
   },
 });
+
+/** The base a start from the integration branch records. */
+async function integrationBase(delivery: GitDelivery, source: string) {
+  const found = (await delivery.describeBase(source, "pull_request")).integration!;
+  return integrationBaseRef(found.ref, found.remote);
+}
 
 async function worktree(delivery: GitDelivery, root: string, run: RunRecord) {
   const plan = (await delivery.plan(run.cwd, run))!;
@@ -106,6 +112,9 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     // A fork integrates into upstream: without that ref there is nothing to compare with, never origin in its place.
     expect((await delivery.describeBase(source, "fork")).integration).toBeNull();
     await git(source, "update-ref", "refs/remotes/upstream/develop", head);
+    // A tracking ref left behind by a remote that is not configured is not offered.
+    expect((await delivery.describeBase(source, "fork")).integration).toBeNull();
+    await git(source, "remote", "add", "upstream", "https://github.com/fixture/upstream.git");
     expect((await delivery.describeBase(source, "fork")).integration).toMatchObject({ ref: "upstream/develop", behind: 0, ahead: 0 });
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/develop" });
   });
@@ -124,7 +133,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/main", sha: tip, behind: 1 });
 
     const task_ = task("integration", source);
-    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await delivery.integrationBase(source, "origin/main"), baseSha: tip };
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await integrationBase(delivery, source), baseSha: tip };
     await expect(delivery.requireBase(plan)).resolves.toBeUndefined();
     const cwd = join(root, "integration");
     await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
@@ -160,7 +169,8 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
   it("delivers an integration base only into the branch that was chosen", async () => {
     const { root, source, remote, delivery, authorize, state } = await fixture();
     const task_ = task("chosen", source);
-    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await delivery.integrationBase(source, "origin/main") };
+    await git(source, "remote", "set-head", "origin", "main");
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await integrationBase(delivery, source) };
     const cwd = join(root, "chosen");
     await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
     const run = { ...task_, gitPlan: await delivery.attach(plan, cwd, "chosen") };

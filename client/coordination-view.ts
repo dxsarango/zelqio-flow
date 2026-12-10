@@ -55,9 +55,9 @@ export function baseChoice(base: CoordinationBase, picked: BaseChoice | null): B
 }
 
 /** The base sent with the request: exactly the branch and commit on screen. */
-export function chosenBase(base: CoordinationBase, picked: BaseChoice | null): { ref: string; sha: string } {
+export function chosenBase(base: CoordinationBase, picked: BaseChoice | null): { ref: string; sha: string; remote?: string } {
   return baseChoice(base, picked) === "integration"
-    ? { ref: "refs/remotes/" + base.integration!.ref, sha: base.integration!.sha }
+    ? { ref: "refs/remotes/" + base.integration!.ref, sha: base.integration!.sha, remote: base.integration!.remote }
     : { ref: base.ref, sha: base.sha };
 }
 
