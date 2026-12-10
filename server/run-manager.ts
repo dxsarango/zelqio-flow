@@ -1241,6 +1241,17 @@ export class RunManager {
       : undefined;
     const attempt = retry ? run.attempts : run.attempts + 1;
     const key = `${run.id}-a${attempt}`;
+    // Asked before the creation is recorded or requested. A recovery skips it: its creation already passed this, and Paseo
+    // may hold the worktree under the key.
+    if (!retry && run.gitPlan && !run.gitPlan.cwd) {
+      try {
+        await this.deps.git!.requireBase(run.gitPlan);
+      } catch {
+        await this.save(this.note({ ...run, status: "failed", pending: null, delivery: { state: "blocked", reason: "base_diverged" },
+          error: "The base branch was removed or rewritten before the run started." }, "failed"));
+        return true;
+      }
+    }
     const reserved = await this.deps.attempts.reserve({ key, task: run.id, attempt, maxConcurrent: this.maxConcurrent + 8 });
     if (reserved.status === "blocked") {
       await this.save(this.note({ ...run, status: "failed", error: `Could not reserve the attempt (${reserved.reason}).` }, "failed"));
@@ -1262,8 +1273,6 @@ export class RunManager {
     try {
       if (working.gitPlan && !working.gitPlan.cwd) {
         const plan = working.gitPlan;
-        // On a recovery Paseo may already hold the worktree under this key: ask for it again instead of losing it.
-        if (!retry) await this.deps.git!.requireBase(plan);
         const native = await this.deps.port.createWorktree!({ ...plan, key: run.id });
         const attached = await this.deps.git!.attach(plan, native.cwd, native.workspaceId);
         working = { ...working, gitPlan: attached };

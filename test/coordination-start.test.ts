@@ -144,6 +144,17 @@ describe("starting a managed coordination", () => {
     expect(seen).toEqual(["fork"]);
   });
 
+  it("records and requests nothing when the base branch is gone before the start", async () => {
+    const previous = git.requireBase;
+    git.requireBase = async () => { throw new Error("base_diverged"); };
+    const run = await build().submit({ ...request, base: { ref: plan.baseRef, sha: SHA } });
+    git.requireBase = previous;
+    expect(run).toMatchObject({ status: "failed", delivery: { state: "blocked", reason: "base_diverged" } });
+    expect(run.pending).toBeNull();
+    expect(port.worktrees).toBe(0);
+    expect(port.created).toHaveLength(0);
+  });
+
   it("recovers a requested worktree after a restart even if the base branch is gone by then", async () => {
     const manager = build();
     const create = port.createWorktree.bind(port);
