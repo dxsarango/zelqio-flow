@@ -4,10 +4,10 @@ El propietario aprobó las cinco, con las condiciones que figuran bajo cada una.
 
 | Propuesta | Estado |
 |---|---|
-| A. Selector de base | Integrada (#211); probada de forma aislada, sin comprobar en la interfaz real |
-| B. Iniciar desde el workspace | Pendiente |
-| C. Active / Attention / History | Pendiente |
-| D. Reconocer frente a resolver | Pendiente |
+| A. Selector de base | Integrada (#211); comprobada en el cliente web contra un Paseo aislado |
+| B. Iniciar desde el workspace | Integrada (#213); comprobada en el cliente web contra un Paseo aislado |
+| C. Active / Attention / History | Pendiente; plan abajo |
+| D. Reconocer frente a resolver | Pendiente; plan abajo |
 | E. Revisión de permisos en Codex | Integrada (#210); probada de forma aislada |
 
 ## A. Selector de base en New coordination
@@ -84,3 +84,10 @@ Defecto comprobado (`docs/evidence/S11-T10-managed-coordination.md` §13): con �
 Cambio: en `nativeReviewMode` preferir `auto-review` y después `auto`. Claude sigue usando `auto`. **Efecto:** los agentes de Codex que escriben en su worktree preguntarán menos, porque su revisor automático resolverá los avisos rutinarios. Requiere tu aprobación por ser un cambio de permisos.
 
 Condiciones: solo agentes gestionados que escriben en su worktree; respeta la opción existente, el sandbox y las políticas; no cambia la configuración global de Codex ni sesiones existentes; sin acceso total ni aceptación indiscriminada. El revisor automático puede consumir cuota del plan.
+
+## Plan para C y D (siguiente ciclo)
+
+Dos PR, partiendo de `main`:
+
+1. **Clasificador (C).** `client/run-attention.ts` pasa a devolver, por ejecución, `active` (abierta) y `attention` (pide intervención o es una incidencia sin reconocer), que no se excluyen; Historial es lo terminado sin ninguna de las dos. `runs-view`, `overview-view`, `agents-view` y `agent-topology` usan solo eso. Desaparece el corte de siete días. Los contadores indican que una ejecución activa con atención cuenta en ambas.
+2. **Reconocer y resolver (D).** Almacén propio `acknowledgements.json` (versionado, fuera del esquema de runs: la versión anterior lo ignora). Cada entrada: identificador del run y huella de la incidencia (estado, motivo de entrega y resultado); si la huella cambia, vuelve a Atención. Una RPC para reconocer y su lectura en las vistas. No se reconoce lo que tenga permisos activos, operaciones Git pendientes, autorizaciones propuestas o trabajo retenido sin resolver. Resuelta solo cuando la entrega que Zelqio ya observa queda `merged`, `integrated` o `direct`, con su SHA o PR. Revisión independiente por la mutación persistente.

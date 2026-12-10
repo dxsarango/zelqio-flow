@@ -65,7 +65,7 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-La aplica el propietario: **Zelqio Flow `2e1787a`** (main tras #208, #210 y #211). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior: la publicada con #209 tenía las rutas mal escritas.
+La aplica el propietario: **Zelqio Flow `6037a58`** (main tras #208, #210, #211 y #213). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior: la publicada con #209 tenía las rutas mal escritas.
 
 Estado leído el 2026-12-10, sin modificar nada: Paseo 0.20.3; plugin `zelqio-flow` desde `C:\dev\zelqio-flow-live`, en HEAD desacoplado `ba537d1` y sin cambios locales.
 
@@ -79,7 +79,7 @@ New-Item -ItemType Directory "$backup\state" | Out-Null
 Copy-Item "$HOME\.zelqio-flow*" "$backup\state" -Recurse
 git -C C:\dev\zelqio-flow-live status --short      # debe salir vacío
 git -C C:\dev\zelqio-flow-live fetch origin
-git -C C:\dev\zelqio-flow-live checkout --detach 2e1787a1567d6cc7160d76c20947a6741a22e099
+git -C C:\dev\zelqio-flow-live checkout --detach 6037a58f7d48bbd8bdb8d53a4b8450f06c49dfcc
 git -C C:\dev\zelqio-flow-live rev-parse HEAD      # debe coincidir con el SHA anterior
 paseo plugin reload zelqio-flow
 ```
@@ -90,6 +90,7 @@ No hay dependencias nuevas ni campos nuevos en los datos. Tu checkout de desarro
 
 - `paseo plugin ls zelqio-flow` → `running`.
 - Runs → **New coordination** → proyecto: aparecen **Origen** y **Base**; si la rama abierta no coincide con la integración, se puede elegir entre ambas. Cerrar con Cancelar.
+- En un workspace aparece el botón **Coordinar aquí** (en pantallas estrechas, dentro del menú «···»); abrirlo y cerrar con Cancelar.
 - Con «Revisión de permisos del proveedor» activada y Codex como coordinador, el panel anuncia revisión automática de permisos.
 
 **Recuperación:**
