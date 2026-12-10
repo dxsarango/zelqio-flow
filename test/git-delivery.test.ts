@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { integrationBaseRef, runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
+import { GitOperationJournal } from "../server/git-operation-journal";
 import { DeliveryBlocked, GitDelivery } from "../server/git-delivery";
 import { runGitCommand, type GitRunner } from "../server/git-runner";
 
@@ -805,7 +806,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
   });
 
   it("integrates independent children serially and preserves a conflicting child branch", async () => {
-    const { root, source, delivery } = await fixture();
+    const { root, source, state, delivery } = await fixture();
     const parent = await worktree(delivery, root, task("parent", source));
     const cwd = parent.gitPlan.cwd!;
     const children = await Promise.all(["first", "second", "third"].map(id => worktree(delivery, root, task(id, cwd, parent.id))));
@@ -818,6 +819,17 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect(await delivery.integrate(first, parent)).toMatchObject({ state: "integrated" });
     expect(await delivery.integrate(second, parent)).toMatchObject({ state: "integrated" });
     const before = await git(cwd, "rev-parse", "HEAD");
+    // A fast-forward leaves the task's own commit; a later task leaves a merge commit that is neither task's delivery.
+    expect(await delivery.integratedHead(first.id)).toBe(first.delivery.sha);
+    expect(await delivery.integratedHead(second.id)).toBe(before);
+    expect(before).not.toBe(second.delivery.sha);
+    // A planned, pending or aborted integration reports no head: only a confirmed one does.
+    expect(await delivery.integratedHead(third.id)).toBeNull();
+    const journal = new GitOperationJournal(state);
+    await journal.recordIntent({ id: third.id + "-integrate", repository: "planned", targetRef: "refs/heads/planned", previousSha: before, expectedSha: third.delivery.sha! });
+    expect(await delivery.integratedHead(third.id)).toBeNull();
+    await journal.abort(third.id + "-integrate");
+    expect(await delivery.integratedHead(third.id)).toBeNull();
     expect(await delivery.integrate(third, parent)).toMatchObject({ state: "blocked", reason: "integration_conflict" });
     expect(await git(cwd, "rev-parse", "HEAD")).toBe(before);
     expect(await readFile(join(cwd, "README.md"), "utf8")).toBe("first\n");
