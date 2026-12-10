@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { ZelqioError } from "../shared/errors";
 import type { ProviderCatalogData } from "../shared/providers";
 import type { RolesConfig } from "../shared/roles";
-import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState, recordedBaseRef } from "../shared/runs";
+import { runsState, type RunReview, type RunGitPlan, type RunLocalAuthorization, type RunRecord, type RunsState, anchorRef } from "../shared/runs";
 import { deriveSessionState, type SessionState } from "../shared/session-state";
 import { normalizeProjectKey, recordedValues, resolveSettings, settingsForRun } from "../shared/scoped-settings";
 import { modelFundingOf, type SessionOverride, type ZelqioSettings } from "../shared/settings";
@@ -300,7 +300,7 @@ export class RunManager {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
       const startsFrom = (plan: RunRecord["gitPlan"]) => input.base === null ? !plan
-        : plan?.baseRef === recordedBaseRef(input.base!.ref) && plan.baseSha === input.base!.sha;
+        : !!plan && anchorRef(plan.baseRef) === input.base!.ref && plan.baseSha === input.base!.sha;
       if (input.key) {
         const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
         if (existing) {
@@ -327,7 +327,8 @@ export class RunManager {
           const workflow = settings && resolveSettings(settings, { project: run.projectKey ?? run.cwd }).values.workflow;
           const found = workflow ? (await this.deps.git!.describeBase(run.cwd, workflow).catch(() => null))?.integration : null;
           if (found && input.base.ref === "refs/remotes/" + found.ref && input.base.sha === found.sha) {
-            gitPlan = { ...gitPlan, baseRef: recordedBaseRef(input.base.ref), baseSha: found.sha };
+            const baseRef = await this.deps.git!.integrationBase(run.cwd, found.ref).catch(() => null);
+            if (baseRef) gitPlan = { ...gitPlan, baseRef, baseSha: found.sha };
           }
         }
         if (!readable || !startsFrom(gitPlan)) {

@@ -58,6 +58,7 @@ describe("starting a managed coordination", () => {
     requireBase: async () => undefined,
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
     describeBase: async () => ({ directory: WORK, ref: plan.baseRef, sha: SHA, uncommitted: 0, integration: null }),
+    integrationBase: async (_cwd: string, ref: string) => `refs/heads/^integration/id/${ref}`,
     deliver: async () => ({ state: "no_changes" as const, sha: SHA }),
     retire: async () => false,
   } as unknown as GitDelivery;
@@ -186,7 +187,7 @@ describe("starting a managed coordination", () => {
     const asked = manager.submit({ ...request, base: { ref, sha: letter.repeat(40) } });
     if (accepted) {
       const run = await asked;
-      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/^integration/origin/main", baseSha: "b".repeat(40) });
+      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/^integration/id/origin/main", baseSha: "b".repeat(40) });
       expect((await manager.submit({ ...request, base: { ref, sha: "b".repeat(40) } })).id).toBe(run.id);
       // The same commit under another ref is another request.
       for (const other of ["refs/heads/main", "refs/remotes/upstream/main"]) {

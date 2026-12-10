@@ -124,7 +124,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/main", sha: tip, behind: 1 });
 
     const task_ = task("integration", source);
-    const plan = { ...(await delivery.plan(source, task_))!, baseRef: "refs/heads/^integration/origin/main", baseSha: tip };
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await delivery.integrationBase(source, "origin/main"), baseSha: tip };
     await expect(delivery.requireBase(plan)).resolves.toBeUndefined();
     const cwd = join(root, "integration");
     await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
@@ -152,12 +152,15 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     await git(source, "update-ref", "refs/heads/refs/remotes/origin/main", tip);
     await expect(delivery.requireBase(plan)).rejects.toThrow("base_diverged");
     expect((await delivery.describeBase(source, "pull_request")).integration).toBeNull();
+    // Nor is a remote HEAD that points at a local branch an integration branch.
+    await git(source, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main");
+    expect((await delivery.describeBase(source, "pull_request")).integration).toBeNull();
   });
 
   it("delivers an integration base only into the branch that was chosen", async () => {
     const { root, source, remote, delivery, authorize, state } = await fixture();
     const task_ = task("chosen", source);
-    const plan = { ...(await delivery.plan(source, task_))!, baseRef: "refs/heads/^integration/origin/main" };
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: await delivery.integrationBase(source, "origin/main") };
     const cwd = join(root, "chosen");
     await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
     const run = { ...task_, gitPlan: await delivery.attach(plan, cwd, "chosen") };
@@ -172,6 +175,16 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     const direct = { git: { workflow: "direct" as const }, mode: "auto_merge" as const, remoteAuthorization: "per_project" as const };
     expect(await delivery.deliver(run, direct)).toMatchObject({ state: "blocked", reason: "integration_target_changed" });
     expect(await git(remote, "rev-parse", "release")).toBe(plan.baseSha);
+    // The remote is repointed to another repository holding the same commit, and the grant follows it.
+    const other = join(root, "other.git");
+    await git(root, "clone", "--bare", remote, other);
+    const elsewhere = await realpath(other);
+    await git(source, "remote", "set-url", "origin", elsewhere);
+    await writeFile(join(state, "git-projects.json"), JSON.stringify([{ ...grants[0], origin: elsewhere,
+      policy: { project: [{ effect: "allow", action: "git.push", resource: elsewhere + ":refs/heads/main" }] } }]));
+    expect(await delivery.deliver(run, direct)).toMatchObject({ state: "blocked", reason: "integration_target_changed" });
+    expect(await git(other, "rev-parse", "main")).toBe(plan.baseSha);
+    await git(source, "remote", "set-url", "origin", remote);
     await authorize();
     expect((await delivery.deliver(run, direct)).state).toBe("direct");
   });

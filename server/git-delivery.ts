@@ -6,7 +6,7 @@ import type { CoordinationBase } from "../shared/coordination";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
 import type { RunAdoption, RunDelivery, RunGitPlan, RunRecord } from "../shared/runs";
-import { anchorRef } from "../shared/runs";
+import { anchorRef, integrationBaseRef } from "../shared/runs";
 import type { ZelqioSettings } from "../shared/settings";
 import { evaluateDeliveryDecision } from "./delivery-decision";
 import type { ApprovalRequests } from "./approval-requests";
@@ -316,6 +316,12 @@ export class GitDelivery {
       branch: type + "/" + (slug || "task") + "-" + run.id.replace(/^run-/, "") };
   }
 
+  /** The base recorded for an integration branch (`origin/main`), tied to where that remote points now. */
+  async integrationBase(cwd: string, ref: string): Promise<string> {
+    const url = (await this.gitLocal(cwd, "remote", "get-url", "--all", ref.slice(0, ref.indexOf("/")))).trim();
+    return integrationBaseRef(ref, digest(url).slice(0, 16));
+  }
+
   /**
    * What `plan` would start from in this checkout, and how that compares with the branch the project integrates into, as
    * last fetched: on the remote delivery would target (`upstream` for a fork, else `origin`), the base of the delivery
@@ -333,7 +339,8 @@ export class GitDelivery {
     const remote = "refs/remotes/" + (workflow === "fork" ? "upstream" : "origin") + "/";
     const ref = declared ? remote + declared.base
       : (await this.gitLocal(tree.cwd, "symbolic-ref", "-q", remote + "HEAD").catch(absent)).trim();
-    const known = ref && await this.tip(tree.cwd, ref).catch(error => {
+    // A remote HEAD pointing outside that remote's refs is not an integration branch.
+    const known = ref.startsWith(remote) && await this.tip(tree.cwd, ref).catch(error => {
       if (errorCode(error, 128)) return "";
       throw error;
     });
@@ -946,9 +953,10 @@ export class GitDelivery {
       if (!target) return prUrl ? { state: "review", sha: candidate, prUrl, reason: "remote_access_denied", approval: run.delivery?.approval }
         : { state: "remote_denied", sha: candidate };
       // A base taken from the integration branch is delivered into that branch, not into whatever the grant names later.
-      const chosen = anchorRef(plan.baseRef);
-      const remote = settings.git.workflow === "fork" ? "upstream" : "origin";
-      if (chosen !== plan.baseRef && chosen !== "refs/remotes/" + remote + "/" + target.base) return block("integration_target_changed");
+      if (anchorRef(plan.baseRef) !== plan.baseRef) {
+        const remote = settings.git.workflow === "fork" ? "upstream" : "origin";
+        if (await this.integrationBase(cwd, remote + "/" + target.base) !== plan.baseRef) return block("integration_target_changed");
+      }
       const direct = settings.git.workflow === "direct";
       if (prUrl && (direct || !prUrl.startsWith("https://github.com/" + target.repository + "/pull/"))) {
         return { state: "review", sha: candidate, prUrl, reason: "delivery_settings_changed" };

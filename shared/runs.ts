@@ -239,12 +239,13 @@ export const localAbsolutePath = z.string().min(1).max(1024).refine(
 
 /**
  * A plan's base is persisted as a branch ref. A base taken from the integration branch keeps the exact ref it was read
- * from under a name Git refuses for any ref (`^`), so no branch can collide with it: only the recorded ref anchors it,
- * and an older version that does not know the name blocks its delivery instead of anchoring it elsewhere.
+ * from, and a digest of where that remote pointed, under a name Git refuses for any ref (`^`), so no branch can collide
+ * with it: only the recorded ref anchors it, and an older version that does not know the name blocks its delivery.
  */
 const integrationPrefix = "refs/heads/^integration/";
-export const recordedBaseRef = (ref: string): string => ref.startsWith("refs/remotes/") ? integrationPrefix + ref.slice("refs/remotes/".length) : ref;
-export const anchorRef = (baseRef: string): string => baseRef.startsWith(integrationPrefix) ? "refs/remotes/" + baseRef.slice(integrationPrefix.length) : baseRef;
+export const integrationBaseRef = (ref: string, remote: string): string => integrationPrefix + remote + "/" + ref;
+export const anchorRef = (baseRef: string): string => baseRef.startsWith(integrationPrefix)
+  ? "refs/remotes/" + baseRef.slice(baseRef.indexOf("/", integrationPrefix.length) + 1) : baseRef;
 
 /**
  * The base a coordination's caller was shown; null when it was shown no Git base. The run starts from exactly it, or is
