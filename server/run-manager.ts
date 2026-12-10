@@ -341,7 +341,7 @@ export class RunManager {
       try {
         if (await this.deps.git.plan(cwd, draft)) {
           workspace = "worktree";
-          base = await this.deps.git.describeBase(cwd, ctx.settings.git.workflow);
+          base = await this.deps.git.describeBase(cwd, resolution.values.workflow);
         }
       } catch {
         workspace = "blocked";
@@ -1262,6 +1262,7 @@ export class RunManager {
     try {
       if (working.gitPlan && !working.gitPlan.cwd) {
         const plan = working.gitPlan;
+        await this.deps.git!.requireBase(plan);
         const native = await this.deps.port.createWorktree!({ ...plan, key: run.id });
         const attached = await this.deps.git!.attach(plan, native.cwd, native.workspaceId);
         working = { ...working, gitPlan: attached };

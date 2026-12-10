@@ -110,15 +110,14 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/develop" });
   });
 
-  it("stops before any work when the base branch is gone by the time the worktree exists", async () => {
-    const { root, source, delivery } = await fixture();
+  it("asks for the base branch before a worktree is created", async () => {
+    const { source, delivery } = await fixture();
     await git(source, "switch", "-c", "short/lived");
     const plan = (await delivery.plan(source, task("pinned", source)))!;
+    await expect(delivery.requireBase(plan)).resolves.toBeUndefined();
     await git(source, "switch", "main");
     await git(source, "branch", "-D", "short/lived");
-    const cwd = join(root, "pinned");
-    await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
-    await expect(delivery.attach(plan, cwd, "pinned")).rejects.toThrow("base_diverged");
+    await expect(delivery.requireBase(plan)).rejects.toThrow("base_diverged");
   });
 
   it("commits and retires a local run while preserving its branch and original checkout", async () => {

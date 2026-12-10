@@ -275,7 +275,7 @@ export class GitDelivery {
       }),
       this.revision(cwd, "HEAD"),
       // Status can refresh the index under an optional lock. Concurrent snapshots must stay read-only.
-      this.git(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
+      this.gitLocal(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
       this.git(cwd, "ls-files", "-z", "--others", "--exclude-standard"),
     ]);
     const [commonDir, gitDir] = await Promise.all([realpath(common.trim()), realpath(dir.trim())]);
@@ -469,14 +469,20 @@ export class GitDelivery {
     return polls > MAX_UNCERTAIN_POLLS ? { reason: "uncertain_retries_exhausted", polls } : { reason, nextAt: this.clock() + 60_000, polls };
   }
 
+  /**
+   * Delivery needs the base branch. Asked before a worktree is created, so that a branch removed or rewritten since
+   * planning stops the run without leaving anything behind.
+   */
+  async requireBase(plan: RunGitPlan): Promise<void> {
+    const anchor = await this.revision(plan.source, plan.baseRef).catch(() => null);
+    if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
+  }
+
   async attach(plan: RunGitPlan, path: string, workspaceId: string): Promise<RunGitPlan> {
     const tree = await this.checkout(path);
     if (!workspaceId || tree.repository !== plan.repository || tree.ref !== branchRef(plan.branch) ||
         tree.head !== plan.baseSha || samePath(tree.cwd, plan.source) || samePath(tree.gitDir, tree.commonDir) ||
         tree.operation || tree.tracked.length || tree.untracked.length) block("isolation_unverified");
-    // Delivery needs the base branch: stop before any work when it was removed or rewritten since planning.
-    const anchor = await this.revision(tree.cwd, plan.baseRef).catch(() => null);
-    if (!anchor || !await this.ancestor(tree.cwd, plan.baseSha, anchor)) block("base_diverged");
     return { ...plan, cwd: tree.cwd, workspaceId };
   }
 

@@ -84,6 +84,7 @@ const temporaryPolicy = (scope = policyScope(), id = "window-1", expiresAt = STA
 const stubGit = (): GitDelivery => ({
   baseline: async () => null,
   plan: async () => ({ repository: "/repo", source: "/repo", baseRef: "refs/heads/main", baseSha: "a".repeat(40), branch: "zelqio/local" }),
+  requireBase: async () => undefined,
   attach: async (plan: object, cwd: string, workspaceId: string) => ({ ...plan, cwd, workspaceId }),
   deliver: async () => ({ state: "local", sha: "b".repeat(40) }),
   retire: async () => false,
@@ -702,6 +703,7 @@ describe("local authorization in the run manager", () => {
       git = {
         baseline: async () => null,
         plan: async () => ({ repository: "/repo", source: "/repo", baseRef: "refs/heads/main", baseSha: "a".repeat(40), branch: "zelqio/local" }),
+        requireBase: async () => undefined,
         attach: async (plan: object, cwd: string, workspaceId: string) => ({ ...plan, cwd, workspaceId }),
         deliver: async (_run: RunRecord, used: ZelqioSettings) => { delivered.push(used); return { state: "local", sha: "b".repeat(40) }; },
       } as unknown as GitDelivery;
@@ -722,6 +724,7 @@ describe("local authorization in the run manager", () => {
       git = {
         baseline: async () => null,
         plan: async () => ({ repository: "/repo", source: "/repo", baseRef: "refs/heads/main", baseSha: "a".repeat(40), branch: "zelqio/local" }),
+        requireBase: async () => undefined,
         attach: async (plan: object, cwd: string, workspaceId: string) => ({ ...plan, cwd, workspaceId }),
         deliver: async (_run: RunRecord, used: ZelqioSettings) => { delivered.push(used); return { state: "local", sha: "b".repeat(40) }; },
       } as unknown as GitDelivery;

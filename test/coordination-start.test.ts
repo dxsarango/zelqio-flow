@@ -55,6 +55,7 @@ describe("starting a managed coordination", () => {
     plan: async () => { if (blocked) throw new Error("operation in progress"); return repository ? plan : undefined; },
     inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     baseline: async () => ({ repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }),
+    requireBase: async () => undefined,
     attach: async (value: RunGitPlan, cwd: string, workspaceId: string) => ({ ...value, cwd, workspaceId }),
     describeBase: async () => ({ directory: WORK, ref: plan.baseRef, sha: SHA, uncommitted: 0, integration: null }),
     deliver: async () => ({ state: "no_changes" as const, sha: SHA }),
@@ -131,6 +132,16 @@ describe("starting a managed coordination", () => {
     expect(port.created).toHaveLength(0);
     await manager.tick();
     expect((await manager.list()).find(entry => entry.id === ended.id)!.delivery).toBeUndefined();
+  });
+
+  it("compares the base on the remote the project's own workflow delivers to", async () => {
+    settings = { ...settings, projects: { [WORK]: { git: { workflow: "fork" }, elevatedConfirmed: false } } };
+    const seen: string[] = [];
+    const describe = git.describeBase;
+    git.describeBase = async (cwd, workflow) => { seen.push(workflow); return describe.call(git, cwd, workflow); };
+    expect(await build().previewCoordinator(WORK)).toMatchObject({ workflow: "fork" });
+    git.describeBase = describe;
+    expect(seen).toEqual(["fork"]);
   });
 
   it("pins a base only for a coordination", async () => {
