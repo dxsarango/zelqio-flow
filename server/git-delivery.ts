@@ -307,7 +307,8 @@ export class GitDelivery {
   private async insideWorktree(cwd: string) {
     const inside = await this.git(cwd, "rev-parse", "--is-inside-work-tree").catch(error => {
       // Distinguish a non-repository from a missing/broken Git executable or an inaccessible checkout.
-      if (errorCode(error, 128) && /not a git repository \(or any of the parent directories/i.test(String(error))) return "";
+      const discoveryFailure = /^git failed: fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)\b/i;
+      if (error instanceof GitCommandError && error.code === 128 && discoveryFailure.test(error.message)) return "";
       throw error;
     });
     return inside.trim();

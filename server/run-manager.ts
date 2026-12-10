@@ -1199,8 +1199,7 @@ export class RunManager {
             await this.save(prepared);
           }
         }
-        const plannedAtSubmission = this.deps.verifyCoordinationContext && next.capability === "coordinate";
-        if (!plannedAtSubmission && this.deps.git && this.deps.port.createWorktree && writes(next) && !prepared.gitPlan && !prepared.adopted) {
+        if (this.deps.git && this.deps.port.createWorktree && writes(next) && !prepared.gitPlan && !prepared.adopted) {
           try {
             const gitPlan = await this.deps.git.plan(next.cwd, next);
             if (gitPlan) {
@@ -1282,7 +1281,8 @@ export class RunManager {
       : undefined;
     const attempt = retry ? run.attempts : run.attempts + 1;
     const key = `${run.id}-a${attempt}`;
-    if (this.deps.verifyCoordinationContext && run.capability === "coordinate" && !run.adopted) {
+    // A pending create may already exist in Paseo. Recover it under the recorded key even if its source changed.
+    if (!retry && this.deps.verifyCoordinationContext && run.capability === "coordinate" && !run.adopted) {
       const context = await this.coordinationContext(run.gitPlan?.cwd ?? run.cwd, run.projectKey ?? run.cwd);
       if (!usableCoordinationLocation(context.location) || context.repository !== run.gitPlan?.repository) {
         await this.save(this.note({ ...run, status: "failed", pending: null, error: "The coordination directory could not be verified at launch." }, "failed"));
