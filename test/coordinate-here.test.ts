@@ -79,10 +79,14 @@ describe("the workspace a coordination starts from", () => {
       } },
     };
     const remove = contributeCoordinateHere(client as never);
-    await vi.waitFor(() => expect([...buttons.keys()]).toEqual(["ws-main", "ws-topic"]));
+    // Removed before the first listing arrives: that listing does not bring it back.
+    update({ kind: "remove", id: "ws-main" });
+    await vi.waitFor(() => expect([...buttons.keys()]).toEqual(["ws-topic"]));
+    update({ kind: "upsert", workspace: { id: "ws-main" } });
+    await vi.waitFor(() => expect([...buttons.keys()].sort()).toEqual(["ws-main", "ws-topic"]));
     update({ kind: "upsert", workspace: { id: "ws-new" } });
     update({ kind: "remove", id: "ws-main" });
-    expect([...buttons.keys()]).toEqual(["ws-topic", "ws-new"]);
+    expect([...buttons.keys()].sort()).toEqual(["ws-new", "ws-topic"]);
     buttons.get("ws-new")!();
     run({ workspace: { id: "ws-topic" }, openScreen: (input: unknown) => opened.push(input) });
     expect(opened).toMatchObject([{ screenId: "status", params: { coordinate: "ws-new" } }, { screenId: "status", params: { coordinate: "ws-topic" } }]);

@@ -19,6 +19,8 @@ export function contributeCoordinateHere(client: PluginClientContext): () => voi
   });
   const removeItem = client.addCommandCenterItem({ id: action, action });
   const buttons = new Map<string, PluginButtonRegistration>();
+  /** Removed while the first listing was still on its way: that listing must not bring them back. */
+  const gone = new Set<string>();
   let disposed = false;
   const add = (workspaceId: string) => {
     if (disposed || buttons.has(workspaceId)) return;
@@ -31,9 +33,17 @@ export function contributeCoordinateHere(client: PluginClientContext): () => voi
     buttons.get(workspaceId)?.remove();
     buttons.delete(workspaceId);
   };
-  const stop = client.paseo.workspaces.subscribe(update => update.kind === "upsert" ? add(update.workspace.id) : drop(update.id));
+  const stop = client.paseo.workspaces.subscribe(update => {
+    if (update.kind === "upsert") {
+      gone.delete(update.workspace.id);
+      add(update.workspace.id);
+    } else {
+      gone.add(update.id);
+      drop(update.id);
+    }
+  });
   const listing = client.paseo.workspaces.list({ subscribe: {} }).then(result => {
-    for (const entry of result.entries) add(entry.id);
+    for (const entry of result.entries) if (!gone.has(entry.id)) add(entry.id);
     return result.subscription;
   }, () => undefined);
   return () => {
