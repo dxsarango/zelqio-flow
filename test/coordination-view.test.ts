@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, requestKey, settleKey, startBlocker } from "../client/coordination-view";
+import { draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
 import type { CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import { runSubmitInput, type RunRecord } from "../shared/runs";
@@ -79,5 +79,10 @@ describe("New coordination decisions", () => {
     expect(draftProject(["a", "b"], null, null)).toBeNull();
     expect(draftProject(["a", "b"], "a", "b")).toBe("a");
     expect(draftProject(["b"], "a", "b")).toBeNull();
+    // Editing while the pinned project is not listed must not adopt the one now shown by the filter.
+    const kept = pinProject("a", draftProject(["b"], "a", "b"));
+    expect(kept).toBe("a");
+    expect(draftProject(["b"], kept, "b")).toBeNull();
+    expect(pinProject(null, "b")).toBe("b");
   });
 });

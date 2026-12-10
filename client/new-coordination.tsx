@@ -7,7 +7,7 @@ import { Text, View } from "react-native";
 import { coordinationOptionsRpc, type CoordinatorPreview } from "../shared/coordination";
 import { unwrapResult } from "../shared/rpc";
 import { runsSubmitRpc } from "../shared/runs";
-import { draftProject, goalLimit, keyFor, outcomeOfError, outcomeOfRun, settleKey, startBlocker, type StartOutcome } from "./coordination-view";
+import { draftProject, goalLimit, keyFor, outcomeOfError, outcomeOfRun, pinProject, settleKey, startBlocker, type StartOutcome } from "./coordination-view";
 import { Button, Line, Panel, type Colors } from "./flow-ui";
 import { messages } from "./translations";
 
@@ -67,7 +67,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     inFlight.current = true;
     setBusy(true);
     setOutcome(null);
-    setChosen(selected);
+    setChosen(current => pinProject(current, selected));
     const key = keyFor(requests.current, cwd, goal);
     let result: StartOutcome;
     try {
@@ -93,8 +93,9 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     show: () => { setStarted(null); setOpen(true); },
     close,
     start,
-    choose: (key: string) => { setChosen(key || null); setOutcome(null); },
-    write: (value: string) => { setChosen(selected); setGoal(value); setOutcome(null); },
+    // The placeholder is not a choice: only picking a project replaces a pinned one.
+    choose: (key: string) => { if (key) setChosen(key); setOutcome(null); },
+    write: (value: string) => { setChosen(current => pinProject(current, selected)); setGoal(value); setOutcome(null); },
     retry: () => { void list.refetch(); if (selected) void detail.refetch(); },
     viewRun: (runId: string) => { close(); onRun(runId); },
     dismissStarted: () => setStarted(null),

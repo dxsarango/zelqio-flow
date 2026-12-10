@@ -99,8 +99,8 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
   const coordinator = !!run && run.parentRunId === null && run.capability === "coordinate" && (run.status === "running" || run.status === "waiting_quota");
   const readSession = useRpc(sessionStateRpc);
   const session = useQuery({ queryKey: ["zelqio.flow.session", id, run?.current?.agentId ?? null], queryFn: async () => unwrapResult(await readSession({ runId: id })), enabled: coordinator, refetchInterval: 5_000, retry: false });
-  // A reading that failed to refresh no longer says anything about the authority.
-  const authority = session.isError ? null : session.data?.authority ?? null;
+  // A reading that failed to refresh, or of another attempt than the one shown, says nothing about its authority.
+  const authority = session.isError || !session.data || session.data.epoch !== run?.attempts ? null : session.data.authority;
   const dates = dateFormatter(locale, "short");
   const aside = close ? <Button colors={colors} label={t("runList.back")} onPress={close} /> : null;
   if (query.isPending) return <Panel colors={colors} title={id} aside={aside}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;

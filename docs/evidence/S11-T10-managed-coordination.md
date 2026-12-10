@@ -130,7 +130,7 @@ Botón en la cabecera de Runs; panel lateral en escritorio y pantalla completa e
 
 - Actualización aplicada según `docs/COMPATIBILITY.md`.
 - Un proyecto Git abierto en Paseo, con README y varios documentos que leer.
-- **Autorización remota del proyecto denegada.** No basta con no aprobar después: con publicación autorizada, un cambio inesperado podría subirse y abrir un PR antes de revisarlo. Con la autorización denegada queda en local. Anotar el valor anterior y restaurarlo al terminar.
+- **Autorización remota del proyecto denegada.** No basta con no aprobar después: con publicación autorizada, un cambio inesperado podría subirse y abrir un PR antes de revisarlo. Con la autorización denegada queda en local. Anotar el valor anterior y **no restaurarlo hasta superar la comprobación 8**.
 - Consumo adicional desactivado; MiMo y modelos locales apagados.
 - Roles `orchestrator`, `reviewer` y `assistant` con algún proveedor autorizado.
 - Para que intervenga un modelo gratuito: en los ajustes de roles de Zelqio Flow, elegir para `assistant` un proveedor cuyos modelos autorizados sean gratuitos (el rol queda limitado a ese proveedor; restaurarlo al terminar). Sin ese ajuste Zelqio puede preferir una suscripción. Si no hay ninguno elegible, no tocar el rol y anotar el motivo.
@@ -164,6 +164,9 @@ Si el proveedor pide permiso para usar una herramienta de Zelqio, se responde en
 | 5 | La tarea `assistant` usó el modelo gratuito, si se limitó el rol; si no, anotar el motivo | Runs / Resources |
 | 6 | Un solo informe de resultados en la misma conversación | Conversación del coordinador |
 | 7 | Run entregado sin notas de revisión; ninguna rama publicada ni PR | Runs y repositorio |
+| 8 | La entrega Git del coordinador y de la tarea `assistant` dice «Sin cambios en Git» (`reviewer` no crea worktree) | Runs → inspector → entrega |
+
+**Restaurar la autorización remota** (y el rol, si se cambió) solo tras la comprobación 8. «Entregado» no basta: la entrega Git se procesa después y, si siguiera pendiente, publicaría al recuperar el permiso. Con cualquier otro estado de entrega, mantenerla denegada y revisarlo antes.
 
 Es un fallo, y se registra como tal, que el coordinador use otro mecanismo de delegación, que la primera respuesta no sea `authoritative`, que aparezca una tercera tarea o que alguna entrega tenga cambios (con el remoto denegado quedan en local). Tras la prueba, anotar el identificador del run para contrastar `runs.json` y la línea de tiempo.
 

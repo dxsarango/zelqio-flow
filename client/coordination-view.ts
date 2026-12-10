@@ -17,6 +17,9 @@ export function draftProject(keys: readonly string[], pinned: string | null, fil
   return keys.length === 1 ? keys[0]! : null;
 }
 
+/** Writing or sending pins the shown project. One already pinned stays, also while it is not listed. */
+export const pinProject = (pinned: string | null, selected: string | null): string | null => pinned ?? selected;
+
 export function startBlocker(input: { project: string | null; goal: string; preview: CoordinatorPreview | null; failed: boolean }): StartBlocker | null {
   if (!input.project) return "project";
   if (input.failed) return "unavailable";
