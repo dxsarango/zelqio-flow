@@ -110,6 +110,36 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
     expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/develop" });
   });
 
+  it("takes a base from the integration branch while the checkout stays elsewhere and its local branch lags", async () => {
+    const { root, source, remote, delivery } = await fixture();
+    const old = await git(source, "rev-parse", "HEAD");
+    await git(source, "switch", "-c", "other/work");
+    // The remote moves on; the local main stays behind.
+    await git(source, "commit", "--allow-empty", "-m", "docs: later");
+    const tip = await git(source, "rev-parse", "HEAD");
+    await git(source, "push", "origin", "HEAD:main");
+    await git(source, "reset", "--hard", old);
+    await git(source, "remote", "set-head", "origin", "main");
+    await writeFile(join(source, "draft.md"), "draft
+");
+    expect((await delivery.describeBase(source, "pull_request")).integration).toMatchObject({ ref: "origin/main", sha: tip, behind: 1 });
+
+    const task_ = task("integration", source);
+    const plan = { ...(await delivery.plan(source, task_))!, baseRef: "refs/heads/main", baseSha: tip };
+    await expect(delivery.requireBase(plan)).resolves.toBeUndefined();
+    const cwd = join(root, "integration");
+    await git(source, "worktree", "add", "-b", plan.branch, cwd, plan.baseSha);
+    const run = { ...task_, gitPlan: await delivery.attach(plan, cwd, "integration") };
+    await writeFile(join(cwd, "README.md"), "from integration
+");
+    expect((await delivery.deliver(run, defaultSettings())).state).toBe("local");
+    expect(await git(source, "rev-parse", plan.branch + "^")).toBe(tip);
+    expect(await git(source, "branch", "--show-current")).toBe("other/work");
+    expect(await git(source, "rev-parse", "main")).toBe(old);
+    expect(await git(source, "status", "--porcelain")).toBe("?? draft.md");
+    expect(await git(remote, "rev-parse", "main")).toBe(tip);
+  });
+
   it("asks for the base branch before a worktree is created", async () => {
     const { source, delivery } = await fixture();
     await git(source, "switch", "-c", "short/lived");

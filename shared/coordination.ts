@@ -12,7 +12,7 @@ export const coordinationBase = z.strictObject({
   uncommitted: z.number().int().nonnegative(),
   /** The branch the project integrates into, as last fetched; null when none can be told. */
   integration: z.strictObject({
-    ref: z.string().min(1).max(300), behind: z.number().int().nonnegative(), ahead: z.number().int().nonnegative(),
+    ref: z.string().min(1).max(300), sha: expectedBase.shape.sha, behind: z.number().int().nonnegative(), ahead: z.number().int().nonnegative(),
   }).nullable(),
 });
 export type CoordinationBase = z.infer<typeof coordinationBase>;

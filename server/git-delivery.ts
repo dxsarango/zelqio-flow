@@ -331,7 +331,7 @@ export class GitDelivery {
     let integration: CoordinationBase["integration"] = null;
     if (known) {
       const [ahead, behind] = (await this.gitLocal(tree.cwd, "rev-list", "--left-right", "--count", tree.head + "..." + known)).trim().split(/\s+/).map(Number);
-      integration = { ref: ref.replace(/^refs\/remotes\//, ""), ahead: ahead!, behind: behind! };
+      integration = { ref: ref.replace(/^refs\/remotes\//, ""), sha: known, ahead: ahead!, behind: behind! };
     }
     return { ref: tree.ref, sha: tree.head, directory: tree.cwd, uncommitted: tree.tracked.length + tree.untracked.length, integration };
   }
@@ -474,8 +474,20 @@ export class GitDelivery {
    * planning stops the run without leaving anything behind.
    */
   async requireBase(plan: RunGitPlan): Promise<void> {
-    const anchor = await this.revision(plan.source, plan.baseRef).catch(() => null);
-    if (!anchor || !await this.ancestor(plan.source, plan.baseSha, anchor)) block("base_diverged");
+    if (!await this.anchored(plan.source, plan)) block("base_diverged");
+  }
+
+  /**
+   * Whether the base branch still contains the base commit. A base taken from the integration branch is recorded under
+   * that branch's name, which the local branch may lag or lack, so its remote-tracking refs count too.
+   */
+  private async anchored(cwd: string, plan: Pick<RunGitPlan, "baseRef" | "baseSha">): Promise<boolean> {
+    const name = plan.baseRef.replace(/^refs\/heads\//, "");
+    for (const ref of [plan.baseRef, "refs/remotes/origin/" + name, "refs/remotes/upstream/" + name]) {
+      const tip = await this.revision(cwd, ref).catch(() => null);
+      if (tip && await this.ancestor(cwd, plan.baseSha, tip)) return true;
+    }
+    return false;
   }
 
   async attach(plan: RunGitPlan, path: string, workspaceId: string): Promise<RunGitPlan> {
@@ -578,9 +590,8 @@ export class GitDelivery {
 
   private async commit(run: RunRecord, plan: RunGitPlan) {
     const tree = await this.managed(plan);
-    const base = await this.revision(tree.cwd, plan.baseRef);
     const recorded = await this.revision(tree.cwd, plan.baseSha);
-    if (!await this.ancestor(tree.cwd, recorded, base)) block("base_diverged");
+    if (!await this.anchored(tree.cwd, plan)) block("base_diverged");
     const anchor = "refs/zelqio/base/" + run.id;
     this.preflight(tree, anchor, plan.baseSha, { ...tree, ref: anchor, head: recorded }, true);
     const id = run.id + "-commit";

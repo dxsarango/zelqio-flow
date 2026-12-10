@@ -299,8 +299,10 @@ export class RunManager {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
+      // A base chosen from the integration branch is recorded under that branch's name: the plan's schema takes branches only.
+      const asBranch = (ref: string) => ref.replace(/^refs\/remotes\/[^/]+\//, "refs/heads/");
       const startsFrom = (plan: RunRecord["gitPlan"]) => input.base === null ? !plan
-        : plan?.baseRef === input.base!.ref && plan.baseSha === input.base!.sha;
+        : plan?.baseRef === asBranch(input.base!.ref) && plan.baseSha === input.base!.sha;
       if (input.key) {
         const existing = (await this.list()).find(entry => entry.parentRunId === null && entry.delegationKey === input.key);
         if (existing) {
@@ -319,8 +321,17 @@ export class RunManager {
         if (run.capability !== "coordinate") throw new ZelqioError("invalid_input", "Only a coordination can be started from a shown base.");
         // Planned now and stored with the run, so a later start cannot pick up another branch or commit.
         let readable = true;
-        const gitPlan = this.deps.git && this.deps.port.createWorktree
+        let gitPlan = this.deps.git && this.deps.port.createWorktree
           ? await this.deps.git.plan(run.cwd, run).catch(() => { readable = false; return undefined; }) : undefined;
+        if (gitPlan && input.base?.ref.startsWith("refs/remotes/")) {
+          // The integration branch is whatever the server reads now, never a ref the caller names.
+          const settings = await this.deps.readSettings();
+          const workflow = settings && resolveSettings(settings, { project: run.projectKey ?? run.cwd }).values.workflow;
+          const found = workflow ? (await this.deps.git!.describeBase(run.cwd, workflow).catch(() => null))?.integration : null;
+          if (found && input.base.ref === "refs/remotes/" + found.ref && input.base.sha === found.sha) {
+            gitPlan = { ...gitPlan, baseRef: asBranch(input.base.ref), baseSha: found.sha };
+          }
+        }
         if (!readable || !startsFrom(gitPlan)) {
           throw new ZelqioError("invalid_input", "The base changed since it was shown, or Git cannot isolate it now. Review it and start again.");
         }

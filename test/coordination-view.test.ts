@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseStanding, branchOfRef, confirmationFor, draftProject, goalLimit, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
+import { baseChoice, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, offersChoice, keepsKey, keyFor, outcomeOfError, outcomeOfRun, pinProject, requestKey, settleKey, startBlocker } from "../client/coordination-view";
 import type { CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import { runSubmitInput, type RunRecord } from "../shared/runs";
@@ -26,23 +26,24 @@ describe("New coordination decisions", () => {
     expect(startBlocker({ ...ready, preview: { ...preview, workspace: "directory" } })).toBeNull();
   });
 
-  it("asks for a second press only on a base missing integrated commits", () => {
-    const base = { directory: "/work/repo", ref: "refs/heads/old/topic", sha: "a".repeat(40), uncommitted: 0,
-      integration: { ref: "origin/main", behind: 0, ahead: 0 } };
-    const standing = (behind: number, ahead: number) => ({ ...base, integration: { ref: "origin/main", behind, ahead } });
-    expect(branchOfRef(base.ref)).toBe("old/topic");
-    expect(baseStanding(base)).toBe("current");
-    expect(baseStanding(standing(0, 2))).toBe("differs");
-    expect(baseStanding({ ...base, integration: null })).toBe("unknown");
-    expect(confirmationFor(null)).toBeNull();
-    expect(confirmationFor(base)).toBeNull();
-    // Continuing a branch that is only ahead is not a surprise.
-    expect(confirmationFor(standing(0, 2))).toBeNull();
-    const behind = standing(6, 2);
-    expect(confirmationFor(behind)).not.toBeNull();
-    // A confirmation does not carry to another commit, branch or directory.
-    expect(confirmationFor({ ...behind, sha: "b".repeat(40) })).not.toBe(confirmationFor(behind));
-    expect(confirmationFor({ ...behind, directory: "/work/other" })).not.toBe(confirmationFor(behind));
+  it("preselects the integration branch only when the open branch is missing its commits", () => {
+    const head = "a".repeat(40), tip = "b".repeat(40);
+    const base = (behind: number, ahead: number, sha = tip) => ({ directory: "/work/repo", ref: "refs/heads/old/topic", sha: head,
+      uncommitted: 0, integration: { ref: "origin/main", sha, behind, ahead } });
+    expect(branchOfRef(base(0, 0).ref)).toBe("old/topic");
+    expect(baseStanding(base(0, 0, head))).toBe("current");
+    expect(baseStanding(base(0, 2))).toBe("differs");
+    expect(baseStanding({ ...base(0, 0), integration: null })).toBe("unknown");
+    // No known integration branch, or the same commit: there is nothing to choose.
+    expect(offersChoice({ ...base(0, 0), integration: null })).toBe(false);
+    expect(baseChoice(base(0, 0, head), "integration")).toBe("current");
+    expect(baseChoice(base(6, 2), null)).toBe("integration");
+    expect(baseChoice(base(0, 2), null)).toBe("current");
+    expect(baseChoice(base(6, 2), "current")).toBe("current");
+    expect(chosenBase(base(6, 2), null)).toEqual({ ref: "refs/remotes/origin/main", sha: tip });
+    expect(chosenBase(base(6, 2), "current")).toEqual({ ref: "refs/heads/old/topic", sha: head });
+    expect(baseToken(base(6, 2), null)).not.toBe(baseToken(base(6, 2), "current"));
+    expect(baseToken(base(6, 2), null)).not.toBe(baseToken(base(7, 2, "c".repeat(40)), null));
   });
 
   it("makes a request key the server accepts", () => {

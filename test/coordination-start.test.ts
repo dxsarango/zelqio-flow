@@ -173,6 +173,28 @@ describe("starting a managed coordination", () => {
     expect((await manager.list())[0]!.gitPlan).toMatchObject({ cwd: "/wt/run", workspaceId: "ws-1" });
   });
 
+  it.each([
+    ["refs/remotes/origin/main", "b", true],
+    // The commit or the ref the caller names is not what the server reads.
+    ["refs/remotes/origin/main", "c", false],
+    ["refs/remotes/origin/other", "b", false],
+  ])("starts from the integration branch the server reads, asked for %s at %s", async (ref, letter, accepted) => {
+    const describe = git.describeBase;
+    git.describeBase = async cwd => ({ directory: cwd, ref: "refs/heads/old/topic", sha: SHA, uncommitted: 0,
+      integration: { ref: "origin/main", sha: "b".repeat(40), behind: 3, ahead: 0 } });
+    const manager = build();
+    const asked = manager.submit({ ...request, base: { ref, sha: letter.repeat(40) } });
+    if (accepted) {
+      const run = await asked;
+      expect(run.gitPlan).toMatchObject({ baseRef: "refs/heads/main", baseSha: "b".repeat(40) });
+      expect((await manager.submit({ ...request, base: { ref, sha: "b".repeat(40) } })).id).toBe(run.id);
+    } else {
+      await expect(asked).rejects.toThrow(/base changed/i);
+      expect(await manager.list()).toEqual([]);
+    }
+    git.describeBase = describe;
+  });
+
   it("pins a base only for a coordination", async () => {
     const manager = build();
     await expect(manager.submit({ ...request, role: "developer", capability: "implement", base: { ref: plan.baseRef, sha: SHA } }))
