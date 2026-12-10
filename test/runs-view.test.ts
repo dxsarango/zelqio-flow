@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { defaultRunFilters, groupRuns, visibleGroups } from "../client/runs-view";
+import { resources } from "../client/resources";
+import { defaultRunFilters, groupRuns, isRootCoordinator, visibleGroups } from "../client/runs-view";
 import type { RunSummary } from "../shared/run-views";
 
 const now = Date.parse("2026-12-09T12:00:00Z");
@@ -40,5 +41,16 @@ describe("runs view", () => {
     const groups = groupRuns([run("a", { parentRunId: "b" }), run("b", { parentRunId: "a" })], now);
     expect(groups).toHaveLength(1);
     expect(groups[0]!.members).toHaveLength(2);
+  });
+
+  it("identifies only a root that coordinates as the root coordinator, whatever its state", () => {
+    expect(isRootCoordinator(run("root", { capability: "coordinate" }))).toBe(true);
+    expect(isRootCoordinator(run("finished", { capability: "coordinate", status: "delivered" }))).toBe(true);
+    expect(isRootCoordinator(run("plain", { capability: "implement" }))).toBe(false);
+    expect(isRootCoordinator(run("child", { parentRunId: "root", capability: "coordinate" }))).toBe(false);
+    expect(resources.en.runList.rootCoordinator).toBe("This run is the root coordinator.");
+    expect(resources.es.runList.rootCoordinator).toBe("Esta ejecución es la coordinadora raíz.");
+    expect(resources.en.runList.noParent).toBe("This run has no coordinator.");
+    expect(resources.es.runList.noParent).toBe("Esta ejecución no tiene coordinadora.");
   });
 });
