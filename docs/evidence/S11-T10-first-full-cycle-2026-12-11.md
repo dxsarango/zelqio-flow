@@ -58,6 +58,7 @@ No se ejecutó `npm audit fix --force`. Las correcciones que propone npm para el
 
 - Ambos siguen abiertos y sin auto-merge. #224 en `7a45a0a6a6437f19d8f2504ea5f27954ca40d865`, #226 en `a5318b8e819db4a95057b6f39c43815ce782a4a4`.
 - Sin conflictos textuales con `main` ni entre sí.
+- El árbol de `main` con ambos candidatos pasa `npm run check` (1323 superadas, 7 omitidas), comprobado en local sin publicarlo.
 - `main` exige historial lineal y rama al día. No se admite el commit de fusión, así que el SHA original `b6c71d44` no puede entrar tal cual. La fusión por rebase conserva como commits separados su autor, mensaje y contenido. El SHA original sigue accesible desde la referencia del PR.
 - Orden propuesto: #226 primero, porque está al día y su candidato revisado entra sin cambios. Después actualizar #224 por rebase, verificar el SHA nuevo con revisión proporcional y CI, y fusionarlo por rebase.
 - La fusión requiere autorización del propietario.
