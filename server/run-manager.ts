@@ -113,6 +113,8 @@ export interface CreateAgentInput {
   /** Native permission mode of the provider (for example its automatic review), when one is chosen. */
   modeId?: string;
   workspaceId?: string;
+  /** OpenCode's Auto Accept. Only ever switched off: nothing here can turn automatic approval on. */
+  autoAccept?: false;
 }
 
 /** The part of Paseo the manager uses. The real implementation wraps the SDK; tests use a fake. */
@@ -1356,6 +1358,10 @@ export class RunManager {
         ...(parentAgentId ? { parentAgentId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
         ...(modeId ? { modeId } : {}),
+        // Paseo merges the owner's configured OpenCode options, Auto Accept included, into every agent a plugin creates;
+        // the creation's own value wins. A worker's permission prompts stay with the person.
+        ...(target.provider === "opencode" && !(working.parentRunId === null && working.capability === "coordinate")
+          ? { autoAccept: false as const } : {}),
       };
       let startedAt = this.clock();
       const policyLocal = working.local?.policyId ? working.local : undefined;

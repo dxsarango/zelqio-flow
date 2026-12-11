@@ -1,6 +1,6 @@
-# S11-T10: permisos de workers OpenCode (propuesta, sin aplicar)
+# S11-T10: permisos de workers OpenCode
 
-Fecha: 2026-12-10. Estado: **pendiente de decisión del propietario**. Nada de lo descrito amplía permisos, y no se ha modificado la configuración de OpenCode ni de Paseo.
+Fecha: 2026-12-10. Estado: **A y B aplicados; B autorizado por el propietario**. Nada de lo descrito amplía permisos, y no se ha modificado la configuración de OpenCode ni de Paseo.
 
 ## Problema observado
 
@@ -16,7 +16,7 @@ Fuentes: `opencode debug agent build` (OpenCode 1.19.6), el bloque `permission` 
 - **Comandos compuestos:** cada comando de una tubería o cadena se evalúa por separado (`tool/shell.ts`). Encadenar no hereda el permiso del primero.
 - **Directorios externos en shell:** solo se comprueban para comandos de archivo (`cd`, `rm`, `cp`, `mv`, `mkdir`, `cat`, `Get-Content`, `Set-Content`, `Copy-Item` y similares). `rg`, `Select-String`, `findstr`, `Get-ChildItem` o `git` **no** se comprueban.
 - **Los patrones son texto con comodines:** `rg *` incluye `rg --pre <programa>`, que ejecuta un programa. `git log*` también coincide con una redirección a un archivo (`git log > ruta`); esto ya ocurre con las reglas actuales del propietario.
-- **Auto Accept heredado:** Paseo activa Auto Accept en un hijo OpenCode si se crea como desatendido o su padre lo es (`resolveOpenCodeCreateConfig`), salvo que se indique `auto_accept: false`. No se observó en la corrida real (el worker sí pidió aprobación).
+- **Auto Accept en agentes creados por el plugin** (corregido tras validarlo; la versión inicial de este documento decía que se heredaba de un padre desatendido): Paseo 0.20.3 resuelve esas creaciones sin padre, así que **no heredan**. Sí reciben las opciones que el propietario configure en Paseo (`agents.providers.opencode.options`), Auto Accept incluido; el valor de la creación tiene prioridad. La herencia desde un padre solo ocurre al crear agentes con la herramienta `create_agent` de otro agente.
 
 Un worktree no es un aislamiento del sistema operativo: un comando permitido actúa con la cuenta del usuario.
 
@@ -37,13 +37,30 @@ Los revisores y QA no reciben permisos distintos de los anteriores.
 ## Cambios propuestos
 
 - **A. No amplía permisos (aplicado en #219, `04ad593`):** en el encargo de un worker OpenCode, indicar que lea y busque con `read`, `glob` y `grep` en lugar de comandos de shell, porque estos pueden quedar esperando a una persona. Es una instrucción, no una garantía.
-- **B. Reduce permisos; requiere su decisión porque cambia el comportamiento:** que Zelqio cree sus workers OpenCode con `auto_accept: false` explícito, para que un coordinador desatendido no lo active en ellos. El cliente de Paseo 0.20.3 admite `providerOptions`; habría que validarlo antes en un daemon aislado.
+- **B. Reduce permisos (aplicado con autorización del propietario):** Zelqio crea sus workers OpenCode con `auto_accept: false` explícito. El plugin solo puede enviar `false`. No se aplica a una coordinadora OpenCode: la autorización fue para workers.
 - **C. Ampliaciones (`allow` de shell por agente): no se recomiendan.** Anularían `deny` suyos que coincidan, no protegen rutas externas y no restringen argumentos.
 
 ## Si la política efectiva se desconoce
 
 Zelqio no lee la configuración de OpenCode. Ante la duda no añade reglas: el worker conserva el comportamiento del proveedor y el propietario aprueba cada petición.
 
+## Validación de B
+
+`poc/e2e/opencode-auto-accept.mjs`: daemon Paseo 0.20.3 y OpenCode 1.19.6 aislados, con un modelo local simulado (sin consumo) y el adaptador real del plugin. Resultado: PASS.
+
+| Caso | Resultado |
+|---|---|
+| Hijo de un padre desatendido, sin opción ni valor configurado | espera aprobación |
+| Valor configurado `auto_accept: true`, sin la opción | ejecuta sin preguntar |
+| Mismo valor, con `auto_accept: false` | espera aprobación |
+| Comando denegado por el propietario | sigue denegado |
+
+El propietario no tiene hoy ese valor configurado (se leyó solo esa clave), así que B no cambia nada visible: protege si se configura.
+
+## Lo que B no resuelve
+
+B impide la aceptación automática. **No reduce las solicitudes humanas rutinarias**, que sigue siendo un objetivo pendiente: depende de que el modelo use las herramientas nativas (A) y no hay una ampliación de permisos recomendada.
+
 ## No verificable hoy
 
-Que un modelo siga la instrucción A; el comportamiento con configuraciones por proyecto de otros repositorios; y la evaluación real de las reglas con un worker en ejecución (se dedujo del código).
+Que un modelo real siga la instrucción A; el comportamiento con configuraciones por proyecto de otros repositorios; y la precedencia de `allow` por agente (se dedujo del código).

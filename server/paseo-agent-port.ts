@@ -23,6 +23,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
           provider: `${input.provider}/${input.model}`,
           ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
           ...(input.modeId ? { modeId: input.modeId } : {}),
+          ...(input.autoAccept === false ? { options: { auto_accept: false } } : {}),
         },
         prompt: input.prompt,
         clientMessageId: input.key,
