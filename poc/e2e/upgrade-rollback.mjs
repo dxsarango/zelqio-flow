@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { isolate } from "./isolation.mjs";
 
 // Upgrade and rollback over the same isolated home: previous Paseo and plugin, then the candidate, then the previous
-// pair again. Settings, agents and runs written by either side must survive. The plugins are never removed (removal
+// pair again. Provider settings, the identity, workspace and timeline of each agent, and the status and result of each run
+// written by either side must survive, and the first session must reopen. The plugins are never removed (removal
 // deletes their settings): only the directory they load from changes, as a checkout does in a real update.
 // Synthetic providers only: no external inference.
 const [, , sandbox, runId, git, previousPlugin, previous = "0.20.3", version = "0.21.0"] = process.argv;
@@ -16,8 +17,10 @@ const pair = (name, paseo, plugin) => ({ name, paseo, plugin, fixture: join(plug
 const stages = [pair("previous", previous, previousPlugin), pair("upgrade", version, candidatePlugin), pair("rollback", previous, previousPlugin)];
 
 const report = fields => console.log(JSON.stringify(fields));
-const agents = new Set();
-const runs = new Set();
+const agents = new Map();
+const runs = new Map();
+let written;
+let firstAgent;
 
 async function eventually(read, accept, timeout = 60_000) {
   const deadline = Date.now() + timeout;
@@ -67,19 +70,35 @@ for (const [index, stage] of stages.entries()) {
       assert.equal(saved.status, "saved", JSON.stringify(saved));
     }
     const kept = await client.invokePluginRpc("zelqio-flow", "settings.general.read", {});
-    assert.equal(kept.values.providers["fixture-a"]?.use, "primary", "The settings written by the first stage are gone");
-    const listAgents = async () => (await api.agents.list({ filter: { includeBackground: true, includeInternal: true, includeArchived: true }, page: { limit: 100 } })).entries.map(entry => entry.agent.id);
+    written ??= kept.values.providers;
+    assert.deepEqual(kept.values.providers, written, "The settings written by the first stage changed");
+    const timeline = async id => (await api.agents.ref(id).timeline.refetch({ direction: "tail", limit: 100 })).entries.length;
+    const readAgents = async () => {
+      const listing = await api.agents.list({ filter: { includeBackground: true, includeInternal: true, includeArchived: true }, page: { limit: 100 } });
+      const seen = new Map();
+      for (const { agent } of listing.entries) {
+        seen.set(agent.id, { provider: agent.provider, model: agent.model, cwd: agent.cwd, workspaceId: agent.workspaceId, entries: await timeline(agent.id) });
+      }
+      return seen;
+    };
     const listRuns = async () => (await call("runs.list")).runs;
-    const seenAgents = await listAgents();
-    const seenRuns = (await listRuns()).map(run => run.id);
-    const missing = { agents: [...agents].filter(id => !seenAgents.includes(id)), runs: [...runs].filter(id => !seenRuns.includes(id)) };
-    report({ stage: stage.name, carried: { agents: agents.size, runs: runs.size }, missing });
-    assert.deepEqual(missing, { agents: [], runs: [] });
+    if (firstAgent) await api.agents.ref(firstAgent).reload();
+    const seenAgents = await readAgents();
+    const seenRuns = new Map((await listRuns()).map(run => [run.id, { status: run.status, result: run.result }]));
+    for (const [id, before] of agents) {
+      const now = seenAgents.get(id);
+      assert(now, `Agent ${id} is no longer listed`);
+      assert.deepEqual({ ...now, entries: 0 }, { ...before, entries: 0 });
+      assert(before.entries > 0 && now.entries >= before.entries, `Agent ${id} lost timeline entries`);
+    }
+    for (const [id, before] of runs) assert.deepEqual(seenRuns.get(id), before);
+    report({ stage: stage.name, carried: { agents: agents.size, runs: runs.size }, reopened: Boolean(firstAgent) });
 
     const run = await call("runs.submit", { prompt: `Work recorded during ${stage.name}`, cwd: probe.cwd });
     const done = await eventually(async () => (await listRuns()).find(entry => entry.id === run.id), entry => entry?.status === "delivered");
-    runs.add(done.id);
-    for (const id of await listAgents()) agents.add(id);
+    runs.set(done.id, { status: done.status, result: done.result });
+    firstAgent ??= done.current.agentId;
+    for (const [id, state] of await readAgents()) agents.set(id, state);
     report({ stage: stage.name, verdict: "PASS", run: done.id, status: done.status, agents: agents.size, runs: runs.size });
   } finally {
     try {

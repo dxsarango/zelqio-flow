@@ -133,6 +133,40 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.list())[0]).toMatchObject({ status: "delivered", result: "Done: /health returns 200." });
   });
 
+  it("keeps an agent that waits on its own work open, and flags it for a person when it stays quiet", async () => {
+    use("alpha", "primary");
+    const manager = build({ stallMs: 60_000 });
+    await submit(manager);
+    paseo.finish("agent-1", "Started a long command.");
+    Object.assign(paseo.agents.get("agent-1")!, { waiting: true, updatedAt: START });
+    await manager.tick();
+    expect((await manager.list())[0]).toMatchObject({ status: "running", attention: false });
+
+    now = START + 120_000;
+    await manager.tick();
+    await manager.tick();
+    const [held] = await manager.list();
+    expect(held).toMatchObject({ status: "running", attention: true, stall: { lastProgressAt: START } });
+    expect(held.history.filter(entry => entry.kind === "stalled")).toHaveLength(1);
+
+    paseo.agents.get("agent-1")!.waiting = false;
+    await manager.tick();
+    expect((await manager.list())[0]).toMatchObject({ status: "delivered", attention: false });
+  });
+
+  it("stops the limited agent before replacing it, and waits instead when it cannot be stopped", async () => {
+    use("alpha", "primary");
+    use("beta", "auxiliary");
+    const manager = build();
+    await submit(manager);
+    const stop = vi.spyOn(paseo, "stop").mockRejectedValue(new Error("a watch is still running"));
+    paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
+    await manager.tick();
+    expect(stop).toHaveBeenCalledWith("agent-1");
+    expect(paseo.created).toHaveLength(1);
+    expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota" });
+  });
+
   it("never uses a provider the user switched off", async () => {
     use("alpha", "primary");
     use("beta", "primary");
@@ -334,7 +368,7 @@ describe("run manager: real orchestration loop over native agents", () => {
       now = waiting.resumeAt! + 1;
       usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
       const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
-        Object.assign(paseo.agents.get(id)!, { status: "running", waiting: true });
+        Object.assign(paseo.agents.get(id)!, { status: "idle", waiting: true });
         throw new Error("connection reset");
       });
       await manager.tick();

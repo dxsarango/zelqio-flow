@@ -15,7 +15,7 @@ import { GitOperationJournal } from "./server/git-operation-journal";
 import { paseoAgentPort } from "./server/paseo-agent-port";
 import { platformPowerAdapter, PowerManager } from "./server/power-manager";
 import { runsActivity, suspendAdapterFor, SuspendPlanner } from "./server/power-suspend";
-import { agentsSignal } from "./server/power-signals";
+import { readAgentsSignal } from "./server/power-signals";
 import { paseoSnapshotSource, readCatalog } from "./server/providers";
 import { handleZelqio } from "./server/rpc";
 import { RunManager } from "./server/run-manager";
@@ -145,14 +145,20 @@ export default function contribute(server: PluginServerContext) {
   const suspendAdapter = suspendAdapterFor();
   const suspendPlanner = new SuspendPlanner({
     adapter: suspendAdapter,
-    observe: async () => ({
-      optionEnabled: (await readSettings())?.power.suspendOnFinish === true,
-      runs: runsActivity((await runs.list()).map(run => run.status)),
-      holdActive: power.holding,
-      // Native agents of any source are read from Paseo; the user's own processes still need a platform adapter, and unknown never allows a suspension.
-      agents: agentsSignal(await api().agents.list({ filter: { statuses: ["running", "initializing", "idle"], includeInternal: true, includeBackground: true }, page: { limit: 100 } }).catch(() => null)),
-      userProcesses: "unknown",
-    }),
+    observe: async () => {
+      const optionEnabled = (await readSettings())?.power.suspendOnFinish === true;
+      return {
+        optionEnabled,
+        runs: runsActivity((await runs.list()).map(run => run.status)),
+        holdActive: power.holding,
+        // Native agents of any source are read from Paseo; the user's own processes still need a platform adapter, and unknown never allows a suspension.
+        // Every lifecycle is read, since an idle or failed agent can still wait on work, and only while the option is on.
+        agents: optionEnabled
+          ? await readAgentsSignal(cursor => api().agents.list({ filter: { includeInternal: true, includeBackground: true }, page: { limit: 100, cursor } }))
+          : "unknown" as const,
+        userProcesses: "unknown" as const,
+      };
+    },
   });
   const syncPower = async () => {
     await power.sync(await runs.hasWork());

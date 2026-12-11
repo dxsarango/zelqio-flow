@@ -17,6 +17,11 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
   const home = join(homeRoot, run);
   // `reuse` reopens the home an earlier daemon of the same probe created, to check an upgrade or a rollback over its data.
   assert.equal(existsSync(home), reuse, reuse ? "No earlier home to reopen" : "Use a fresh run identifier");
+  if (reuse) {
+    // Checked before anything is written there: it must be the directory itself, not a link, with its daemon stopped.
+    assert.equal(realpathSync(home), home, "The reused home must be the directory the first stage created");
+    assert(!existsSync(join(home, "paseo.pid")), "Stop the daemon of the reused home first");
+  }
   const profile = join(home, "profile");
   const fixture = join(home, "fixture");
   const cwd = join(home, "workspace");

@@ -56,7 +56,7 @@ export interface AgentSnapshot {
   updatedAt?: number | null;
   /** When the turn in progress started, in epoch milliseconds. */
   turnStartedAt?: number | null;
-  /** No turn is running, but Paseo still waits on work the agent started: reported as "running", never as proof of a turn. */
+  /** Paseo waits on work the agent started, whatever its lifecycle says: it can start another turn by itself. */
   waiting?: boolean;
 }
 
@@ -1511,7 +1511,7 @@ export class RunManager {
         await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
         return;
       }
-      const confirmed = run.pending?.kind === "resume" && !pendingReport && !snapshot.waiting ? this.confirmResume(run) : run;
+      const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
       const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined;
@@ -1557,6 +1557,11 @@ export class RunManager {
         const covered = new Set(reportedChildren.map(child => child.id));
         if (await this.amend(run.id, (_live, runs) => runs.some(entry => entry.parentRunId === run.id && !covered.has(entry.id))
           ? null : { pending: { kind: "report", key: reportKey } })) await this.sendReport(run, reportedChildren, reportKey);
+        return;
+      }
+      // Results are integrated and reported above; only closing the run waits for the agent's own native work.
+      if (snapshot.waiting) {
+        await this.holdForNativeWork(run, snapshot);
         return;
       }
       const reply = clip(full, MAX_REPLY);
@@ -1810,7 +1815,7 @@ export class RunManager {
         await this.save({ ...run, delivery: { ...previous, state: "blocked", reason: "checkout_taken_over", nextAt: undefined } });
         return;
       }
-      if (run.current && (!snapshot || snapshot.status === "running" || snapshot.status === "initializing" || snapshot.pendingPermissions)) return;
+      if (run.current && (!snapshot || snapshot.status === "running" || snapshot.status === "initializing" || snapshot.waiting || snapshot.pendingPermissions)) return;
       const settings = await this.deps.readSettings();
       if (!settings) return;
       if (run.adopted && !run.gitPlan?.cwd) {
@@ -1927,7 +1932,10 @@ ${childReport(children)}` : "");
     if (run.attempts < this.maxAttempts) {
       const decision = await this.choose(working, ctx, { continuity: current, suspended });
       const alternative = decision.selected;
-      if (alternative && alternative.provider !== current.provider) {
+      // A replacement starts only once the limited agent can no longer wake and write beside it; otherwise the run waits.
+      const quiet = alternative && alternative.provider !== current.provider
+        && await this.deps.port.stop(current.agentId).then(() => true, () => false);
+      if (alternative && quiet) {
         const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
         working = await this.prepareHandoff({ ...working, handledError: null, attention: false, stall: undefined }, handoffPrompt(run, activity), alternative);
         await this.launch(working, null);
@@ -1942,6 +1950,16 @@ ${childReport(children)}` : "");
       provider: current.provider, model: current.model, agentId: current.agentId, note: `until ${new Date(resumeAt).toISOString()}`,
     });
     await this.save(working);
+  }
+
+  /** Keeps a run open while its idle agent waits on its own work. A long quiet wait is flagged, never acted on. */
+  private async holdForNativeWork(run: RunRecord, snapshot: AgentSnapshot): Promise<void> {
+    const quietSince = this.stallMs > 0 && snapshot.updatedAt != null && this.clock() - snapshot.updatedAt > this.stallMs ? snapshot.updatedAt : undefined;
+    const attention = snapshot.pendingPermissions > 0 || quietSince !== undefined;
+    if (attention === run.attention && (quietSince !== undefined) === (run.stall !== undefined)) return;
+    const next: RunRecord = { ...run, attention, stall: quietSince === undefined ? undefined : { lastProgressAt: quietSince } };
+    await this.save(quietSince === undefined ? next : this.note(next, "stalled", { agentId: snapshot.id,
+      note: `waiting on its own work for ${Math.floor((this.clock() - quietSince) / 60_000)} minutes` }));
   }
 
   /** Whether the agent received a user message after the run's baseline (the exhaustion, for older runs). */
@@ -1995,7 +2013,7 @@ ${childReport(children)}` : "");
       // An earlier resume may or may not have reached the agent. A running agent with no newer user message shows it did.
       // Anything else cannot tell (a newer user message may be the resume itself or a person taking over): it is never sent
       // again, handed over or cancelled until a person checks it.
-      if ((snapshot.status === "running" || snapshot.status === "initializing") && !snapshot.waiting && !this.newerUserMessage(run, snapshot)) {
+      if ((snapshot.status === "running" || snapshot.status === "initializing") && !this.newerUserMessage(run, snapshot)) {
         await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
         return;
       }

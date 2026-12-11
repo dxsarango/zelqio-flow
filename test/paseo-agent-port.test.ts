@@ -132,14 +132,13 @@ it("cuts a worktree from the exact base commit, never from a branch name", async
   }));
 });
 
-it("does not report an agent as idle while Paseo still waits on work it started", async () => {
-  const waitingOn: Array<number | undefined> = [2, undefined];
-  const api = { agents: { ref: () => ({ refresh: async () => ({ agent: { status: "idle", waitingOn: waitingOn.shift() } }) }) } } as unknown as PaseoApi;
+it("reports the wait separately from the native lifecycle, whatever that lifecycle is", async () => {
+  const states: Array<{ status: string; waitingOn?: number }> = [{ status: "idle", waitingOn: 2 }, { status: "error", waitingOn: 1 }, { status: "idle" }];
+  const api = { agents: { ref: () => ({ refresh: async () => ({ agent: states.shift() }) }) } } as unknown as PaseoApi;
   const port = paseoAgentPort(() => api);
-  expect(await port.snapshot("agent-1")).toMatchObject({ status: "running", waiting: true });
-  const settled = await port.snapshot("agent-1");
-  expect(settled).toMatchObject({ status: "idle" });
-  expect(settled?.waiting).toBeUndefined();
+  expect(await port.snapshot("agent-1")).toMatchObject({ status: "idle", waiting: true });
+  expect(await port.snapshot("agent-1")).toMatchObject({ status: "error", waiting: true });
+  expect((await port.snapshot("agent-1"))?.waiting).toBeUndefined();
 });
 
 it("keeps a worktree while its own agent still waits on work it started", async () => {
@@ -158,4 +157,19 @@ it("reloads an agent without a turn when its background work is still running", 
   const api = { agents: { ref: () => ({ refresh, reload }) } } as unknown as PaseoApi;
   await paseoAgentPort(() => api).stop("agent-1");
   expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it("stops the work a reload leaves behind, and refuses the stop when Paseo keeps it running", async () => {
+  const working = { agent: { status: "idle", backgroundWork: { count: 1 } } };
+  const refresh = vi.fn()
+    .mockResolvedValueOnce(working).mockResolvedValueOnce(working).mockResolvedValueOnce({ agent: { status: "idle" } });
+  const watch = { id: "watch-1", kind: "monitor", description: null, startedAt: "2026-12-11T00:00:00Z", canStop: true, stopToken: "token" };
+  const stopWork = vi.fn(async () => undefined);
+  const handle = { refresh, reload: vi.fn(async () => null), backgroundWork: { list: vi.fn(async () => [watch]), stop: stopWork } };
+  await paseoAgentPort(() => ({ agents: { ref: () => handle } }) as unknown as PaseoApi).stop("agent-1");
+  expect(stopWork).toHaveBeenCalledWith(watch);
+
+  const stuck = { ...handle, refresh: vi.fn(async () => working), backgroundWork: { list: async () => [watch], stop: async () => { throw new Error("refused"); } } };
+  await expect(paseoAgentPort(() => ({ agents: { ref: () => stuck } }) as unknown as PaseoApi).stop("agent-1"))
+    .rejects.toThrow(/monitor/);
 });

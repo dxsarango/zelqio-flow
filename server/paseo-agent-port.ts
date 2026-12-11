@@ -83,16 +83,15 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       const result = await api().agents.ref(agentId).refresh();
       const agent = result?.agent;
       if (!agent) return null;
-      // An agent without a turn has not finished while Paseo waits on work it started: that work wakes it again.
-      const waiting = agent.status === "idle" && Boolean(agent.waitingOn);
       return {
         id: agentId,
         provider: typeof agent.provider === "string" && agent.provider ? agent.provider : undefined,
         model: typeof agent.model === "string" && agent.model ? agent.model : undefined,
         // A provider without persistence has no session id: the agent id stands in, so only a provider change is detectable.
         sessionId: typeof agent.persistence?.sessionId === "string" && agent.persistence.sessionId ? agent.persistence.sessionId : standInSession(agentId),
-        status: waiting ? "running" : agent.status,
-        ...(waiting ? { waiting } : {}),
+        status: agent.status,
+        // Paseo waits on work the agent started, which wakes it again: without a turn it has still not finished.
+        ...(agent.waitingOn ? { waiting: true } : {}),
         lastError: typeof agent.lastError === "string" && agent.lastError ? agent.lastError : null,
         pendingPermissions: agent.pendingPermissions?.length ?? 0,
         archived: Boolean(agent.archivedAt),
@@ -128,13 +127,26 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       const observe = async () => {
         const agent = (await handle.refresh())?.agent;
         if (!agent) throw new ZelqioError("unavailable", "Paseo could not confirm the state of the native agent.");
-        // Reloading ends the agent's own background work too. Agents it awaits are separate and are not stopped here.
+        // Agents it awaits are separate sessions and are not stopped here.
         const background = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
-        return Boolean(agent.activeTurn) || background > 0 || agent.status === "running" || agent.status === "initializing";
+        return { turn: Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing", background: background > 0 };
       };
-      if (await observe()) {
-        await handle.reload();
-        if (await observe()) throw new ZelqioError("unavailable", "Paseo still reports an active turn.");
+      let state = await observe();
+      if (!state.turn && !state.background) return;
+      await handle.reload();
+      state = await observe();
+      const refused: string[] = [];
+      if (state.background) {
+        // Work the daemon owns, such as a pull request watch, survives a reload and is stopped item by item.
+        for (const item of await handle.backgroundWork.list()) {
+          if (!item.canStop) refused.push(item.kind);
+          else await handle.backgroundWork.stop(item).catch(() => { refused.push(item.kind); });
+        }
+        state = await observe();
+      }
+      if (state.turn) throw new ZelqioError("unavailable", "Paseo still reports an active turn.");
+      if (state.background) {
+        throw new ZelqioError("unavailable", `Paseo still reports background work of the agent${refused.length ? ` (${[...new Set(refused)].join(", ")})` : ""}.`);
       }
     },
 

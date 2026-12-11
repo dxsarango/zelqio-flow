@@ -83,11 +83,13 @@ Zelqio Flow revisa qué ofrece Paseo en cada versión, además de comprobar que 
 
 La aplica el propietario: **Paseo 0.21.1** y el commit de `main` que integre la migración a 0.21. Sustituye a cualquier instrucción anterior. Hasta entonces, no aceptar la actualización de Paseo Desktop: el plugin instalado declara `<0.21.0` y dejaría de cargar.
 
-**0. Ventana segura** (si algo falla, no seguir): Runs → Activas vacío y ninguna entrega Git pendiente; `paseo agent ls -g` sin agentes en ejecución; `paseo permit ls` sin permisos pendientes.
+**0. Ventana segura** (si algo falla, no seguir; repetirla antes de una vuelta atrás): Runs → Activas vacío y ninguna entrega Git pendiente; `paseo agent ls -g --background` sin agentes en ejecución ni inicializando; en la aplicación, ningún agente esperando comandos en segundo plano, vigilancias de PR u otros agentes; `paseo permit ls` sin permisos pendientes.
 
-**1. Copia, con Paseo Desktop cerrado y el daemon detenido** (PowerShell):
+**1. Copia, con el daemon detenido.** Cerrar Paseo Desktop, detener el daemon y comprobar que está detenido antes de copiar (PowerShell):
 
 ```powershell
+paseo daemon stop
+paseo daemon status                                  # debe figurar detenido
 $backup = "$HOME\zelqio-backup-$(Get-Date -Format yyyyMMdd-HHmm)"
 New-Item -ItemType Directory "$backup\zelqio", "$backup\paseo" | Out-Null
 Copy-Item "$HOME\.zelqio-flow*" "$backup\zelqio" -Recurse
@@ -110,4 +112,4 @@ No desinstalar el plugin para actualizarlo: `paseo plugin remove` borra sus ajus
 
 **4. Comprobar**, sin lanzar trabajo: `paseo daemon status` muestra 0.21.1; `paseo plugin ls zelqio-flow` → `running`; Runs conserva el historial; los agentes anteriores siguen en sus workspaces.
 
-**Vuelta atrás:** cerrar Paseo Desktop, instalar Paseo 0.20.3, `git -C C:\dev\zelqio-flow-live checkout --detach <commit anotado>` y `paseo plugin reload zelqio-flow`. Si falta algún agente, restaurar la copia de `.paseo` con el daemon detenido.
+**Vuelta atrás:** repetir la ventana segura, cerrar Paseo Desktop, `paseo daemon stop` y comprobar con `paseo daemon status`; instalar Paseo 0.20.3, `git -C C:\dev\zelqio-flow-live checkout --detach <commit anotado>` y `paseo plugin reload zelqio-flow`. Si falta algún agente, detener de nuevo el daemon y restaurar la copia de `.paseo`.
