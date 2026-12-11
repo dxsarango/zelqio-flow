@@ -101,23 +101,6 @@ it("sends Auto Accept only to switch it off", async () => {
   expect(configs).toEqual([{ provider: "opencode/m", options: { auto_accept: false } }, { provider: "opencode/m" }]);
 });
 
-it("switches Auto Accept off on a custom provider that offers it, and creates nothing when it cannot tell", async () => {
-  const configs: unknown[] = [];
-  const create = async (options: { config: unknown }) => { configs.push(options.config); return { id: "agent-1" }; };
-  const controls: Record<string, unknown> = {
-    "my-opencode/m": { controls: [{ type: "toggle", key: "auto_accept", label: "Auto Accept" }] },
-    "other/m": { controls: [] },
-    "broken/m": { error: "unavailable" },
-  };
-  const listControls = async (draft: { provider: string }) => controls[draft.provider];
-  const port = paseoAgentPort(() => ({ agents: { create }, providers: { listControls } }) as unknown as PaseoApi);
-  const base = { key: "run-1-a1", model: "m", cwd: "/fixture", title: "T", prompt: "P", metadata: {}, autoAccept: false as const };
-  await port.create({ ...base, provider: "my-opencode" });
-  await port.create({ ...base, provider: "other" });
-  await expect(port.create({ ...base, provider: "broken" })).rejects.toMatchObject({ name: "DaemonRpcError" });
-  expect(configs).toEqual([{ provider: "my-opencode/m", options: { auto_accept: false } }, { provider: "other/m" }]);
-});
-
 it("reads the agent's native queue from the 0.19 handle", async () => {
   const list = vi.fn(async () => ({ held: true, items: [{ id: "m1" }, { id: "m2" }] }));
   const api = { agents: { ref: () => ({ queue: { list } }) } } as unknown as PaseoApi;

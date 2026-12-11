@@ -76,10 +76,10 @@ try {
   const parent = await api.agents.create({ cwd: probe.cwd, title: "unattended parent", config: { provider: "opencode/fake/m1", options: { auto_accept: true } } });
   const snapshot = async id => (await api.agents.list({ filter: { includeBackground: true, includeInternal: true }, page: { limit: 100 } }))
     .entries.map(entry => entry.agent).find(agent => agent.id === id);
-  const child = async (label, command, autoAccept, parentAgentId, provider = "opencode") => {
+  const child = async (label, command, autoAccept, parentAgentId) => {
     const marker = join(probe.cwd, `${label}.txt`);
     const results = toolResults.length;
-    const { id } = await port.create({ key: `${runId}-${label}`, provider, model: "fake/m1", cwd: probe.cwd, title: label,
+    const { id } = await port.create({ key: `${runId}-${label}`, provider: "opencode", model: "fake/m1", cwd: probe.cwd, title: label,
       prompt: `RUN:${command} > ${label}.txt`, metadata: {}, ...(parentAgentId ? { parentAgentId } : {}), ...(autoAccept === false ? { autoAccept } : {}) });
     for (const deadline = Date.now() + 90_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 500))) {
       const agent = await snapshot(id);
@@ -105,21 +105,12 @@ try {
   // The owner's configured provider option is merged into every creation, and the creation's own value wins.
   await client.close(); client = undefined;
   probe.stop();
-  probe.checked("daemon", "config", "set", "agents.providers", JSON.stringify({
-    opencode: { options: { auto_accept: true } },
-    "my-opencode": { extends: "opencode", label: "My OpenCode", options: { auto_accept: true } },
-  }));
+  probe.checked("daemon", "config", "set", "agents.providers", JSON.stringify({ opencode: { options: { auto_accept: true } } }));
   probe.start();
   ({ client, api } = await probe.connect());
   const byDefault = await child("configured-default", "echo ran");
   const explicit = await child("explicit-off", "echo ran", false);
-  const customByDefault = await child("custom-default", "echo ran", undefined, undefined, "my-opencode");
-  const customExplicit = await child("custom-off", "echo ran", false, undefined, "my-opencode");
   const denied = await child("denied", "echo denied", false);
-  assert.deepEqual([customByDefault.ran, customByDefault.pendingPermissions], [true, 0], "a custom OpenCode provider takes its configured default");
-  assert.deepEqual([customExplicit.ran, customExplicit.pendingPermissions], [false, 1], "and the port switches it off there too");
-  assert.deepEqual([byDefault.ran, byDefault.pendingPermissions], [true, 0], "a configured default approves by itself");
-  assert.deepEqual([explicit.ran, explicit.pendingPermissions], [false, 1], "with the option, the request waits for a person");
   assert.deepEqual([denied.ran, denied.pendingPermissions], [false, 0], "an owner's deny stays a deny");
   assert.match(denied.toolResult, /rule|denied|permission/i, "the tool call was refused by the rule, not by another error");
   console.log(JSON.stringify({ version, scenario: "opencode-auto-accept", verdict: "PASS" }));

@@ -37,7 +37,7 @@ Los revisores y QA no reciben permisos distintos de los anteriores.
 ## Cambios propuestos
 
 - **A. No amplía permisos (aplicado en #219, `04ad593`):** en el encargo de un worker OpenCode, indicar que lea y busque con `read`, `glob` y `grep` en lugar de comandos de shell, porque estos pueden quedar esperando a una persona. Es una instrucción, no una garantía.
-- **B. Reduce permisos (aplicado con autorización del propietario):** Zelqio crea sus workers OpenCode con `auto_accept: false` explícito, también en proveedores personalizados que ofrezcan ese control (se consulta a Paseo; si no se puede saber, no se crea el agente). El plugin solo puede enviar `false`. No se aplica a una coordinadora (pedida como tal, con tareas delegadas o conversación adoptada): la autorización fue para workers. **Rige al crear el agente:** quien use Paseo puede activar Auto Accept después en esa conversación.
+- **B. Reduce permisos (aplicado con autorización del propietario):** Zelqio crea sus workers OpenCode con `auto_accept: false` explícito cuando usan el proveedor integrado `opencode`. El plugin solo puede enviar `false`. No se aplica a una coordinadora (pedida como tal, con tareas delegadas o conversación adoptada): la autorización fue para workers. **Rige al crear el agente:** quien use Paseo puede activar Auto Accept después en esa conversación. **Límite:** un proveedor personalizado que extienda OpenCode con otro identificador no queda cubierto, porque el SDK del plugin no informa de qué proveedor extiende (solo la configuración del daemon, que incluye claves). El propietario no tiene hoy ninguno.
 - **C. Ampliaciones (`allow` de shell por agente): no se recomiendan.** Anularían `deny` suyos que coincidan, no protegen rutas externas y no restringen argumentos.
 
 ## Si la política efectiva se desconoce
@@ -53,8 +53,6 @@ Zelqio no lee la configuración de OpenCode. Ante la duda no añade reglas: el w
 | Hijo de un padre desatendido, sin opción ni valor configurado | espera aprobación |
 | Valor configurado `auto_accept: true`, sin la opción | ejecuta sin preguntar |
 | Mismo valor, con `auto_accept: false` | espera aprobación |
-| Proveedor personalizado basado en OpenCode, valor configurado, sin la opción | ejecuta sin preguntar |
-| El mismo, con la opción | espera aprobación |
 | Comando denegado por una regla | la regla lo rechaza |
 
 El propietario no tiene hoy ese valor configurado (se leyó solo esa clave), así que B no cambia nada visible: protege si se configura.

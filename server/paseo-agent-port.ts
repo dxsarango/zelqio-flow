@@ -10,19 +10,6 @@ function entriesOf(payload: unknown): TimelineEntry[] {
   return Array.isArray(entries) ? (entries as TimelineEntry[]) : [];
 }
 
-/** Whether the provider has OpenCode's Auto Accept switch. A creation that cannot find out is not sent. */
-async function offersAutoAccept(api: PaseoApi, input: { provider: string; model: string; cwd: string }): Promise<boolean> {
-  if (input.provider === "opencode") return true;
-  try {
-    const result = await api.providers.listControls({ provider: `${input.provider}/${input.model}`, cwd: input.cwd });
-    if (result.error) throw new Error(result.error);
-    return (result.controls ?? []).some(control => control.key === "auto_accept");
-  } catch {
-    // Nothing was created: a definite failure, never an agent that might approve by itself.
-    throw Object.assign(new Error("The provider's permission controls could not be read."), { name: "DaemonRpcError" });
-  }
-}
-
 /** Adapts the native Paseo SDK to what the run manager needs. Nothing here changes accounts, billing or permissions. */
 
 export function paseoAgentPort(api: () => PaseoApi): AgentPort {
@@ -30,14 +17,13 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
     async create(input) {
       // Paseo needs a provider and a model: asking for an agent without one is an invalid call, whatever the provider.
       if (!input.provider.trim() || !input.model.trim()) throw Object.assign(new Error("An agent needs a provider and a model."), { name: "DaemonRpcError" });
-      const switchOff = input.autoAccept === false && await offersAutoAccept(api(), input);
       const options = {
         idempotencyKey: input.key,
         config: {
           provider: `${input.provider}/${input.model}`,
           ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
           ...(input.modeId ? { modeId: input.modeId } : {}),
-          ...(switchOff ? { options: { auto_accept: false } } : {}),
+          ...(input.autoAccept === false ? { options: { auto_accept: false } } : {}),
         },
         prompt: input.prompt,
         clientMessageId: input.key,

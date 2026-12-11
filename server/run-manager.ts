@@ -113,7 +113,7 @@ export interface CreateAgentInput {
   /** Native permission mode of the provider (for example its automatic review), when one is chosen. */
   modeId?: string;
   workspaceId?: string;
-  /** Keep OpenCode's Auto Accept off, where the provider offers it. Nothing here can turn automatic approval on. */
+  /** OpenCode's Auto Accept. Only ever switched off: nothing here can turn automatic approval on. */
   autoAccept?: false;
 }
 
@@ -1344,11 +1344,10 @@ export class RunManager {
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
       if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = { runId: working.id, done: new Promise(resolve => { launched = resolve; }) };
-      // A root coordinates when it was asked to, has delegated, or is the owner's own adopted conversation.
-      const coordinates = !working.parentRunId && !working.local && (working.capability === "coordinate" || Boolean(working.adopted) ||
+      // A root coordinates when it was asked to, has delegated, or is the owner's adopted conversation. The stored Git
+      // baseline does not tell: a trivial task submitted to Zelqio records one too.
+      const coordinates = !working.parentRunId && !working.local && (working.capability === "coordinate" ||
         working.history.some(event => event.note === "adopted") || (await this.list()).some(entry => entry.parentRunId === working.id));
-      // A custom provider can be OpenCode under another id: the port asks Paseo whether it has the switch.
-      const mayAutoAccept = target.provider === "opencode" || ctx.catalog.providers.find(entry => entry.id === target.provider)?.source !== "builtin";
       const agentInput: CreateAgentInput = {
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
         workspaceId: working.gitPlan?.workspaceId,
@@ -1365,7 +1364,7 @@ export class RunManager {
         ...(modeId ? { modeId } : {}),
         // Paseo merges the owner's configured OpenCode options, Auto Accept included, into every agent a plugin creates;
         // the creation's own value wins. A worker's permission prompts stay with the person.
-        ...(mayAutoAccept && !coordinates ? { autoAccept: false as const } : {}),
+        ...(target.provider === "opencode" && !coordinates ? { autoAccept: false as const } : {}),
       };
       let startedAt = this.clock();
       const policyLocal = working.local?.policyId ? working.local : undefined;

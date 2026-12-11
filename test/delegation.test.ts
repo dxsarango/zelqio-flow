@@ -465,18 +465,33 @@ describe("delegation to native agents", () => {
     }
   });
 
-  it.each([["opencode", "builtin"], ["my-opencode", "custom"]] as const)("keeps Auto Accept off for a delegated %s worker and leaves a coordinator as Paseo creates it", async (id, source) => {
+  it("keeps Auto Accept off for a delegated OpenCode worker and leaves a coordinator as Paseo creates it", async () => {
     const native = new RunManager({
-      port: paseo, store: new VersionedStore({ dir: directory, name: `auto-accept-${id}`, version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
-      attempts: new AttemptJournal(join(directory, `auto-accept-${id}`), () => START),
-      readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id, source }] }),
-      readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { [id]: { use: "primary" as const, funding: "subscription" as const } } }),
+      port: paseo, store: new VersionedStore({ dir: directory, name: "auto-accept", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+      attempts: new AttemptJournal(join(directory, "auto-accept"), () => START),
+      readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id: "opencode" }] }),
+      readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { opencode: { use: "primary" as const, funding: "subscription" as const } } }),
       clock: () => START, maxConcurrent: 6,
     });
     const coordinator = await native.submit({ prompt: "Coordinate it", cwd: directory, role: "orchestrator", capability: "coordinate" });
     expect(paseo.created.at(-1)!.autoAccept).toBeUndefined();
     await native.delegate(coordinator.current!.agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
-    expect(paseo.created.at(-1)).toMatchObject({ provider: id, parentAgentId: coordinator.current!.agentId, autoAccept: false });
+    expect(paseo.created.at(-1)).toMatchObject({ provider: "opencode", parentAgentId: coordinator.current!.agentId, autoAccept: false });
+  });
+
+  it("keeps Auto Accept off for a trivial OpenCode task that records a Git baseline of the checkout", async () => {
+    const baseline = { repository: "repo", head: "a".repeat(40), ref: "refs/heads/main", dirty: [] };
+    const native = new RunManager({
+      port: paseo, store: new VersionedStore({ dir: directory, name: "baseline", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+      attempts: new AttemptJournal(join(directory, "baseline"), () => START),
+      readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id: "opencode" }] }),
+      readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { opencode: { use: "primary" as const, funding: "subscription" as const } } }),
+      git: { baseline: async () => baseline } as unknown as NonNullable<ConstructorParameters<typeof RunManager>[0]["git"]>,
+      clock: () => START, maxConcurrent: 6,
+    });
+    const run = await native.submit({ prompt: "Fix a typo", cwd: directory, complexity: "low" });
+    expect(run.adopted).toEqual(baseline);
+    expect(paseo.created.at(-1)).toMatchObject({ provider: "opencode", autoAccept: false });
   });
 
   it("reports tasks delegated after an earlier report before delivering the coordinator", async () => {
