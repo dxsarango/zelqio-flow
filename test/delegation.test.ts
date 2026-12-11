@@ -469,6 +469,51 @@ describe("delegation to native agents", () => {
     expect(await status(run.id)).toBe("delivered");
   });
 
+  const runsStore = () => new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+
+  it("does not close a report that a task created during its send has reopened", async () => {
+    const { run, agentId } = await root();
+    const first = await manager.delegate(agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
+    paseo.finish(first.current!.agentId, "first result");
+    await manager.onAgentUpdate(first.current!.agentId);
+    paseo.finish(agentId, "Waiting.");
+    // A second manager over the same store, as during an overlapping reload.
+    const other = new RunManager({
+      port: paseo, store: runsStore(), attempts: new AttemptJournal(directory, () => START),
+      readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings, clock: () => START, maxConcurrent: 6,
+    });
+    const send = paseo.send.bind(paseo);
+    paseo.send = async (id, text, key) => {
+      await send(id, text, key);
+      paseo.send = send;
+      await other.delegate(agentId, { title: "Two", prompt: "Two", role: "reviewer", capability: "review" });
+    };
+    await manager.tick();
+    expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ reported: false, pending: null });
+  });
+
+  it("integrates and reports a writer left unintegrated by an earlier report", async () => {
+    const { run, agentId } = await root();
+    const child = await manager.delegate(agentId, { title: "Edit", prompt: "Edit", capability: "implement" });
+    paseo.finish(child.current!.agentId, "edited");
+    await manager.onAgentUpdate(child.current!.agentId);
+    const gitPlan = { source: directory, repository: "repo", branch: "feat/edit", baseRef: "refs/heads/main", baseSha: "a".repeat(40) };
+    // What the previous version could leave behind: the flag says reported while the writer's commit is not integrated.
+    await runsStore().update(state => ({ result: undefined, next: { runs: state.runs.map(entry => entry.id === run.id ? { ...entry, gitPlan, reported: true }
+      : { ...entry, gitPlan, delivery: { state: "local" as const, sha: "b".repeat(40) } }) } }));
+    const integrate = vi.fn(async () => ({ state: "integrated" as const, sha: "b".repeat(40) }));
+    const upgraded = new RunManager({
+      port: paseo, store: runsStore(), attempts: new AttemptJournal(directory, () => START),
+      git: { integrate, retire: async () => false } as never,
+      readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings, clock: () => START, maxConcurrent: 6,
+    });
+    paseo.finish(agentId, "Done waiting.");
+    await upgraded.tick();
+    expect(integrate).toHaveBeenCalledOnce();
+    expect(paseo.agents.get(agentId)!.sent).toEqual([expect.stringContaining("edited")]);
+    expect((await upgraded.list()).find(entry => entry.id === run.id)?.status).toBe("running");
+  });
+
   it("retries a report with the same message id and content if sending fails", async () => {
     const { run, agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });

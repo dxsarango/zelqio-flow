@@ -1452,7 +1452,11 @@ export class RunManager {
     const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === `${run.id}-c`);
     // Each batch of delegated tasks has its own message id; a retry keeps the id that was recorded.
     const reportKey = pendingReport ? run.pending!.key : `${run.id}-c${children.length}`;
-    const needsReport = children.length > 0 && (!run.reported || pendingReport);
+    // A delivered writer whose commit is not integrated yet is never covered by an earlier report, whatever the flag says
+    // (for example one delegated before this version was installed).
+    const unintegrated = run.gitPlan !== undefined && children.some(child => child.status === "delivered" && child.gitPlan !== undefined
+      && WRITERS.has(child.capability) && (child.delivery?.state === "pending" || child.delivery?.state === "local"));
+    const needsReport = children.length > 0 && (!run.reported || pendingReport || unintegrated);
     const canRestoreForReport = snapshot?.status === "closed" && snapshot.restorable && needsReport;
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
@@ -1730,7 +1734,13 @@ export class RunManager {
 
   private async sendReport(run: RunRecord, children: RunRecord[], key: string): Promise<void> {
     await this.deps.port.send(run.current!.agentId, childReport(children), key);
-    await this.save({ ...run, reported: true, pending: null });
+    // Only the report that is still pending is closed: a task created while it was being sent has already reopened it.
+    await this.deps.store.update(state => {
+      const live = state.runs.find(entry => entry.id === run.id);
+      if (!live || live.pending?.key !== key) return { result: undefined };
+      const closed = { ...live, reported: true, pending: null, updatedAt: this.clock() };
+      return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => entry.id === run.id ? closed : entry) }) };
+    });
   }
 
   private async advanceDelivery(original: RunRecord): Promise<void> {
