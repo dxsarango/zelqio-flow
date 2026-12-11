@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export function isolate(root, run, git, version, { delegation = false, fixtureTools = delegation } = {}) {
+export function isolate(root, run, git, version, { delegation = false, fixtureTools = delegation, extraPath = [], extraEnv = {} } = {}) {
   assert.match(run, /^run-[a-z0-9-]+$/);
   assert(/^0\.\d+\.\d+$/.test(version), "Use a plain version such as 0.18.1; its packages must be installed in <sandbox>/v<version>");
   const sandbox = realpathSync(root);
@@ -21,10 +21,12 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
   const cwd = join(home, "workspace");
   const system = join(process.env.SystemRoot, "System32");
   const env = {
+    // First, so a scenario can add variables but never replace the isolated profile, temp or Git settings below.
+    ...extraEnv,
     SystemRoot: process.env.SystemRoot,
     SystemDrive: process.env.SystemDrive,
     ComSpec: process.env.ComSpec,
-    PATH: [dirname(process.execPath), dirname(realpathSync(git)), system, join(system, "WindowsPowerShell", "v1.0")].join(";"),
+    PATH: [dirname(process.execPath), dirname(realpathSync(git)), system, join(system, "WindowsPowerShell", "v1.0"), ...extraPath].join(";"),
     PATHEXT: ".COM;.EXE;.BAT;.CMD",
     USERPROFILE: profile,
     HOME: profile,
@@ -93,7 +95,12 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
     assert.deepEqual(atPort(listeners(), port), []);
     startRequested = true;
     checked("daemon", "start", "--timeout", delegation ? "180" : "30");
-    const status = checked("daemon", "status");
+    let status = checked("daemon", "status");
+    // A daemon that is still starting answers without its relay settings or worker; wait for the full answer.
+    for (let again = 0; again < 20 && status.relay === undefined; again += 1) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_000);
+      status = checked("daemon", "status");
+    }
     assert.equal(status.listen, endpoint);
     assert.equal(status.daemonVersion, version);
     assert.equal(status.desktopManaged, false);
@@ -141,5 +148,5 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
       throw error;
     }
   }
-  return { cwd, fixture, checked, git: gitIn, initialize, start, stop, verifyCleanup, connect };
+  return { cwd, fixture, profile, env, checked, git: gitIn, initialize, start, stop, verifyCleanup, connect };
 }

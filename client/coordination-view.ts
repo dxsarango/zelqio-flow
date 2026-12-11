@@ -1,4 +1,4 @@
-import type { CoordinationBase, CoordinatorPreview } from "../shared/coordination";
+import { usableCoordinationLocation, type CoordinationBase, type CoordinatorPreview } from "../shared/coordination";
 import { ZelqioError } from "../shared/errors";
 import type { RunRecord } from "../shared/runs";
 
@@ -24,8 +24,8 @@ export function startBlocker(input: { project: string | null; goal: string; prev
   if (!input.project) return "project";
   if (input.failed) return "unavailable";
   if (!input.preview) return "loading";
+  if (!usableCoordinationLocation(input.preview.workspace)) return "workspace";
   if (!input.preview.coordinator) return "noCoordinator";
-  if (input.preview.workspace === "blocked") return "workspace";
   const goal = input.goal.trim();
   if (!goal) return "goal";
   return goal.length > goalLimit ? "goalTooLong" : null;
@@ -41,17 +41,15 @@ export function baseStanding(base: CoordinationBase): "unknown" | "current" | "d
 
 export type BaseChoice = "current" | "integration";
 
-/** A choice exists when the integration branch is known, unless the open branch is that branch at that very commit. */
-export const offersChoice = (base: CoordinationBase): boolean => !!base.integration &&
-  (base.integration.sha !== base.sha || branchOfRef(base.ref) !== base.integration.ref.slice(base.integration.ref.indexOf("/") + 1));
+export type BasePick = { choice: BaseChoice; project: string; directory: string };
 
-/**
- * What a start would use: the person's pick, or else the integration branch when the open branch is missing some of its
- * commits. Being only ahead is continuing a branch.
- */
+export function basePickFor(pick: BasePick | null, project: string | null, base: CoordinationBase | null): BaseChoice | null {
+  return pick && pick.project === project && pick.directory === base?.directory ? pick.choice : null;
+}
+
+/** Use the explicit pick or default to the verified integration ref when available. */
 export function baseChoice(base: CoordinationBase, picked: BaseChoice | null): BaseChoice {
-  if (!offersChoice(base)) return "current";
-  return picked ?? (base.integration!.behind ? "integration" : "current");
+  return base.integration ? picked ?? "integration" : "current";
 }
 
 /** The base sent with the request: exactly the branch and commit on screen. */

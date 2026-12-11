@@ -3,6 +3,11 @@ import { defineZelqioRpc } from "./rpc";
 import { expectedBase, remoteDigest, workspaceId } from "./runs";
 import { gitWorkflow, localExecutionPolicy, projectKey, remoteAuthorization, strategy, workMode } from "./settings";
 
+const coordinationLocation = z.enum(["worktree", "directory", "managed", "retired", "inaccessible", "unverifiable"]);
+export type CoordinationLocation = z.infer<typeof coordinationLocation>;
+export const usableCoordinationLocation = (location: CoordinationLocation | "blocked") =>
+  location === "directory" || location === "worktree" || location === "managed";
+
 /** What a worktree would start from. Reading it changes nothing in the checkout. */
 export const coordinationBase = z.strictObject({
   ref: expectedBase.shape.ref,
@@ -31,8 +36,9 @@ export const coordinatorPreview = z.strictObject({
   mode: workMode,
   workflow: gitWorkflow,
   remoteAuthorization,
+  remoteAuthorizationNote: z.literal("remote_denied_above").optional(),
   /** `blocked`: Git cannot isolate this checkout now, so a start would fail. */
-  workspace: z.enum(["worktree", "directory", "blocked"]),
+  workspace: coordinationLocation.or(z.literal("blocked")),
   /** Null outside Git, or when the base could not be read. */
   base: coordinationBase.nullable(),
   permissions: z.enum(["native_review", "supervised", "provider_default"]),
@@ -49,6 +55,9 @@ export const coordinationOptionsRpc = defineZelqioRpc({
   input: z.strictObject({ projectKey: projectKey.optional(), workspaceId: workspaceId.optional() }),
   data: z.strictObject({
     projects: z.array(z.strictObject({ key: z.string().min(1).max(400), name: z.string().max(200).nullable() })).max(200),
-    selected: z.strictObject({ key: z.string().min(1).max(400), cwd: z.string().min(1).max(1024), preview: coordinatorPreview }).nullable(),
+    selected: z.strictObject({
+      key: z.string().min(1).max(400), cwd: z.string().min(1).max(1024), preview: coordinatorPreview,
+      recoveryProject: projectKey.optional(),
+    }).nullable(),
   }),
 });

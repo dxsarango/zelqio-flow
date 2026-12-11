@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AttemptJournal } from "../server/attempt-journal";
 import type { GitDelivery } from "../server/git-delivery";
 import type { ProviderExhaustion } from "../server/provider-exhaustion";
-import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
+import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput, type RunManagerDeps } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
+import { coordinatorPreview } from "../shared/coordination";
 import { normalizeProjectKey } from "../shared/project-key";
 import type { ProviderCatalogData } from "../shared/providers";
-import { runsState, type RunGitPlan } from "../shared/runs";
+import { runRecord, runsState, type RunGitPlan } from "../shared/runs";
 import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 
 const WORK = "/work/repo";
@@ -52,8 +53,11 @@ describe("starting a managed coordination", () => {
   let repository: boolean;
   let blocked: boolean;
   const plan: RunGitPlan = { repository: "r", source: WORK, baseRef: "refs/heads/main", baseSha: SHA, branch: "feat/coordination" };
+  const workspaceRepository = vi.fn<GitDelivery["workspaceRepository"]>(async cwd =>
+    ({ kind: "git", cwd, root: cwd, repository: plan.repository, linked: cwd !== WORK }));
   const git = {
     plan: async () => { if (blocked) throw new Error("operation in progress"); return repository ? plan : undefined; },
+    workspaceRepository,
     inspectCheckout: async (cwd: string) => ({ path: cwd, isGitCheckout: true, entryCount: 1, head: SHA, baseReachable: true, registered: true, dirtyEntries: 0, claimedByOther: false }),
     baseline: async () => ({ repository: "r", head: SHA, ref: "refs/heads/main", dirty: [] }),
     requireBase: async () => undefined,
@@ -63,16 +67,26 @@ describe("starting a managed coordination", () => {
     retire: async () => false,
   } as unknown as GitDelivery;
   const exhaustion = { active: vi.fn(async (): Promise<Record<string, number>> => ({})), peek: vi.fn(async (): Promise<Record<string, number>> => ({})), clear: vi.fn(async () => undefined), mark: vi.fn(async () => undefined) };
-  const build = (overrides: { sessionWaitMs?: number } = {}) => new RunManager({
+  const runStore = () => new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+  const build = (overrides: Pick<RunManagerDeps, "sessionWaitMs" | "verifyCoordinationContext"> = {}) => new RunManager({
     ...overrides,
     port,
-    store: new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+    store: runStore(),
     attempts: new AttemptJournal(directory),
     git,
     exhaustion: exhaustion as unknown as ProviderExhaustion,
     readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings,
   });
   const request = { prompt: "Review the change.", cwd: WORK, role: "orchestrator", capability: "coordinate" as const, key: "nc-1" };
+  const queued = () => {
+    const now = Date.now();
+    const { key, ...input } = request;
+    return runRecord.parse({
+      ...input, delegationKey: key, id: "run-existing", status: "queued", projectKey: WORK, attempts: 0,
+      complexity: null, current: null, suspended: {}, resumeAt: null, pending: null, handledError: null,
+      userBaseline: null, attention: false, result: null, error: null, history: [], createdAt: now, updatedAt: now,
+    });
+  };
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "zelqio-start-"));
@@ -81,6 +95,7 @@ describe("starting a managed coordination", () => {
     settings = { ...defaultSettings(), providers: { alpha: { use: "primary", funding: "subscription" } } };
     repository = true;
     blocked = false;
+    workspaceRepository.mockClear();
     exhaustion.active.mockResolvedValue({});
     exhaustion.active.mockClear();
     exhaustion.peek.mockResolvedValue({});
@@ -94,6 +109,46 @@ describe("starting a managed coordination", () => {
     expect(port.worktrees).toBe(1);
     expect(port.created[0].cwd).toBe("/wt/run");
     expect(run.adopted).toBeUndefined();
+  });
+
+  it("plans a worktree for a legacy queued coordinator with no saved Git plan", async () => {
+    const run = queued();
+    await runStore().save({ runs: [run] });
+    const restarted = build({ verifyCoordinationContext: true });
+    await restarted.recoverAfterRestart();
+    await restarted.tick();
+    expect(await restarted.list()).toMatchObject([{ id: run.id, status: "running", gitPlan: { baseSha: SHA, cwd: "/wt/run" } }]);
+    expect(port.worktrees).toBe(1);
+    expect(port.created).toMatchObject([{ cwd: "/wt/run", workspaceId: "ws-1" }]);
+  });
+
+  it("recovers an already requested coordinator even when its path is inaccessible at restart", async () => {
+    const run = queued();
+    const key = `${run.id}-a1`;
+    const journal = new AttemptJournal(directory);
+    await journal.reserve({ key, task: run.id, attempt: 1, maxConcurrent: 1 });
+    await runStore().save({ runs: [{
+      ...run, status: "running", attempts: 1, pending: { kind: "create", key },
+      gitPlan: { ...plan, cwd: "/wt/run", workspaceId: "ws-1" },
+    }] });
+    // Paseo already holds this agent under the key, but Zelqio did not get the acknowledgement.
+    const recoverAgent = vi.spyOn(port, "create").mockResolvedValue({ id: "agent-existing" });
+    workspaceRepository.mockResolvedValue({ kind: "inaccessible" });
+    try {
+      const restarted = build({ verifyCoordinationContext: true });
+      await restarted.recoverAfterRestart();
+      expect(workspaceRepository).not.toHaveBeenCalled();
+      expect(recoverAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, workspaceId: "ws-1" }));
+      expect(port.worktrees).toBe(0);
+      expect(await restarted.list()).toMatchObject([{ id: run.id, status: "running", pending: null, current: { agentId: "agent-existing" } }]);
+
+      const snapshot = await port.snapshot("agent-existing");
+      vi.spyOn(port, "snapshot").mockResolvedValue({ ...snapshot, status: "idle" });
+      await restarted.tick();
+      expect((await journal.read()).entries).toMatchObject([{ key, status: "settled", outcome: "succeeded" }]);
+    } finally {
+      workspaceRepository.mockReset();
+    }
   });
 
   it("shows the base and starts from exactly the one that was shown", async () => {
@@ -391,6 +446,20 @@ describe("starting a managed coordination", () => {
     // By its directory alone the workspace would be an unknown project.
     expect(await manager.previewCoordinator("/work/trees/topic")).toMatchObject({ strategySource: "global" });
     expect(await manager.submit({ ...request, cwd: "/work/trees/topic", projectKey })).toMatchObject({ projectKey, cwd: "/work/trees/topic" });
+  });
+
+  it.each([
+    ["denied", "per_project", "denied", "remote_denied_above"],
+    ["denied", undefined, "denied", undefined],
+    ["per_project", "denied", "denied", undefined],
+    ["per_project", "per_project", "per_project", undefined],
+  ] as const)("previews remote authorization for global %s and project %s", async (global, project, value, note) => {
+    const projectKey = normalizeProjectKey(WORK);
+    settings = { ...settings, remoteAuthorization: global,
+      projects: { [projectKey]: { remoteAuthorization: project, elevatedConfirmed: false } } };
+    const preview = coordinatorPreview.parse(await build().previewCoordinator("/work/trees/topic", undefined, projectKey));
+    expect(preview.remoteAuthorization).toBe(value);
+    expect(preview.remoteAuthorizationNote).toBe(note);
   });
 
   it("previews with the sources of the request that asks, not the ones launches use", async () => {

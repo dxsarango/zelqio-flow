@@ -4,10 +4,10 @@ import { SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { coordinationOptionsRpc, type CoordinatorPreview } from "../shared/coordination";
+import { coordinationOptionsRpc, usableCoordinationLocation, type CoordinatorPreview } from "../shared/coordination";
 import { unwrapResult } from "../shared/rpc";
 import { runsSubmitRpc } from "../shared/runs";
-import { baseChoice, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, keyFor, offersChoice, outcomeOfError, outcomeOfRun, pinProject, settleKey, startBlocker, type BaseChoice, type StartOutcome } from "./coordination-view";
+import { baseChoice, basePickFor, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, keyFor, outcomeOfError, outcomeOfRun, pinProject, settleKey, startBlocker, type BaseChoice, type BasePick, type StartOutcome } from "./coordination-view";
 import { Button, Line, Panel, type Colors } from "./flow-ui";
 import { messages } from "./translations";
 
@@ -37,7 +37,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
   const [started, setStarted] = useState<{ runId: string; agentId: string } | null>(null);
-  const [picked, setPicked] = useState<BaseChoice | null>(null);
+  const [basePick, setBasePick] = useState<BasePick | null>(null);
   /** The base the person had in front of them when they wrote the goal or picked one. */
   const [seen, setSeen] = useState<string | null>(null);
   const [moved, setMoved] = useState(false);
@@ -58,9 +58,14 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const selected = workspaceId ? detail.data?.selected?.key ?? null : draft;
   const preview = detail.data?.selected?.preview ?? null;
   const cwd = detail.data?.selected?.cwd ?? null;
+  const recoveryProject = detail.data?.selected?.recoveryProject;
+  const contextUnavailable = !!workspaceId && detail.isSuccess && !detail.data.selected;
   const failure = list.error ?? (selected || workspaceId ? detail.error : null);
   const blocker = startBlocker({ project: selected, goal, preview, failed: failure !== null });
   const base = preview?.base ?? null;
+  const picked = basePickFor(basePick, selected, base);
+  // Keep the pick through loading, but discard it once a different project or checkout is known.
+  if (basePick && ((selected && basePick.project !== selected) || (base && picked === null))) setBasePick(null);
   const token = base ? baseToken(base, picked) : null;
   const openAgent = navigation?.openAgent;
   const conversation = (agentId: string) => openAgent ? () => openAgent({ agentId, serverId: host.id }) : null;
@@ -70,7 +75,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     setChosen(null);
     setWorkspaceId(null);
     setOutcome(null);
-    setPicked(null);
+    setBasePick(null);
     setSeen(null);
     setMoved(false);
   };
@@ -115,9 +120,20 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   };
   return {
     open, goal, busy, outcome, started, projects, selected, workspaceId, preview, cwd, blocker, failure, moved, picked,
+    recoveryProject, contextUnavailable,
+    useOriginalProject: () => {
+      if (!recoveryProject || inFlight.current) return;
+      setWorkspaceId(null);
+      setChosen(recoveryProject);
+      setOutcome(null);
+      setBasePick(null);
+      setSeen(null);
+      setMoved(false);
+    },
     pickBase: (choice: BaseChoice) => {
-      setPicked(choice);
-      setSeen(base ? baseToken(base, choice) : null);
+      if (!base || !selected) return;
+      setBasePick({ choice, project: selected, directory: base.directory });
+      setSeen(baseToken(base, choice));
       setMoved(false);
       setOutcome(null);
     },
@@ -125,20 +141,28 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     show: () => { setStarted(null); setOpen(true); },
     /** Opens the panel for one workspace, keeping a goal already written. */
     showWorkspace: (id: string) => {
-      if (inFlight.current) return;
+      if (inFlight.current || (open && workspaceId === id)) return;
       setStarted(null);
       setOpen(true);
       setWorkspaceId(id);
       setChosen(null);
       setOutcome(null);
-      setPicked(null);
+      setBasePick(null);
       setSeen(null);
       setMoved(false);
     },
     close,
     start,
     // The placeholder is not a choice: only picking a project replaces a pinned one.
-    choose: (key: string) => { if (key) setChosen(key); setOutcome(null); setPicked(null); setSeen(null); setMoved(false); },
+    choose: (key: string) => {
+      if (!key) return;
+      setChosen(key);
+      if (key === selected) return;
+      setOutcome(null);
+      setBasePick(null);
+      setSeen(null);
+      setMoved(false);
+    },
     write: (value: string) => { setChosen(current => pinProject(current, selected)); setSeen(current => current ?? token); setGoal(value); setOutcome(null); },
     retry: () => { void list.refetch(); if (selected || workspaceId) void detail.refetch(); },
     viewRun: (runId: string) => { close(); onRun(runId); },
@@ -180,22 +204,28 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
   const coordinator = preview.coordinator;
   const base = preview.base;
   const standing = base ? baseStanding(base) : null;
+  if (!usableCoordinationLocation(preview.workspace)) {
+    return <Field colors={colors} label={t("coordination.directory")}>
+      <Value colors={colors}>{cwd}</Value>
+      <Value colors={colors} warning>{t(`coordination.workspace.${preview.workspace}`)}</Value>
+    </Field>;
+  }
   return <>
     <Field colors={colors} label={t("coordination.directory")}>
       <Value colors={colors}>{base?.directory ?? cwd}</Value>
       <Value colors={colors} muted>{t(`coordination.workspace.${preview.workspace}`)}</Value>
     </Field>
     {base ? <Field colors={colors} label={t("coordination.base")}>
-      {offersChoice(base) && base.integration ? <View accessibilityRole="radiogroup">
-        <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "current"} onPress={() => onPick("current")}
-          title={`${t("coordination.openBranch")}: ${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}
-          warning={standing === "differs"} detail={t(standing === "differs" ? "coordination.baseDiffers" : "coordination.baseCurrent", { ...base.integration })} />
+      {base.integration ? <View accessibilityRole="radiogroup">
         <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "integration"} onPress={() => onPick("integration")}
           title={`${t("coordination.integrationBranch")}: ${base.integration.ref} @ ${base.integration.sha.slice(0, 8)}`}
           detail={t("coordination.asFetched")} />
+        <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "current"} onPress={() => onPick("current")}
+          title={`${t("coordination.openBranch")}: ${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}
+          warning={standing === "differs"} detail={t(standing === "differs" ? "coordination.baseDiffers" : "coordination.baseCurrent", { ...base.integration })} />
       </View> : <>
         <Value colors={colors}>{`${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}</Value>
-        <Value colors={colors} muted>{base.integration ? t("coordination.baseCurrent", { ...base.integration }) : t("coordination.baseUnknown")}</Value>
+        <Value colors={colors} muted>{t("coordination.baseUnknown")}</Value>
       </>}
       {base.uncommitted ? <Value colors={colors} muted>{t("coordination.uncommitted", { count: base.uncommitted })}</Value> : null}
     </Field> : null}
@@ -217,6 +247,7 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
     </Field>
     <Field colors={colors} label={t("coordination.authorizations")}>
       <Value colors={colors}>{`${t("coordination.remote")}: ${t(`options.remote.${preview.remoteAuthorization}`)}`}</Value>
+      {preview.remoteAuthorizationNote ? <Value colors={colors} muted>{t(`prefs.scopes.notes.${preview.remoteAuthorizationNote}`)}</Value> : null}
       <Value colors={colors}>{`${t("coordination.localModels")}: ${t(`coordination.local.${preview.localExecution}`)}`}</Value>
       <Value colors={colors} muted>{t(`coordination.permissions.${preview.permissions}`)}</Value>
     </Field>
@@ -229,7 +260,7 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
 export function NewCoordinationPanel({ state, colors }: { state: NewCoordination; colors: Colors }) {
   const { t } = useTranslation(messages);
   const { outcome, blocker, preview, projects, busy } = state;
-  const empty = !state.loadingProjects && !state.failure && projects.length === 0;
+  const empty = !state.workspaceId && !state.loadingProjects && !state.failure && projects.length === 0;
   // Escape closes on web. The text field stops its key events there, so it listens on its own; elsewhere Cancel is the way out.
   const dismiss = (key: string | undefined) => { if (key === "Escape" && !busy) state.close(); };
   const escape = { onKeyDown: (event: { key?: string }) => dismiss(event.key) } as object;
@@ -242,7 +273,7 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
     <Panel colors={colors} title={t("coordination.title")}>
       {state.loadingProjects ? <Line colors={colors} muted>{t("state.loading")}</Line> : null}
       {empty ? <Line colors={colors}>{t("coordination.noProjects")}</Line> : null}
-      {state.workspaceId ? <Line colors={colors}>{`${t("coordination.project")}: ${projects.find(item => item.key === state.selected)?.name ?? state.selected ?? t("state.loading")}`}</Line>
+      {state.workspaceId ? state.contextUnavailable ? null : <Line colors={colors}>{`${t("coordination.project")}: ${projects.find(item => item.key === state.selected)?.name ?? state.selected ?? t("state.loading")}`}</Line>
         : projects.length ? <SettingsSelect label={t("coordination.project")} value={state.selected ?? ""}
         options={[...(state.selected ? [] : [{ value: "", label: t("coordination.selectProject") }]), ...projects.map(item => ({ value: item.key, label: item.name || item.key }))]}
         onValueChange={state.choose} disabled={busy} /> : null}
@@ -253,6 +284,10 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
           style={{ minHeight: 96, textAlignVertical: "top", padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6, color: colors.foreground, backgroundColor: colors.surface0, fontSize: 13 }} />
       </View>
       {preview && state.cwd ? <Preview preview={preview} cwd={state.cwd} colors={colors} picked={state.picked} onPick={state.pickBase} busy={busy} /> : null}
+      {state.contextUnavailable ? <Line colors={colors}>{t("coordination.workspace.unverifiable")}</Line> : null}
+      {state.recoveryProject && !state.failure ? <View style={{ alignItems: "flex-start", paddingHorizontal: 12, paddingVertical: 6 }}>
+        <Button colors={colors} label={t("coordination.useOriginalProject")} disabled={busy} onPress={state.useOriginalProject} />
+      </View> : null}
       {state.failure ? <View style={{ paddingBottom: 8 }}>
         <Line colors={colors}>{[t("coordination.blocker.unavailable"), state.failure.message].join(" ")}</Line>
         <View style={{ paddingHorizontal: 12 }}><Button colors={colors} label={t("resources.retry")} onPress={state.retry} /></View>
@@ -261,7 +296,7 @@ export function NewCoordinationPanel({ state, colors }: { state: NewCoordination
         {message ? <Text style={{ color: colors.statusWarning, fontSize: 12, paddingHorizontal: 12, paddingVertical: 6 }}>{message}</Text> : null}
         {busy ? <Line colors={colors} muted>{t("coordination.starting")}</Line> : null}
         {!busy && state.moved ? <Line colors={colors}>{t("coordination.baseMoved")}</Line> : null}
-        {!busy && blocker && blocker !== "unavailable" && blocker !== "noCoordinator" && !empty
+        {!busy && blocker && blocker !== "unavailable" && blocker !== "noCoordinator" && blocker !== "workspace" && !empty && !state.contextUnavailable
           ? <Line colors={colors} muted>{t(`coordination.blocker.${blocker}`)}</Line> : null}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8, padding: 12, borderTopWidth: 1, borderColor: colors.border }}>

@@ -7,7 +7,7 @@ import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
 import { coordinationProjects, coordinationWorkspace } from "./server/coordination-projects";
 import { coordinationOptionsRpc } from "./shared/coordination";
-import { delegationTools, type ChildSummary } from "./server/delegation-tools";
+import { childSummary, delegationTools } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
@@ -54,7 +54,7 @@ import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
 /** How often waiting and running runs are looked at. Overridable only through the environment, for tests. */
-const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. To have work reviewed independently, delegate a review task whose instructions name the full commit hash, read its result and record the verdict with zelqio_review. Do not delegate trivial work.";
+const DELEGATION_GUIDANCE = "Zelqio Flow can run parts of this work on other agents. Use zelqio_delegate for a self-contained task (name its role; Zelqio Flow picks the authorized model), zelqio_wait to wait for results and zelqio_status to review them. Delegated agents cannot delegate again. To have work reviewed independently, delegate a review task whose instructions name the full delivered commit hash exactly as zelqio_status shows it, read its result and record the verdict with zelqio_review. Do not delegate trivial work.";
 
 const TICK_MS = Math.max(250, Number(process.env.ZELQIO_TICK_MS) || 30_000);
 /** How often finished runs are checked against the retention policy. */
@@ -112,6 +112,7 @@ export default function contribute(server: PluginServerContext) {
     exhaustion,
     availability,
     git,
+    verifyCoordinationContext: true,
     readRoles,
     // Test-only overrides; production keeps the defaults.
     recheckMs: Number(process.env.ZELQIO_RECHECK_MS) || undefined,
@@ -200,18 +201,12 @@ export default function contribute(server: PluginServerContext) {
     return recovered;
   };
 
-  const summarize = (run: Awaited<ReturnType<typeof runs.list>>[number]): ChildSummary => ({
-    id: run.id,
-    title: run.title ?? run.prompt.slice(0, 80),
-    status: run.status,
-    provider: run.current?.provider,
-    model: run.current?.model,
-    result: run.result,
-    error: run.error,
-  });
+  // The integrated head is only read for a task Zelqio Flow recorded as integrated; an unreadable record stays unknown.
+  const summarize = async (run: Awaited<ReturnType<typeof runs.list>>[number]) =>
+    childSummary(run, run.delivery?.state === "integrated" ? await git.integratedHead(run.id).catch(() => null) : null);
   const delegation = delegationTools({
     delegate: async (agentId, input) => summarize(await runs.delegate(agentId, input)),
-    children: async agentId => (await runs.children(agentId)).map(summarize),
+    children: async agentId => Promise.all((await runs.children(agentId)).map(summarize)),
     cancel: async (agentId, childId) => summarize(await runs.cancelChild(agentId, childId)),
     // A new coordinator can ask before its launch has finished recording the session: let that finish, then only read.
     authority: async agentId => { await runs.sessionBound(agentId); return runs.authority(agentId); },
@@ -239,12 +234,24 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, runsSubmitRpc, async (input, { paseo }) => {
     await ready(paseo);
     const { workspaceId, ...request } = input;
-    if (!workspaceId) return runs.submit(request);
-    const found = coordinationWorkspace((await paseo.workspaces.list()).entries, workspaceId);
+    if (!workspaceId && request.capability !== "coordinate") return runs.submit(request);
+    const entries = (await paseo.workspaces.list()).entries;
+    const candidates = entries.filter(entry => entry.workspaceDirectory &&
+      normalizeProjectKey(entry.workspaceDirectory) === normalizeProjectKey(request.cwd));
+    const entry = workspaceId ? entries.find(item => item.id === workspaceId) : candidates[0];
+    if (!workspaceId) {
+      if (entry && (!coordinationWorkspace(entries, entry.id) || candidates.some(item =>
+        !item.projectRootPath || normalizeProjectKey(item.projectRootPath) !== normalizeProjectKey(entry.projectRootPath!) ||
+        item.workspaceKind !== entry.workspaceKind || item.projectKind !== entry.projectKind))) {
+        throw new ZelqioError("invalid_input", "Paseo could not verify the project for that directory.");
+      }
+      return runs.submit({ ...request, ...(entry ? { projectKey: normalizeProjectKey(entry.projectRootPath!) } : {}) }, entry);
+    }
+    const found = coordinationWorkspace(entries, workspaceId);
     if (!found || normalizeProjectKey(found.cwd) !== normalizeProjectKey(request.cwd)) {
       throw new ZelqioError("invalid_input", "That workspace is no longer open at that directory. Review it and start again.");
     }
-    return runs.submit({ ...request, cwd: found.cwd, projectKey: found.key });
+    return runs.submit({ ...request, cwd: found.cwd, projectKey: found.key }, entry);
   });
   // Read-only: projects Paseo has open and what `runs.submit` would use for a coordinator there. It starts no runtime and never calls `remember`: that
   // would let the periodic maintenance run for a request that only reads.
@@ -255,15 +262,20 @@ export default function contribute(server: PluginServerContext) {
     const projects = coordinationProjects(entries);
     const found = input.workspaceId ? coordinationWorkspace(entries, input.workspaceId)
       : input.projectKey ? projects.find(project => project.key === normalizeProjectKey(input.projectKey!)) : undefined;
-    if (input.workspaceId && !found) throw new ZelqioError("not_found", "Paseo has no open workspace with that id.");
+    const entry = input.workspaceId ? entries.find(item => item.id === input.workspaceId)
+      : found ? entries.find(item => item.workspaceDirectory && normalizeProjectKey(item.workspaceDirectory) === found.key) : undefined;
+    if (input.workspaceId && !entry) throw new ZelqioError("not_found", "Paseo has no open workspace with that id.");
     if (input.projectKey && !found) throw new ZelqioError("not_found", "Paseo has no open project with that key.");
+    const context = found ? await runs.coordinationContext(found.cwd, entry?.projectRootPath ?? found.key, entry, !!input.workspaceId) : null;
+    const location = context?.location === "directory" && !entry ? "unverifiable" : context?.location;
     const preview = found ? await runs.previewCoordinator(found.cwd, {
       readCatalog: async () => readCatalog(paseoSnapshotSource(paseo)),
       readUsage: () => usage.read(() => paseo.providers.listUsage()).catch(() => null),
-    }, found.key) : null;
+    }, found.key, location) : null;
+    const recoveryProject = projects.some(project => project.key === context?.recoveryProject) ? context?.recoveryProject : undefined;
     return {
       projects: projects.map(({ key, name }) => ({ key, name })),
-      selected: found && preview ? { key: found.key, cwd: found.cwd, preview } : null,
+      selected: found && preview ? { key: found.key, cwd: found.cwd, preview, ...(recoveryProject ? { recoveryProject } : {}) } : null,
     };
   });
   // Per-task decisions remain separate from the standing policy and accept no caller-supplied approver.
