@@ -3902,10 +3902,13 @@
       "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
       "status": "in_progress",
       "owner": "orchestrator",
-      "branch": "feat/coordinate-here",
-      "pr": 213,
+      "branch": "fix/opencode-native-search-hint",
+      "pr": 219,
       "blockers": [
-        "Falta validar con proveedores reales el desarrollo con entrega por PR y revisión independiente ligada al SHA (docs/evidence/S11-T10-managed-coordination.md §15, lo inicia el propietario).",
+        "Falta validar con proveedores reales el desarrollo con entrega por PR y revisión independiente ligada al SHA (docs/evidence/S11-T10-real-results-2026-12-10.md §7, lo inicia el propietario con la autorización remota global en «Por proyecto»).",
+        "El candidato b6c71d44 y su corrección local no se publican sin autorización del propietario.",
+        "El cambio B de permisos de OpenCode espera decisión del propietario (docs/evidence/S11-T10-opencode-permissions.md).",
+        "Propuesta C en PR #220 (borrador) pendiente de revisión independiente y validación visual; propuesta D sin iniciar.",
         "La continuidad tras un run terminal depende de PASEO-C01."
       ],
       "evidence": [
@@ -3971,6 +3974,15 @@
           "date": "2026-12-10",
           "notes": "B integrada en 6037a58: Coordinar aquí desde el workspace. A y B comprobadas en la interfaz aislada con proveedores sintéticos. La actualización preparada pasa a 6037a58.",
           "limitations": "Sin proveedores reales ni dispositivo físico. Un worktree creado a mano figura como proyecto propio. C y D aprobadas y pendientes, con plan en docs/ux/S11-T10-next-proposals.md."
+        },
+        {
+          "kind": "local",
+          "command": "pruebas por PR (#215 a #219 y #221), CI en Linux, macOS y Windows y revisión independiente por SHA en los cambios de riesgo",
+          "result": "PASS",
+          "sha": "04ad59372304765285fecd22abe282d381194afe",
+          "date": "2026-12-10",
+          "notes": "Correcciones tras la corrida real del propietario: evidencia Git en las herramientas, integración por defecto, evidencia sin CI inventada, informes de delegaciones posteriores, worktrees retirados e indicación de búsqueda nativa para OpenCode. Actualización preparada a 04ad593.",
+          "limitations": "Sin proveedores reales ni validación visual de estos cambios. Detalle en docs/evidence/S11-T10-real-results-2026-12-10.md."
         }
       ]
     }
