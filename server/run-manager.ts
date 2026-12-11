@@ -1514,12 +1514,16 @@ export class RunManager {
         await this.exhausted({ ...run, userBaseline: snapshot.lastUserMessageAt }, full ?? "", limit.resetsAt, false, true);
         return;
       }
+      // Integrating erases the sign that a report is still owed, so that is recorded first.
+      if (unintegrated && run.reported) await this.amend(run.id, () => ({ reported: false }));
       // Integrate completed writers before waiting for dependents that need their commits.
       const reportedChildren = needsReport ? await this.integrateChildren(run, children) : children;
       if (!reportedChildren || reportedChildren.some(child => !TERMINAL.has(child.status))) return;
       if (needsReport) {
-        await this.save({ ...run, pending: { kind: "report", key: reportKey } });
-        await this.sendReport(run, reportedChildren, reportKey);
+        // Marked only while it still covers every delegated task; otherwise the next pass builds a new one.
+        const covered = new Set(reportedChildren.map(child => child.id));
+        if (await this.amend(run.id, (_live, runs) => runs.some(entry => entry.parentRunId === run.id && !covered.has(entry.id))
+          ? null : { pending: { kind: "report", key: reportKey } })) await this.sendReport(run, reportedChildren, reportKey);
         return;
       }
       const reply = clip(full, MAX_REPLY);
@@ -1735,11 +1739,17 @@ export class RunManager {
   private async sendReport(run: RunRecord, children: RunRecord[], key: string): Promise<void> {
     await this.deps.port.send(run.current!.agentId, childReport(children), key);
     // Only the report that is still pending is closed: a task created while it was being sent has already reopened it.
-    await this.deps.store.update(state => {
-      const live = state.runs.find(entry => entry.id === run.id);
-      if (!live || live.pending?.key !== key) return { result: undefined };
-      const closed = { ...live, reported: true, pending: null, updatedAt: this.clock() };
-      return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => entry.id === run.id ? closed : entry) }) };
+    await this.amend(run.id, live => live.pending?.key === key ? { reported: true, pending: null } : null);
+  }
+
+  /** Changes fields of the stored run as it is now, in one update; `change` returns null to leave it. */
+  private amend(id: string, change: (live: RunRecord, runs: readonly RunRecord[]) => Partial<RunRecord> | null): Promise<boolean> {
+    return this.deps.store.update(state => {
+      const live = state.runs.find(entry => entry.id === id);
+      const patch = live && change(live, state.runs);
+      if (!live || !patch) return { result: false };
+      const next = { ...live, ...patch, updatedAt: this.clock() };
+      return { result: true, next: runsState.parse({ runs: state.runs.map(entry => entry.id === id ? next : entry) }) };
     });
   }
 
