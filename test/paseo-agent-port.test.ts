@@ -14,15 +14,13 @@ it("uses a stable native message ID for the initial prompt so Paseo records it i
   }));
 });
 
-it("resumes through the source-less native send API with a stable message ID", async () => {
-  const send = vi.fn(async (_text: string, options: { messageId: string; activeTurnBehavior?: string }) => {
-    if (options.activeTurnBehavior === "queue") throw new Error("Queue needs an agent sender");
-  });
+it("queues what it sends, so a turn that started meanwhile is never interrupted", async () => {
+  const send = vi.fn(async () => undefined);
   const ref = vi.fn(() => ({ send }));
   const api = { agents: { ref } } as unknown as PaseoApi;
   await paseoAgentPort(() => api).send("agent-1", "Continue", "run-1-r1");
   expect(ref).toHaveBeenCalledWith("agent-1");
-  expect(send).toHaveBeenCalledWith("Continue", { messageId: "run-1-r1" });
+  expect(send).toHaveBeenCalledWith("Continue", { messageId: "run-1-r1", activeTurnBehavior: "queue" });
 });
 
 it("exposes a closed agent's persistence without treating it as archived", async () => {

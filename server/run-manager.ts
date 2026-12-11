@@ -60,6 +60,8 @@ export interface AgentSnapshot {
   waiting?: boolean;
 }
 
+const BUDGET_UNCONFIRMED = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
+
 /** What stands for the session of an agent whose provider has reported none. */
 export const standInSession = (agentId: string) => `agent:${agentId}`;
 
@@ -1500,15 +1502,16 @@ export class RunManager {
       return;
     }
     const busy = snapshot.status === "initializing" || snapshot.status === "running";
-    // A local run has a fixed time budget from the moment its agent started. Cancelling uses the regular cancel path.
-    if ((busy || snapshot.waiting) && run.local?.state === "consumed" && this.clock() - run.current.startedAt >= run.local.budgetMs) {
+    // A local run has a fixed time budget from the moment its agent started. Cancelling uses the regular cancel path. A
+    // stop that was not confirmed stays owed even if the agent is quiet later: its answer came after the deadline.
+    if (run.local?.state === "consumed" && this.clock() - run.current.startedAt >= run.local.budgetMs
+      && (busy || snapshot.waiting || run.history.some(entry => entry.note === BUDGET_UNCONFIRMED))) {
       try {
         if (!run.local.policyId) await this.deps.port.stop(run.current.agentId);
         await this.stopRun(run, "local time budget reached");
       } catch {
         // The slot stays reserved and the stop is tried again; a person is told once.
-        const note = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
-        if (!run.history.some(entry => entry.note === note)) await this.save(this.note({ ...run, attention: true }, "waiting", { note }));
+        if (!run.history.some(entry => entry.note === BUDGET_UNCONFIRMED)) await this.save(this.note({ ...run, attention: true }, "waiting", { note: BUDGET_UNCONFIRMED }));
       }
       return;
     }
@@ -2063,6 +2066,12 @@ ${childReport(children)}` : "");
     const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
+      // Read again just before sending: the agent may have woken, or a person taken over, while the reset was checked.
+      const fresh = await this.deps.port.snapshot(current.agentId);
+      if (fresh && (fresh.status === "running" || fresh.status === "initializing" || fresh.pendingPermissions || this.newerUserMessage(run, fresh))) {
+        await this.save({ ...run, resumeAt: now + this.recheckMs, attention: fresh.pendingPermissions > 0 });
+        return;
+      }
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
       const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, verifyAfter: undefined, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
       await this.save(marked);

@@ -194,6 +194,27 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota" });
   });
 
+  it("does not send a resume to an agent that woke up while the reset was being verified", async () => {
+    use("alpha", "primary");
+    const manager = build({ recheckMs: 500 });
+    await submit(manager);
+    paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
+    await manager.tick();
+    let [run] = await manager.list();
+    now = run.resumeAt! + 1;
+    usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+    const read = paseo.snapshot.bind(paseo);
+    let reads = 0;
+    vi.spyOn(paseo, "snapshot").mockImplementation(async id => {
+      const snapshot = await read(id);
+      return snapshot && ++reads > 1 ? { ...snapshot, status: "running" as const, lastError: null } : snapshot;
+    });
+    await manager.tick();
+    [run] = await manager.list();
+    expect(run).toMatchObject({ status: "waiting_quota", pending: null });
+    expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+  });
+
   it("never uses a provider the user switched off", async () => {
     use("alpha", "primary");
     use("beta", "primary");

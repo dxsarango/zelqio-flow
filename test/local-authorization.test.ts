@@ -654,6 +654,12 @@ describe("local authorization in the run manager", () => {
       expect(held).toMatchObject({ status: "running", attention: true });
       expect(held.history.filter(entry => entry.note?.startsWith("The local time budget is over"))).toHaveLength(1);
       expect(stop).toHaveBeenCalledTimes(2);
+
+      // The notice started a short turn that ended before this pass: its answer came after the deadline.
+      stop.mockRestore();
+      Object.assign(paseo.agents.get(run.current!.agentId)!, { status: "idle", waiting: false });
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "cancelled" });
     });
   });
 
