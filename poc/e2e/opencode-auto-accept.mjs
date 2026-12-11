@@ -9,7 +9,7 @@ import { isolate } from "./isolation.mjs";
 
 // What switches OpenCode's Auto Accept on for an agent the plugin creates, and what the option the agent port sends does
 // about it. Real daemon and real OpenCode, isolated; the model is a local stand-in, so nothing is consumed.
-const [, , sandbox, runId, git, opencode, version = "0.20.3"] = process.argv;
+const [, , sandbox, runId, git, opencode, version = "0.21.0"] = process.argv;
 assert(sandbox && runId && git && opencode,
   "Usage: node poc/e2e/opencode-auto-accept.mjs <sandbox> <run-id> <git.exe> <opencode.exe> [version]");
 

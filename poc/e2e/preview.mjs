@@ -7,7 +7,7 @@ import { isolate } from "./isolation.mjs";
 // Visual-review environment: an isolated daemon whose Zelqio Flow state is seeded with a synthetic run tree (a coordinator,
 // delegated tasks with dependencies, a reassignment and a task whose parent is outside the data). Terminal runs only, so
 // no agent is created and nothing external is consumed. The daemon stays up: stop it with `paseo daemon stop --home <home>`.
-const [, , sandbox, runId, git, version = "0.20.3"] = process.argv;
+const [, , sandbox, runId, git, version = "0.21.0"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/preview.mjs <sandbox> <run-id> <git.exe> [version]");
 const probe = isolate(sandbox, runId, git, version, { delegation: false, fixtureTools: false });
 const repository = fileURLToPath(new URL("../../", import.meta.url));

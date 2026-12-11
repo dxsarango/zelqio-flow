@@ -56,7 +56,11 @@ export interface AgentSnapshot {
   updatedAt?: number | null;
   /** When the turn in progress started, in epoch milliseconds. */
   turnStartedAt?: number | null;
+  /** Paseo waits on work the agent started, whatever its lifecycle says: it can start another turn by itself. */
+  waiting?: boolean;
 }
+
+const BUDGET_UNCONFIRMED = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
 
 /** What stands for the session of an agent whose provider has reported none. */
 export const standInSession = (agentId: string) => `agent:${agentId}`;
@@ -1497,13 +1501,21 @@ export class RunManager {
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
     }
-    if (snapshot.status === "initializing" || snapshot.status === "running") {
-      // A local run has a fixed time budget from the moment its agent started. Cancelling uses the regular cancel path.
-      if (run.local?.state === "consumed" && this.clock() - run.current.startedAt >= run.local.budgetMs) {
+    const busy = snapshot.status === "initializing" || snapshot.status === "running";
+    // A local run has a fixed time budget from the moment its agent started. Cancelling uses the regular cancel path. A
+    // stop that was not confirmed stays owed even if the agent is quiet later: its answer came after the deadline.
+    if (run.local?.state === "consumed" && this.clock() - run.current.startedAt >= run.local.budgetMs
+      && (busy || snapshot.waiting || run.history.some(entry => entry.note === BUDGET_UNCONFIRMED))) {
+      try {
         if (!run.local.policyId) await this.deps.port.stop(run.current.agentId);
         await this.stopRun(run, "local time budget reached");
-        return;
+      } catch {
+        // The slot stays reserved and the stop is tried again; a person is told once.
+        if (!run.history.some(entry => entry.note === BUDGET_UNCONFIRMED)) await this.save(this.note({ ...run, attention: true }, "waiting", { note: BUDGET_UNCONFIRMED }));
       }
+      return;
+    }
+    if (busy) {
       if (run.pending?.kind === "resume" && !pendingReport && this.newerUserMessage(run, snapshot)) {
         // A newer user message may be the resume or a person's own turn: the waiting check asks a person, never confirms.
         await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
@@ -1555,6 +1567,11 @@ export class RunManager {
         const covered = new Set(reportedChildren.map(child => child.id));
         if (await this.amend(run.id, (_live, runs) => runs.some(entry => entry.parentRunId === run.id && !covered.has(entry.id))
           ? null : { pending: { kind: "report", key: reportKey } })) await this.sendReport(run, reportedChildren, reportKey);
+        return;
+      }
+      // Results are integrated and reported above; only closing the run waits for the agent's own native work.
+      if (snapshot.waiting) {
+        await this.holdForNativeWork(run, snapshot);
         return;
       }
       const reply = clip(full, MAX_REPLY);
@@ -1808,7 +1825,7 @@ export class RunManager {
         await this.save({ ...run, delivery: { ...previous, state: "blocked", reason: "checkout_taken_over", nextAt: undefined } });
         return;
       }
-      if (run.current && (!snapshot || snapshot.status === "running" || snapshot.status === "initializing" || snapshot.pendingPermissions)) return;
+      if (run.current && (!snapshot || snapshot.status === "running" || snapshot.status === "initializing" || snapshot.waiting || snapshot.pendingPermissions)) return;
       const settings = await this.deps.readSettings();
       if (!settings) return;
       if (run.adopted && !run.gitPlan?.cwd) {
@@ -1925,7 +1942,7 @@ ${childReport(children)}` : "");
     if (run.attempts < this.maxAttempts) {
       const decision = await this.choose(working, ctx, { continuity: current, suspended });
       const alternative = decision.selected;
-      if (alternative && alternative.provider !== current.provider) {
+      if (alternative && alternative.provider !== current.provider && await this.canReplace(run, current.agentId)) {
         const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
         working = await this.prepareHandoff({ ...working, handledError: null, attention: false, stall: undefined }, handoffPrompt(run, activity), alternative);
         await this.launch(working, null);
@@ -1940,6 +1957,26 @@ ${childReport(children)}` : "");
       provider: current.provider, model: current.model, agentId: current.agentId, note: `until ${new Date(resumeAt).toISOString()}`,
     });
     await this.save(working);
+  }
+
+  /**
+   * A replacement starts only when, read again just before it, the old agent is quiet: no turn, no permission, no work
+   * Paseo waits on and nothing new from a person. So it cannot write beside its successor. Only observed: nothing is
+   * stopped here, since the agent may be in use.
+   */
+  private canReplace(run: RunRecord, agentId: string): Promise<boolean> {
+    return this.deps.port.snapshot(agentId).then(snapshot => !snapshot || (!snapshot.waiting && !snapshot.pendingPermissions
+      && snapshot.status !== "running" && snapshot.status !== "initializing" && !this.newerUserMessage(run, snapshot)), () => false);
+  }
+
+  /** Keeps a run open while its idle agent waits on its own work. A long quiet wait is flagged, never acted on. */
+  private async holdForNativeWork(run: RunRecord, snapshot: AgentSnapshot): Promise<void> {
+    const quietSince = this.stallMs > 0 && snapshot.updatedAt != null && this.clock() - snapshot.updatedAt > this.stallMs ? snapshot.updatedAt : undefined;
+    const attention = snapshot.pendingPermissions > 0 || quietSince !== undefined;
+    if (attention === run.attention && (quietSince !== undefined) === (run.stall !== undefined)) return;
+    const next: RunRecord = { ...run, attention, stall: quietSince === undefined ? undefined : { lastProgressAt: quietSince } };
+    await this.save(quietSince === undefined ? next : this.note(next, "stalled", { agentId: snapshot.id,
+      note: `waiting on its own work for ${Math.floor((this.clock() - quietSince) / 60_000)} minutes` }));
   }
 
   /** Whether the agent received a user message after the run's baseline (the exhaustion, for older runs). */
@@ -2029,6 +2066,12 @@ ${childReport(children)}` : "");
     const decision = await this.choose({ ...run, suspended }, ctx, { continuity: current, suspended });
     const originalOk = verified && decision.ranked.some(target => target.provider === current.provider && target.model === current.model);
     if (originalOk) {
+      // Read again just before sending: the agent may have woken, or a person taken over, while the reset was checked.
+      const fresh = await this.deps.port.snapshot(current.agentId);
+      if (fresh && (fresh.status === "running" || fresh.status === "initializing" || fresh.pendingPermissions || this.newerUserMessage(run, fresh))) {
+        await this.save({ ...run, resumeAt: now + this.recheckMs, attention: fresh.pendingPermissions > 0 });
+        return;
+      }
       const key = `${run.id}-r${run.history.filter(entry => entry.kind === "resumed").length + 1}`;
       const marked: RunRecord = { ...run, suspended, unverifiedChecks: 0, verifyAfter: undefined, attention: false, status: "running", resumeAt: null, pending: { kind: "resume", key }, handledError: run.handledError };
       await this.save(marked);
@@ -2045,7 +2088,7 @@ ${childReport(children)}` : "");
       return;
     }
     const alternative = decision.selected;
-    if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts) {
+    if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts && await this.canReplace(run, current.agentId)) {
       const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
       await this.launch(await this.prepareHandoff({ ...run, suspended, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;

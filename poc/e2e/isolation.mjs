@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export function isolate(root, run, git, version, { delegation = false, fixtureTools = delegation, extraPath = [], extraEnv = {} } = {}) {
+export function isolate(root, run, git, version, { delegation = false, fixtureTools = delegation, extraPath = [], extraEnv = {}, reuse = false } = {}) {
   assert.match(run, /^run-[a-z0-9-]+$/);
   assert(/^0\.\d+\.\d+$/.test(version), "Use a plain version such as 0.18.1; its packages must be installed in <sandbox>/v<version>");
   const sandbox = realpathSync(root);
@@ -15,7 +15,13 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
   const homeRoot = join(sandbox, delegation ? "home-deleg" : "home-e2e");
   if (existsSync(homeRoot)) assert.equal(realpathSync(homeRoot), homeRoot);
   const home = join(homeRoot, run);
-  assert(!existsSync(home), "Use a fresh run identifier");
+  // `reuse` reopens the home an earlier daemon of the same probe created, to check an upgrade or a rollback over its data.
+  assert.equal(existsSync(home), reuse, reuse ? "No earlier home to reopen" : "Use a fresh run identifier");
+  if (reuse) {
+    // Checked before anything is written there: it must be the directory itself, not a link, with its daemon stopped.
+    assert.equal(realpathSync(home), home, "The reused home must be the directory the first stage created");
+    assert(!existsSync(join(home, "paseo.pid")), "Stop the daemon of the reused home first");
+  }
   const profile = join(home, "profile");
   const fixture = join(home, "fixture");
   const cwd = join(home, "workspace");
@@ -76,6 +82,7 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
   assert(port, `No free port in ${firstPort}–${firstPort + 9}`);
   const endpoint = `127.0.0.1:${port}`;
   if (fixtureTools) env.ZELQIO_E2E_ENDPOINT = endpoint;
+  if (reuse) checked("daemon", "config", "set", "daemon.listen", endpoint);
   function initialize() {
     mkdirSync(homeRoot, { recursive: true });
     mkdirSync(home);
@@ -148,5 +155,5 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
       throw error;
     }
   }
-  return { cwd, fixture, profile, env, checked, git: gitIn, initialize, start, stop, verifyCleanup, connect };
+  return { home, cwd, fixture, profile, env, checked, git: gitIn, initialize, start, stop, verifyCleanup, connect };
 }
