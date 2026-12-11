@@ -80,12 +80,21 @@ describe("evidence.preview RPC", () => {
         available: true, deliveryState: "integrated", prUrl: "https://github.com/o/r/pull/1",
         projection: {
           candidateSha: SHA, ready: false,
-          evidence: { local: [{ status: "NOT_RUN", limitations: ["partial_coverage"] }], ci: [{ status: "PASS" }] },
+          evidence: { local: [{ status: "NOT_RUN", limitations: ["partial_coverage"] }], ci: [{ status: "NOT_RUN", limitations: ["not_recorded"] }] },
         },
       },
     });
     expect(JSON.stringify(ok)).not.toContain(CALLER_SHA);
     expect(await readFile(join(directory, "runs.json"), "utf8")).toBe(before);
+  });
+
+  it("never reads a delivery state as a CI result", async () => {
+    const states = ["integrated", "merged", "direct", "checks", "review", "blocked", "local", "remote_denied"] as const;
+    await seed(states.map(state => run(state, { delivery: { state, sha: SHA }, outcome: { state: "ok", notes: [] } })));
+    const mock = start();
+    for (const state of states) {
+      expect(await mock.call(evidencePreviewRpc, { runId: state })).toMatchObject({ data: { projection: { ready: false, evidence: { ci: [{ status: "NOT_RUN" }] } } } });
+    }
   });
 
   it("does not report ready while checks are pending or the outcome needs review", async () => {
