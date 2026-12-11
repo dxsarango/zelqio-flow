@@ -1319,7 +1319,9 @@ export class RunManager {
         workspaceId: working.gitPlan?.workspaceId,
         prompt: (handoff ?? (run.parentRunId ? `${run.prompt}\n\n(Delegated task${run.title ? `: ${run.title}` : ""}. Finish with a concise report of what you did.)` : run.prompt)) +
           (delegatedReader ? "\n\nRead-only task: inspect and report. Do not modify files, Git state, or remotes." : working.gitPlan
-            ? "\n\nWork in the assigned checkout. Leave commits and remote publication to Zelqio Flow. Keep the checkout clean before delegating work that needs your changes." : ""),
+            ? "\n\nWork in the assigned checkout. Leave commits and remote publication to Zelqio Flow. Keep the checkout clean before delegating work that needs your changes." : "") +
+          // An instruction, not a permission: it changes nothing about what the provider allows.
+          (target.provider === "opencode" ? "\n\nRead and search files with your read, glob and grep tools rather than shell commands: shell commands can wait for a person's approval." : ""),
         title: `Zelqio · ${run.title ?? clip(run.prompt, 48)}`,
         // A run that asked for a local model never gets the delegation tools, on whichever provider it ends up.
         metadata: { "zelqio.run": run.id, "zelqio.attempt": String(attempt), ...(run.parentRunId ? { "zelqio.parent": run.parentRunId } : {}), ...(run.local ? { "zelqio.local": "1" } : {}) },

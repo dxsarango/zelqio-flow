@@ -446,6 +446,24 @@ describe("delegation to native agents", () => {
     expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ status: "delivered", result: "All integrated." });
   });
 
+  it("asks only an OpenCode agent to search with its own tools, without choosing any permission mode", async () => {
+    const providers = ["alpha", "opencode"];
+    for (const id of providers) {
+      const native = new RunManager({
+        port: paseo, store: new VersionedStore({ dir: directory, name: `hint-${id}`, version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+        attempts: new AttemptJournal(join(directory, id), () => START),
+        readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id }] }),
+        readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { [id]: { use: "primary" as const, funding: "subscription" as const } } }),
+        clock: () => START, maxConcurrent: 6,
+      });
+      await native.submit({ prompt: "Do it", cwd: directory });
+      const created = paseo.created.at(-1)!;
+      expect(created.provider).toBe(id);
+      expect(created.prompt.includes("read, glob and grep tools")).toBe(id === "opencode");
+      expect(created.modeId).toBeUndefined();
+    }
+  });
+
   it("retries a report with the same message id and content if sending fails", async () => {
     const { run, agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
