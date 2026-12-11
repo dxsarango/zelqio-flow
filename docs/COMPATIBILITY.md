@@ -65,7 +65,7 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-La aplica el propietario: **Zelqio Flow `04ad593`** (main tras #215, #216, #217, #218, #219 y #221). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior.
+La aplica el propietario: **Zelqio Flow `45254fd`** (main tras #215, #216, #217, #218, #219, #221 y #223). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior.
 
 Estado leído el 2026-12-10, sin modificar nada: plugin `zelqio-flow` desde `C:\dev\zelqio-flow-live`, en HEAD desacoplado `6037a58` y sin cambios locales.
 
@@ -79,12 +79,12 @@ New-Item -ItemType Directory "$backup\state" | Out-Null
 Copy-Item "$HOME\.zelqio-flow*" "$backup\state" -Recurse
 git -C C:\dev\zelqio-flow-live status --short      # debe salir vacío
 git -C C:\dev\zelqio-flow-live fetch origin
-git -C C:\dev\zelqio-flow-live checkout --detach 04ad59372304765285fecd22abe282d381194afe
+git -C C:\dev\zelqio-flow-live checkout --detach 45254fd1216140ecf659884332ab52c2180a5343
 git -C C:\dev\zelqio-flow-live rev-parse HEAD      # debe coincidir con el SHA anterior
 paseo plugin reload zelqio-flow
 ```
 
-No hay dependencias nuevas ni campos nuevos en los datos. Tu checkout de desarrollo no se toca.
+No hay dependencias nuevas ni campos nuevos en los datos. Tu checkout de desarrollo no se toca. El cambio de Auto Accept (#223) no se nota al comprobar: solo actúa en workers OpenCode delegados y hoy no hay ningún valor de Auto Accept configurado que sustituir.
 
 **2. Comprobación**, sin lanzar trabajo:
 

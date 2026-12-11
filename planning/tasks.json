@@ -3902,13 +3902,13 @@
       "acceptance": "Un coordinador gestionado con rol orchestrator delega tareas independientes en paralelo y recibe sus resultados en su misma sesión, con autoridad verificable, sin segundo gestor ni debilitar controles; si su proveedor no entrega las herramientas, el resultado lo señala. Propuesta visual aprobada antes de implementar la interfaz.",
       "status": "in_progress",
       "owner": "orchestrator",
-      "branch": "fix/opencode-native-search-hint",
-      "pr": 219,
+      "branch": "fix/identify-root-coordinator",
+      "pr": 224,
       "blockers": [
         "Falta validar con proveedores reales el desarrollo con entrega por PR y revisión independiente ligada al SHA (docs/evidence/S11-T10-real-results-2026-12-10.md §7, lo inicia el propietario con la autorización remota global en «Por proyecto»).",
-        "El candidato b6c71d44 y su corrección local no se publican sin autorización del propietario.",
-        "El cambio B de permisos de OpenCode espera decisión del propietario (docs/evidence/S11-T10-opencode-permissions.md).",
-        "Propuesta C en PR #220 (borrador) pendiente de revisión independiente y validación visual; propuesta D sin iniciar.",
+        "El PR #224 (candidato recuperado) espera la validación visual y la decisión de fusión del propietario.",
+        "Propuesta C en PR #220 (borrador) revisada, pendiente de validación visual; se recomienda no fusionarla sin la propuesta D, que está sin iniciar.",
+        "Reducir las solicitudes humanas rutinarias de los workers OpenCode sigue pendiente; no hay una ampliación de permisos recomendada.",
         "La continuidad tras un run terminal depende de PASEO-C01."
       ],
       "evidence": [
@@ -3983,6 +3983,15 @@
           "date": "2026-12-10",
           "notes": "Correcciones tras la corrida real del propietario: evidencia Git en las herramientas, integración por defecto, evidencia sin CI inventada, informes de delegaciones posteriores, worktrees retirados e indicación de búsqueda nativa para OpenCode. Actualización preparada a 04ad593.",
           "limitations": "Sin proveedores reales ni validación visual de estos cambios. Detalle en docs/evidence/S11-T10-real-results-2026-12-10.md."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check; node poc/e2e/opencode-auto-accept.mjs (Paseo 0.20.3 y OpenCode 1.19.6 aislados); CI de #223; revisión independiente por SHA",
+          "result": "PASS",
+          "sha": "45254fd1216140ecf659884332ab52c2180a5343",
+          "date": "2026-12-11",
+          "notes": "#223 integrado: auto_accept: false en workers OpenCode delegados. Candidato recuperado publicado en #224 (7a45a0a, aprobado, sin fusionar). Actualización preparada a 45254fd.",
+          "limitations": "Sin proveedores reales ni validación visual. No cubre la ejecución raíz ni proveedores personalizados que extiendan OpenCode."
         }
       ]
     }
