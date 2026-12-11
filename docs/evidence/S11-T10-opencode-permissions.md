@@ -37,7 +37,7 @@ Los revisores y QA no reciben permisos distintos de los anteriores.
 ## Cambios propuestos
 
 - **A. No amplía permisos (aplicado en #219, `04ad593`):** en el encargo de un worker OpenCode, indicar que lea y busque con `read`, `glob` y `grep` en lugar de comandos de shell, porque estos pueden quedar esperando a una persona. Es una instrucción, no una garantía.
-- **B. Reduce permisos (aplicado con autorización del propietario):** Zelqio crea sus workers OpenCode con `auto_accept: false` explícito. El plugin solo puede enviar `false`. No se aplica a una coordinadora OpenCode: la autorización fue para workers.
+- **B. Reduce permisos (aplicado con autorización del propietario):** Zelqio crea sus workers OpenCode con `auto_accept: false` explícito, también en proveedores personalizados que ofrezcan ese control (se consulta a Paseo; si no se puede saber, no se crea el agente). El plugin solo puede enviar `false`. No se aplica a una coordinadora (pedida como tal, con tareas delegadas o conversación adoptada): la autorización fue para workers. **Rige al crear el agente:** quien use Paseo puede activar Auto Accept después en esa conversación.
 - **C. Ampliaciones (`allow` de shell por agente): no se recomiendan.** Anularían `deny` suyos que coincidan, no protegen rutas externas y no restringen argumentos.
 
 ## Si la política efectiva se desconoce
@@ -46,14 +46,16 @@ Zelqio no lee la configuración de OpenCode. Ante la duda no añade reglas: el w
 
 ## Validación de B
 
-`poc/e2e/opencode-auto-accept.mjs`: daemon Paseo 0.20.3 y OpenCode 1.19.6 aislados, con un modelo local simulado (sin consumo) y el adaptador real del plugin. Resultado: PASS.
+`poc/e2e/opencode-auto-accept.mjs`: daemon Paseo 0.20.3 y OpenCode 1.19.6 aislados, con un modelo local simulado (sin consumo) y el adaptador real del plugin. Resultado: PASS. Comprueba cómo trata Paseo la opción; qué lanzamientos la envían lo cubren las pruebas unitarias.
 
 | Caso | Resultado |
 |---|---|
 | Hijo de un padre desatendido, sin opción ni valor configurado | espera aprobación |
 | Valor configurado `auto_accept: true`, sin la opción | ejecuta sin preguntar |
 | Mismo valor, con `auto_accept: false` | espera aprobación |
-| Comando denegado por el propietario | sigue denegado |
+| Proveedor personalizado basado en OpenCode, valor configurado, sin la opción | ejecuta sin preguntar |
+| El mismo, con la opción | espera aprobación |
+| Comando denegado por una regla | la regla lo rechaza |
 
 El propietario no tiene hoy ese valor configurado (se leyó solo esa clave), así que B no cambia nada visible: protege si se configura.
 

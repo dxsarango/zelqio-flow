@@ -21,6 +21,8 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
   const cwd = join(home, "workspace");
   const system = join(process.env.SystemRoot, "System32");
   const env = {
+    // First, so a scenario can add variables but never replace the isolated profile, temp or Git settings below.
+    ...extraEnv,
     SystemRoot: process.env.SystemRoot,
     SystemDrive: process.env.SystemDrive,
     ComSpec: process.env.ComSpec,
@@ -46,7 +48,6 @@ export function isolate(root, run, git, version, { delegation = false, fixtureTo
     ...(process.env.ZELQIO_FIXTURE_HOLD_MS ? { ZELQIO_FIXTURE_HOLD_MS: process.env.ZELQIO_FIXTURE_HOLD_MS } : {}),
     ZELQIO_RECHECK_MS: "500",
     ZELQIO_DEFAULT_WAIT_MS: "1000",
-    ...extraEnv,
   };
   function command(executable, args) {
     const result = spawnSync(executable, args, { cwd: sandbox, env, encoding: "utf8", windowsHide: true, timeout: delegation ? 300_000 : 60_000 });
