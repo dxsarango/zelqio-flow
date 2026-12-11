@@ -653,7 +653,7 @@ describe("delegation to native agents", () => {
 
   describe("coordinator tools", () => {
     const summary = (run: RunRecord) => childSummary(run);
-    const context = (agentId: string): AgentToolContext => ({ agent: { id: agentId } as never, paseo: {} as never, signal: new AbortController().signal });
+    const context = (agentId: string): AgentToolContext => ({ agent: { id: agentId } as never, paseo: {} as never, notifications: {} as never, signal: new AbortController().signal });
     const tool = (tools: AgentToolDefinition[], name: string) => tools.find(entry => entry.name === name)!;
 
     it("delegates, lists and stops through the same limits and never accepts a provider", async () => {

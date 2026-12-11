@@ -150,7 +150,7 @@ export default function contribute(server: PluginServerContext) {
       runs: runsActivity((await runs.list()).map(run => run.status)),
       holdActive: power.holding,
       // Native agents of any source are read from Paseo; the user's own processes still need a platform adapter, and unknown never allows a suspension.
-      agents: agentsSignal(await api().agents.list({ filter: { statuses: ["running", "initializing"], includeInternal: true, includeBackground: true } }).catch(() => null)),
+      agents: agentsSignal(await api().agents.list({ filter: { statuses: ["running", "initializing", "idle"], includeInternal: true, includeBackground: true }, page: { limit: 100 } }).catch(() => null)),
       userProcesses: "unknown",
     }),
   });

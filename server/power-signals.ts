@@ -2,17 +2,17 @@ export type Signal = "active" | "idle" | "unknown";
 
 /** The part of an agent listing the power policy reads. Structural, so the real SDK result fits it. */
 export interface AgentListing {
-  entries: ReadonlyArray<{ agent: { status: string; archivedAt?: string | null } }>;
+  entries: ReadonlyArray<{ agent: { status: string; archivedAt?: string | null; waitingOn?: number } }>;
   pageInfo: { hasMore: boolean };
 }
 
 /**
- * Whether any native agent, from any source, is still working. A running or starting agent is "active"; a listing that is
+ * Whether any native agent, from any source, is still working. A running, starting or waiting agent is "active"; a listing that is
  * incomplete or unreadable cannot show that nothing runs, so it is "unknown" and never allows a suspension.
  */
 export function agentsSignal(listing: AgentListing | null): Signal {
   if (!listing) return "unknown";
-  if (listing.entries.some(({ agent }) => !agent.archivedAt && (agent.status === "running" || agent.status === "initializing"))) return "active";
+  if (listing.entries.some(({ agent }) => !agent.archivedAt && (agent.status === "running" || agent.status === "initializing" || Boolean(agent.waitingOn)))) return "active";
   return listing.pageInfo.hasMore ? "unknown" : "idle";
 }
 

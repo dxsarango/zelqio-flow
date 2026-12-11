@@ -10,6 +10,7 @@ describe("power signals", () => {
     expect(agentsSignal({ entries: [entry("initializing")], pageInfo: { hasMore: true } })).toBe("active");
     expect(agentsSignal({ entries: [entry("idle"), entry("closed")], pageInfo: { hasMore: false } })).toBe("idle");
     expect(agentsSignal({ entries: [], pageInfo: { hasMore: false } })).toBe("idle");
+    expect(agentsSignal({ entries: [{ agent: { status: "idle", waitingOn: 1 } }], pageInfo: { hasMore: false } })).toBe("active");
     expect(agentsSignal({ entries: [entry("idle")], pageInfo: { hasMore: true } })).toBe("unknown");
     expect(agentsSignal({ entries: [entry("running", "2026-12-05T00:00:00Z")], pageInfo: { hasMore: false } })).toBe("idle");
   });

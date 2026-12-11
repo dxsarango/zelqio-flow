@@ -1,0 +1,53 @@
+# S11 · Migración a Paseo 0.21
+
+2026-12-11. SDK fijado en `@getpaseo/plugin` 0.21.1 y rango `>=0.21.0 <0.22.0`. 0.21.1 solo corrige la autenticación de Desktop y CLI frente a 0.21.0 (upstream #12990). El análisis de capacidades está en [S11-paseo-0.21.0-capabilities.md](S11-paseo-0.21.0-capabilities.md) y el inventario permanente en [PASEO-INVENTORY.md](../PASEO-INVENTORY.md).
+
+## Cambios necesarios
+
+- **Esperas nativas.** Un agente sin turno activo con `waitingOn > 0` se trata como en ejecución: no se entrega, no se informa, no se retira su worktree y no se confirma con él un envío de reanudación. La cancelación recarga también un agente con trabajo en segundo plano. La señal de energía lo cuenta como activo.
+- **Contrato de herramientas.** `AgentToolContext` añade `notifications`. Solo afectaba a un doble de prueba.
+- **Arnés e2e.** El daemon identifica al agente por el bearer que le inyecta, sin `callerAgentId` en la URL. El fixture exige ese encabezado.
+
+## Probado en daemon aislado con proveedores sintéticos
+
+| Prueba | 0.21.0 | 0.21.1 |
+|---|---|---|
+| S1–S8 (`run-isolated.mjs`) | 8/8 | 8/8 |
+| D1–D7 (`delegation.mjs`): autoridad, delegación, dependencias, cuota, cancelación y recuperación | 7/7 | 7/7 |
+| `worktree-base.mjs` | PASS | PASS |
+| `coordination.mjs` (coordinación gestionada) | PASS | PASS |
+| `recovery.mjs` (cola nativa y reinicio) | PASS | No ejecutado |
+| `fault.mjs` (muerte del daemon, estado truncado, agente ausente) | 3/3 | No ejecutado |
+| `opencode-auto-accept.mjs` con OpenCode 1.19.6 aislado | PASS | No ejecutado |
+| `upgrade-rollback.mjs`: 0.20.3 → 0.21.0 → 0.20.3 sobre el mismo home | PASS | No ejecutado |
+
+En la ida y vuelta se conservan ajustes, agentes y runs en las tres etapas. Cubre registros sin política de herramientas nueva: ver [Rollback de Paseo](../COMPATIBILITY.md#rollback-de-paseo). `paseo plugin remove` borra los ajustes del plugin.
+
+## Interfaz
+
+Cliente web que sirve el daemon 0.21.0 aislado, en navegador sin ventana:
+
+- Escritorio claro en inglés: carga del plugin, control Automatic del compositor, «Coordinate here» desde el workspace y formulario de nueva coordinación.
+- Ancho móvil emulado, oscuro y en español: «Coordinar aquí» desde el menú del workspace y el mismo formulario.
+
+El cliente pide permitir el plugin antes de cargarlo, como ya hacía 0.20.3.
+
+## Sin validar
+
+- Proveedores reales con Paseo 0.21, incluido Codex con auto-review (cubierto por pruebas unitarias).
+- Paseo Desktop y la aplicación móvil nativa.
+- Un agente real que quede esperando trabajo en segundo plano: la semántica sale del código de Paseo 0.21.0 y de pruebas unitarias.
+- Recarga del plugin durante un turno y reconexión del cliente.
+
+## PASEO-C01
+
+Sigue abierto: `AgentToolContext` identifica al agente y carece de identidad del turno o de la llamada. La propuesta upstream ([Discussion #12442](https://github.com/getpaseo/paseo/discussions/12442)) no tiene respuestas a 2026-12-11. Las restricciones vigentes se mantienen.
+
+## Pendiente, fuera de esta migración
+
+| Capacidad | Uso posible | Prioridad |
+|---|---|---|
+| `request.capabilities` en `agent.open.before` | Avisar antes del primer turno de que un coordinador no tendrá herramientas, sin retirar la detección reactiva | P1 |
+| `toolPolicy` nativa | Reducir solicitudes rutinarias de lectura. Exige probar reglas del propietario y rollback | P2 |
+| `ProjectIcon` y escala tipográfica del host | Coherencia visual | P3 |
+| `sidebarView`, temas de plugin, plugin obligatorio | No aplica. Zelqio sigue siendo opcional | — |

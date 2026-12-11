@@ -327,6 +327,26 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(send).toHaveBeenCalledTimes(1);
     });
 
+    it("does not take an agent that is only waiting on its own work as proof that a resume arrived", async () => {
+      use("alpha", "primary");
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        Object.assign(paseo.agents.get(id)!, { status: "running", waiting: true });
+        throw new Error("connection reset");
+      });
+      await manager.tick();
+      let [run] = await manager.list();
+      now = run.resumeAt! + 1;
+      await manager.tick();
+      [run] = await manager.list();
+      expect(run).toMatchObject({ pending: { kind: "resume" } });
+      expect(run.history.filter(entry => entry.kind === "resumed")).toHaveLength(0);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
     it("does not resume when Paseo could not produce the report of that provider", async () => {
       use("alpha", "primary");
       const manager = build();

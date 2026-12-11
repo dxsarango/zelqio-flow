@@ -56,6 +56,8 @@ export interface AgentSnapshot {
   updatedAt?: number | null;
   /** When the turn in progress started, in epoch milliseconds. */
   turnStartedAt?: number | null;
+  /** No turn is running, but Paseo still waits on work the agent started: reported as "running", never as proof of a turn. */
+  waiting?: boolean;
 }
 
 /** What stands for the session of an agent whose provider has reported none. */
@@ -1509,7 +1511,7 @@ export class RunManager {
         await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
         return;
       }
-      const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
+      const confirmed = run.pending?.kind === "resume" && !pendingReport && !snapshot.waiting ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
       const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined;
@@ -1993,7 +1995,7 @@ ${childReport(children)}` : "");
       // An earlier resume may or may not have reached the agent. A running agent with no newer user message shows it did.
       // Anything else cannot tell (a newer user message may be the resume itself or a person taking over): it is never sent
       // again, handed over or cancelled until a person checks it.
-      if ((snapshot.status === "running" || snapshot.status === "initializing") && !this.newerUserMessage(run, snapshot)) {
+      if ((snapshot.status === "running" || snapshot.status === "initializing") && !snapshot.waiting && !this.newerUserMessage(run, snapshot)) {
         await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
         return;
       }

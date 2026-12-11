@@ -131,3 +131,31 @@ it("cuts a worktree from the exact base commit, never from a branch name", async
     source: expect.objectContaining({ action: "branch-off", baseBranch: "a".repeat(40), refName: "a".repeat(40), branchName: "zelqio/run-1" }),
   }));
 });
+
+it("does not report an agent as idle while Paseo still waits on work it started", async () => {
+  const waitingOn: Array<number | undefined> = [2, undefined];
+  const api = { agents: { ref: () => ({ refresh: async () => ({ agent: { status: "idle", waitingOn: waitingOn.shift() } }) }) } } as unknown as PaseoApi;
+  const port = paseoAgentPort(() => api);
+  expect(await port.snapshot("agent-1")).toMatchObject({ status: "running", waiting: true });
+  const settled = await port.snapshot("agent-1");
+  expect(settled).toMatchObject({ status: "idle" });
+  expect(settled?.waiting).toBeUndefined();
+});
+
+it("keeps a worktree while its own agent still waits on work it started", async () => {
+  const api = {
+    workspaces: { ref: () => ({ terminals: { list: async () => ({ entries: [] }) } }) },
+    agents: { list: async () => ({ entries: [{ agent: { id: "agent-1", cwd: "/wt", workspaceId: "ws-1", status: "idle", waitingOn: 1 } }], pageInfo: { hasMore: false } }) },
+  } as unknown as PaseoApi;
+  expect(await paseoAgentPort(() => api).worktreeInactive!("ws-1", "/wt", ["agent-1"])).toBe(false);
+});
+
+it("reloads an agent without a turn when its background work is still running", async () => {
+  const refresh = vi.fn()
+    .mockResolvedValueOnce({ agent: { status: "idle", waitingOn: 1, backgroundWork: { count: 1 } } })
+    .mockResolvedValueOnce({ agent: { status: "idle" } });
+  const reload = vi.fn(async () => null);
+  const api = { agents: { ref: () => ({ refresh, reload }) } } as unknown as PaseoApi;
+  await paseoAgentPort(() => api).stop("agent-1");
+  expect(reload).toHaveBeenCalledTimes(1);
+});
