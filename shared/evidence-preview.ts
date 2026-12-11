@@ -6,7 +6,7 @@ const sha = z.string().refine(value =>
 );
 const timestamp = z.iso.datetime({ offset: true }).refine(value => Number.isFinite(Date.parse(value)));
 const result = z.enum(["PASS", "FAIL", "BLOCKED", "NOT_RUN"]);
-const limitation = z.enum(["synthetic", "partial_coverage", "environment_unavailable"]);
+const limitation = z.enum(["synthetic", "partial_coverage", "environment_unavailable", "not_recorded"]);
 const checkIdentity = {
   kind: z.enum(["local", "ci"]),
   command: z.string().trim().min(1).max(120).regex(/^[\w .()-]+$/),

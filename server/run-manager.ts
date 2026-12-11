@@ -377,6 +377,7 @@ export class RunManager {
       reasons: target ? [] : [...new Set(decision.excluded.map(entry => entry.reason))],
       strategy: resolution.values.strategy, strategySource: resolution.sources.strategy === "project" ? "project" : "global",
       mode: resolution.values.mode, workflow: resolution.values.workflow, remoteAuthorization: resolution.values.remoteAuthorization,
+      ...(resolution.notes.some(note => note.code === "remote_denied_above") ? { remoteAuthorizationNote: "remote_denied_above" } : {}),
       workspace, base,
       permissions: !modeId ? "provider_default" : modeId === automaticReview.get(target!.provider) ? "native_review" : "supervised",
       localExecution: ctx.settings.localExecution.mode, extraUsage: ctx.settings.consumptionOptIn,

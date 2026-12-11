@@ -84,9 +84,6 @@ export function projectEvidencePreview(rawInput: unknown, clock: () => number): 
   };
 }
 
-/** Delivery states in which the pull request's checks are known to have settled in the candidate's favor. */
-const CHECKS_PASSED = new Set(["merged", "integrated"]);
-
 /**
  * Projects the evidence the plugin already holds for a run's delivered candidate. Reads the run record only:
  * no GitHub, no commands, no writes. The SHA comes from the run. Returns null when the run has no candidate.
@@ -100,8 +97,9 @@ export function projectRunEvidence(run: RunRecord, clock: () => number): Extract
     { kind: "local", command: "agent outcome", sha: delivery.sha, date, limitations: ["partial_coverage"],
       // The agent finishing is not a local check: the plugin holds no local check results, so this never reads as PASS.
       result: outcome === "needs_review" ? "BLOCKED" : "NOT_RUN" },
-    { kind: "ci", command: "pull request checks", sha: delivery.sha, date, limitations: [],
-      result: CHECKS_PASSED.has(delivery.state) ? "PASS" : delivery.state === "blocked" ? "BLOCKED" : "NOT_RUN" },
+    // The run record holds no check results. A delivery state is not one: a delegated task is integrated without a pull
+    // request, a pull request can be merged by hand, and a delivery can be blocked for reasons unrelated to checks.
+    { kind: "ci", command: "pull request checks", sha: delivery.sha, date, limitations: ["not_recorded"], result: "NOT_RUN" },
   ];
   const projection = projectEvidencePreview({
     candidateSha: delivery.sha,
