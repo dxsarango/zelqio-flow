@@ -112,7 +112,7 @@ try {
   const explicit = await child("explicit-off", "echo ran", false);
   const denied = await child("denied", "echo denied", false);
   assert.deepEqual([denied.ran, denied.pendingPermissions], [false, 0], "an owner's deny stays a deny");
-  assert.match(denied.toolResult, /rule|denied|permission/i, "the tool call was refused by the rule, not by another error");
+  assert.match(denied.toolResult, /specified a rule which prevents you from using this specific tool call/, "the tool call was refused by the rule, not by another error");
   console.log(JSON.stringify({ version, scenario: "opencode-auto-accept", verdict: "PASS" }));
 } finally {
   model.closeAllConnections();

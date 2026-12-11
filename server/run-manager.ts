@@ -196,6 +196,10 @@ const LOCAL_RESTRICTED = "The task is restricted to local inference and no autho
 const TERMINAL = new Set<RunRecord["status"]>(["delivered", "failed", "cancelled"]);
 const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
+
+/** Keeps the newest events, and the first one of an adopted conversation: it is the only record that it was adopted. */
+const trimHistory = (history: RunRecord["history"]): RunRecord["history"] =>
+  history.length > MAX_HISTORY && history[0]!.note === "adopted" ? [history[0]!, ...history.slice(1 - MAX_HISTORY)] : history.slice(-MAX_HISTORY);
 const DEFAULT_STALL_MS = 45 * 60_000;
 const DEFAULT_LEASE_MS = 15 * 60_000;
 /** A closed session is reopened once per attempt; a reopen has this long to show before the agent is replaced. */
@@ -795,7 +799,7 @@ export class RunManager {
         note: latest.current.provider !== binding.provider || latest.current.model !== binding.model
           ? `provider changed from ${latest.current.provider}/${latest.current.model}` : "session bound",
       });
-      const updated = { ...next, updatedAt: now, history: next.history.slice(-MAX_HISTORY) };
+      const updated = { ...next, updatedAt: now, history: trimHistory(next.history) };
       rebound = updated;
       const runs = state.runs.map(entry => (entry.id === run.id ? updated : entry));
       return { result: undefined, next: runsState.parse({ runs }) };
@@ -1029,7 +1033,7 @@ export class RunManager {
 
   private async save(run: RunRecord, isNew = false): Promise<void> {
     const settled = TERMINAL.has(run.status) ? { ...run, lease: undefined } : run;
-    const updated = { ...settled, updatedAt: this.clock(), history: settled.history.slice(-MAX_HISTORY) };
+    const updated = { ...settled, updatedAt: this.clock(), history: trimHistory(settled.history) };
     await this.deps.store.update(state => {
       const exists = state.runs.some(entry => entry.id === updated.id);
       if (isNew && exists) return { result: undefined };
@@ -1046,7 +1050,7 @@ export class RunManager {
   private saveChildIfAuthoritative(child: RunRecord, parent: RunRecord): Promise<boolean> {
     const current = parent.current;
     if (!current?.sessionId) return Promise.resolve(false);
-    const updated = { ...child, updatedAt: this.clock(), history: child.history.slice(-MAX_HISTORY) };
+    const updated = { ...child, updatedAt: this.clock(), history: trimHistory(child.history) };
     return this.deps.store.update(state => {
       const live = state.runs.find(entry => entry.id === parent.id);
       if (!live || live.status !== "running" || live.parentRunId !== null || live.local || !live.current
@@ -1597,7 +1601,7 @@ export class RunManager {
         || latest.attempts !== run.attempts || latest.handoff || latest.pending?.kind === "create") return { result: undefined };
       const next = change(latest as RunRecord & { current: NonNullable<RunRecord["current"]> });
       if (!next) return { result: undefined };
-      applied = { ...next, updatedAt: this.clock(), history: next.history.slice(-MAX_HISTORY) };
+      applied = { ...next, updatedAt: this.clock(), history: trimHistory(next.history) };
       return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => (entry.id === run.id ? applied! : entry)) }) };
     });
     return applied;

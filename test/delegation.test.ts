@@ -479,6 +479,20 @@ describe("delegation to native agents", () => {
     expect(paseo.created.at(-1)).toMatchObject({ provider: "opencode", parentAgentId: coordinator.current!.agentId, autoAccept: false });
   });
 
+  it("remembers that a conversation was adopted after its history is trimmed", async () => {
+    paseo.agents.set("native-1", { id: "native-1", provider: "alpha", model: "alpha-model", sessionId: "session-native-1", status: "running", lastError: null, pendingPermissions: 0, archived: false, restorable: true, lastUserMessageAt: null, sent: [] });
+    const adopted = await manager.adopt({ agentId: "native-1", provider: "alpha", model: "alpha-model", cwd: "/work/repo", prompt: "Mine" });
+    const noise = Array.from({ length: 199 }, () => ({ at: START, kind: "stalled" as const }));
+    const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+    await store.update(state => ({ result: undefined, next: { runs: state.runs.map(run => run.id === adopted.id ? { ...run, history: [...run.history, ...noise] } : run) } }));
+    paseo.finish("native-1", "done");
+    await manager.tick();
+    const history = (await manager.list()).find(run => run.id === adopted.id)!.history;
+    expect(history).toHaveLength(200);
+    expect(history[0]).toMatchObject({ note: "adopted" });
+    expect(history.at(-1)).toMatchObject({ kind: "delivered" });
+  });
+
   it("keeps Auto Accept off for a trivial OpenCode task that records a Git baseline of the checkout", async () => {
     const baseline = { repository: "repo", head: "a".repeat(40), ref: "refs/heads/main", dirty: [] };
     const native = new RunManager({
