@@ -20,7 +20,8 @@ import { heldForOwner, localGrant, localScopeDigest, LOCAL_AUTHORIZATION_TTL_MS,
 import { checkLocalPolicyPaths, localPolicyRevision, resolveLocalPolicy, type LocalPolicyUsage } from "./local-policy";
 import { route, type RoutingTarget } from "./router";
 import type { VersionedStore } from "./store";
-import type { CoordinatorPreview } from "../shared/coordination";
+import { usableCoordinationLocation, type CoordinatorPreview } from "../shared/coordination";
+import { inspectCoordinationContext, type CoordinationContext, type CoordinationWorkspaceEntry } from "./coordination-projects";
 import { evaluateCoordinatorAuthority, runLease, type AuthorityVerdict } from "./coordinator-authority";
 import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environment";
 import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
@@ -160,6 +161,8 @@ export interface RunManagerDeps {
   /** Probes the servers of local models that configure a probe URL. Absent: every model's availability is unknown. */
   availability?: ModelAvailability;
   git?: GitDelivery;
+  /** Enables filesystem and run-record validation for coordination on the daemon. */
+  verifyCoordinationContext?: boolean;
   readCatalog(): Promise<ProviderCatalogData>;
   readUsage(): Promise<UsageSnapshot | null>;
   readSettings(): Promise<ZelqioSettings | null>;
@@ -286,6 +289,11 @@ export class RunManager {
     return (await this.deps.store.snapshot()).runs;
   }
 
+  async coordinationContext(cwd: string, project: string, entry?: CoordinationWorkspaceEntry, offerRecovery = false): Promise<CoordinationContext> {
+    if (!this.deps.git) return { location: "unverifiable" } as const;
+    return inspectCoordinationContext(this.deps.git, await this.storedRuns(), cwd, project, entry, offerRecovery);
+  }
+
   /** Runs a maintenance step (retention, deleting local state) between the mutations of this manager, never during one. */
   maintain<T>(work: () => Promise<T>): Promise<T> {
     return this.exclusive(work);
@@ -300,7 +308,7 @@ export class RunManager {
    * `key` makes one request idempotent: while the run it created is stored, repeating it returns that run (in whatever state,
    * never reopened) instead of creating another. A key reused for another goal or directory is refused.
    */
-  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string; remote?: string } | null; projectKey?: string } & SessionOverride): Promise<RunRecord> {
+  submit(input: { prompt: string; cwd: string; title?: string; role?: string; capability?: RunRecord["capability"]; complexity?: RunRecord["complexity"]; key?: string; base?: { ref: string; sha: string; remote?: string } | null; projectKey?: string } & SessionOverride, entry?: CoordinationWorkspaceEntry): Promise<RunRecord> {
     return this.exclusive(async () => {
       const asked = this.queuedRun(input);
       const kind = (run: RunRecord) => JSON.stringify([run.prompt, run.cwd, run.role, run.capability, run.overrides?.strategy ?? null, run.overrides?.mode ?? null]);
@@ -319,7 +327,14 @@ export class RunManager {
       }
       let run: RunRecord = { ...asked, ...(input.key ? { delegationKey: input.key } : {}) };
       if (!resolveRoles(await this.roles()).some(role => role.id === run.role)) throw new ZelqioError("invalid_input", `Unknown role: ${run.role}`);
-      if (input.base !== undefined) {
+      const context = this.deps.verifyCoordinationContext && run.capability === "coordinate"
+        ? await this.coordinationContext(run.cwd, entry?.projectRootPath ?? run.projectKey ?? run.cwd, entry) : undefined;
+      const location = context?.location;
+      if (location && (!usableCoordinationLocation(location) || (location === "directory" && !entry))) {
+        const reason = location === "directory" ? "unverifiable" : location;
+        throw new ZelqioError("invalid_input", `Coordination directory: ${reason}. Review the project and start again.`);
+      }
+      if (input.base !== undefined || location) {
         // Only a coordinator always gets its own worktree: pinning another task would move it out of the checkout.
         if (run.capability !== "coordinate") throw new ZelqioError("invalid_input", "Only a coordination can be started from a shown base.");
         // Planned now and stored with the run, so a later start cannot pick up another branch or commit.
@@ -334,7 +349,8 @@ export class RunManager {
             gitPlan = { ...gitPlan, baseRef: recordedBaseRef(input.base), baseSha: found.sha };
           }
         }
-        if (!readable || !startsFrom(gitPlan)) {
+        if (!readable || (context && (context.repository !== gitPlan?.repository || (location !== "directory" && !gitPlan))) ||
+            (input.base !== undefined && !startsFrom(gitPlan))) {
           throw new ZelqioError("invalid_input", "The base changed since it was shown, or Git cannot isolate it now. Review it and start again.");
         }
         if (gitPlan) run = { ...run, gitPlan, delivery: { state: "pending" } };
@@ -351,19 +367,19 @@ export class RunManager {
    * remembered limit. It promises nothing about the coordination tools, which only the session can confirm after it starts.
    * `sources` reads Paseo through the asking request, so that asking never connects the runtime's periodic maintenance.
    */
-  async previewCoordinator(cwd: string, sources?: Pick<RunManagerDeps, "readCatalog" | "readUsage">, projectKey?: string): Promise<CoordinatorPreview> {
+  async previewCoordinator(cwd: string, sources?: Pick<RunManagerDeps, "readCatalog" | "readUsage">, projectKey?: string, location?: CoordinatorPreview["workspace"]): Promise<CoordinatorPreview> {
     const draft = this.queuedRun({ prompt: "preview", cwd, projectKey, role: "orchestrator", capability: "coordinate" });
     const ctx = await this.context(true, sources);
     const decision = await this.choose(draft, ctx);
     const resolution = resolveSettings(ctx.settings, { project: draft.projectKey ?? cwd });
-    let workspace: CoordinatorPreview["workspace"] = "directory";
+    let workspace: CoordinatorPreview["workspace"] = location ?? "directory";
     let base: CoordinatorPreview["base"] = null;
-    if (this.deps.git && this.deps.port.createWorktree) {
+    if ((!location || location === "worktree" || location === "managed") && this.deps.git && this.deps.port.createWorktree) {
       try {
         if (await this.deps.git.plan(cwd, draft)) {
-          workspace = "worktree";
+          workspace = location ?? "worktree";
           base = await this.deps.git.describeBase(cwd, resolution.values.workflow);
-        }
+        } else if (location) workspace = "blocked";
       } catch {
         workspace = "blocked";
       }
@@ -371,7 +387,7 @@ export class RunManager {
     const target = decision.selected;
     const modes = ctx.catalog.providers.find(entry => entry.id === target?.provider)?.modes ?? [];
     // What the launch will send for this coordinator: the same condition and the same choice.
-    const modeId = workspace === "worktree" && ctx.settings.nativePermissionReview && target ? nativeReviewMode(target.provider, modes) : undefined;
+    const modeId = base && ctx.settings.nativePermissionReview && target ? nativeReviewMode(target.provider, modes) : undefined;
     return {
       coordinator: target ? { provider: target.provider, model: target.model } : null,
       reasons: target ? [] : [...new Set(decision.excluded.map(entry => entry.reason))],
@@ -1036,7 +1052,11 @@ export class RunManager {
         || live.current.provider !== current.provider || live.current.model !== current.model
         || live.current.sessionId !== current.sessionId) return { result: false };
       if (state.runs.some(entry => entry.id === updated.id)) return { result: false };
-      return { result: true, next: runsState.parse({ runs: [...state.runs, updated] }) };
+      // A new task is not covered by an earlier report: the coordinator is reported to again, and a report it is acting on
+      // is not resent.
+      const reporting = live.pending?.kind === "report" || (live.pending?.kind === "resume" && live.pending.key === `${live.id}-c`);
+      const runs = state.runs.map(entry => entry.id === live.id ? { ...live, reported: false, ...(reporting ? { pending: null } : {}) } : entry);
+      return { result: true, next: runsState.parse({ runs: [...runs, updated] }) };
     });
   }
 
@@ -1266,6 +1286,14 @@ export class RunManager {
       : undefined;
     const attempt = retry ? run.attempts : run.attempts + 1;
     const key = `${run.id}-a${attempt}`;
+    // A pending create may already exist in Paseo. Recover it under the recorded key even if its source changed.
+    if (!retry && this.deps.verifyCoordinationContext && run.capability === "coordinate" && !run.adopted) {
+      const context = await this.coordinationContext(run.gitPlan?.cwd ?? run.cwd, run.projectKey ?? run.cwd);
+      if (!usableCoordinationLocation(context.location) || context.repository !== run.gitPlan?.repository) {
+        await this.save(this.note({ ...run, status: "failed", pending: null, error: "The coordination directory could not be verified at launch." }, "failed"));
+        return true;
+      }
+    }
     // Asked before the creation is recorded or requested. A recovery skips it: its creation already passed this, and Paseo
     // may hold the worktree under the key.
     if (!retry && run.gitPlan && !run.gitPlan.cwd) {
@@ -1319,7 +1347,9 @@ export class RunManager {
         workspaceId: working.gitPlan?.workspaceId,
         prompt: (handoff ?? (run.parentRunId ? `${run.prompt}\n\n(Delegated task${run.title ? `: ${run.title}` : ""}. Finish with a concise report of what you did.)` : run.prompt)) +
           (delegatedReader ? "\n\nRead-only task: inspect and report. Do not modify files, Git state, or remotes." : working.gitPlan
-            ? "\n\nWork in the assigned checkout. Leave commits and remote publication to Zelqio Flow. Keep the checkout clean before delegating work that needs your changes." : ""),
+            ? "\n\nWork in the assigned checkout. Leave commits and remote publication to Zelqio Flow. Keep the checkout clean before delegating work that needs your changes." : "") +
+          // An instruction, not a permission: it changes nothing about what the provider allows.
+          (target.provider === "opencode" ? "\n\nRead and search files with your read, glob and grep tools rather than shell commands: shell commands can wait for a person's approval." : ""),
         title: `Zelqio · ${run.title ?? clip(run.prompt, 48)}`,
         // A run that asked for a local model never gets the delegation tools, on whichever provider it ends up.
         metadata: { "zelqio.run": run.id, "zelqio.attempt": String(attempt), ...(run.parentRunId ? { "zelqio.parent": run.parentRunId } : {}), ...(run.local ? { "zelqio.local": "1" } : {}) },
@@ -1444,10 +1474,15 @@ export class RunManager {
     // The heartbeat never clears `current`; keep the narrowed type for the rest of the reconciliation.
     const run = await this.heartbeat(rebound, snapshot, this.clock()) as RunRecord & { current: NonNullable<RunRecord["current"]> };
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
-    const reportKey = `${run.id}-c`;
     // Earlier versions used a quota-resume marker for a report.
-    const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === reportKey);
-    const needsReport = children.length > 0 && (!run.reported || pendingReport);
+    const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === `${run.id}-c`);
+    // Each batch of delegated tasks has its own message id; a retry keeps the id that was recorded.
+    const reportKey = pendingReport ? run.pending!.key : `${run.id}-c${children.length}`;
+    // A delivered writer whose commit is not integrated yet is never covered by an earlier report, whatever the flag says
+    // (for example one delegated before this version was installed).
+    const unintegrated = run.gitPlan !== undefined && children.some(child => child.status === "delivered" && child.gitPlan !== undefined
+      && WRITERS.has(child.capability) && (child.delivery?.state === "pending" || child.delivery?.state === "local"));
+    const needsReport = children.length > 0 && (!run.reported || pendingReport || unintegrated);
     const canRestoreForReport = snapshot?.status === "closed" && snapshot.restorable && needsReport;
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
@@ -1505,12 +1540,16 @@ export class RunManager {
         await this.exhausted({ ...run, userBaseline: snapshot.lastUserMessageAt }, full ?? "", limit.resetsAt, false, true);
         return;
       }
+      // Integrating erases the sign that a report is still owed, so that is recorded first.
+      if (unintegrated && run.reported) await this.amend(run.id, () => ({ reported: false }));
       // Integrate completed writers before waiting for dependents that need their commits.
       const reportedChildren = needsReport ? await this.integrateChildren(run, children) : children;
       if (!reportedChildren || reportedChildren.some(child => !TERMINAL.has(child.status))) return;
       if (needsReport) {
-        await this.save({ ...run, pending: { kind: "report", key: reportKey } });
-        await this.sendReport(run, reportedChildren, reportKey);
+        // Marked only while it still covers every delegated task; otherwise the next pass builds a new one.
+        const covered = new Set(reportedChildren.map(child => child.id));
+        if (await this.amend(run.id, (_live, runs) => runs.some(entry => entry.parentRunId === run.id && !covered.has(entry.id))
+          ? null : { pending: { kind: "report", key: reportKey } })) await this.sendReport(run, reportedChildren, reportKey);
         return;
       }
       const reply = clip(full, MAX_REPLY);
@@ -1725,7 +1764,19 @@ export class RunManager {
 
   private async sendReport(run: RunRecord, children: RunRecord[], key: string): Promise<void> {
     await this.deps.port.send(run.current!.agentId, childReport(children), key);
-    await this.save({ ...run, reported: true, pending: null });
+    // Only the report that is still pending is closed: a task created while it was being sent has already reopened it.
+    await this.amend(run.id, live => live.pending?.key === key ? { reported: true, pending: null } : null);
+  }
+
+  /** Changes fields of the stored run as it is now, in one update; `change` returns null to leave it. */
+  private amend(id: string, change: (live: RunRecord, runs: readonly RunRecord[]) => Partial<RunRecord> | null): Promise<boolean> {
+    return this.deps.store.update(state => {
+      const live = state.runs.find(entry => entry.id === id);
+      const patch = live && change(live, state.runs);
+      if (!live || !patch) return { result: false };
+      const next = { ...live, ...patch, updatedAt: this.clock() };
+      return { result: true, next: runsState.parse({ runs: state.runs.map(entry => entry.id === id ? next : entry) }) };
+    });
   }
 
   private async advanceDelivery(original: RunRecord): Promise<void> {

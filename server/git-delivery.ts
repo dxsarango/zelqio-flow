@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, opendir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { CoordinationBase } from "../shared/coordination";
@@ -304,13 +304,51 @@ export class GitDelivery {
     });
   }
 
-  async plan(cwd: string, run: Pick<RunRecord, "id" | "title" | "capability">): Promise<RunGitPlan | undefined> {
+  private async insideWorktree(cwd: string) {
     const inside = await this.git(cwd, "rev-parse", "--is-inside-work-tree").catch(error => {
       // Distinguish a non-repository from a missing/broken Git executable or an inaccessible checkout.
-      if (errorCode(error, 128) && /not a git repository/i.test(String(error))) return "false";
+      const discoveryFailure = /^git failed: fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)\b/i;
+      if (error instanceof GitCommandError && error.code === 128 && discoveryFailure.test(error.message)) return "";
       throw error;
     });
-    if (inside.trim() !== "true") return undefined;
+    return inside.trim();
+  }
+
+  /** Read the directory and Git identity even when the checkout has no usable branch tip. */
+  async workspaceRepository(cwd: string) {
+    try {
+      if (!isAbsolute(cwd)) return { kind: "unverifiable" } as const;
+      await (await opendir(cwd)).close();
+      cwd = await realpath(cwd);
+    } catch {
+      return { kind: "inaccessible" } as const;
+    }
+    try {
+      const inside = await this.insideWorktree(cwd);
+      if (!inside) return { kind: "directory", cwd } as const;
+      // A bare repository and paths inside Git metadata return false.
+      if (inside !== "true") return { kind: "unverifiable" } as const;
+      const [common, dir, top] = await Promise.all([
+        this.git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+        this.git(cwd, "rev-parse", "--absolute-git-dir"),
+        this.git(cwd, "rev-parse", "--show-toplevel"),
+      ]);
+      const [commonDir, gitDir, root] = await Promise.all([common, dir, top].map(path => realpath(path.trim())));
+      const linked = !samePath(gitDir, commonDir);
+      if (linked && !await this.registeredWorktree(cwd, root)) return { kind: "unverifiable" } as const;
+      return { kind: "git", cwd, root, repository: digest(canonical(commonDir)), linked } as const;
+    } catch {
+      return { kind: "unverifiable" } as const;
+    }
+  }
+
+  private async registeredWorktree(source: string, cwd: string) {
+    return nul(await this.git(source, "worktree", "list", "--porcelain", "-z"))
+      .some(line => line.startsWith("worktree ") && samePath(line.slice(9), cwd));
+  }
+
+  async plan(cwd: string, run: Pick<RunRecord, "id" | "title" | "capability">): Promise<RunGitPlan | undefined> {
+    if (await this.insideWorktree(cwd) !== "true") return undefined;
     const base = await this.checkout(cwd);
     this.preflight(base, base.ref, base.head, base, true);
     const { type, subject } = gitLabel(run.title, run.capability);
@@ -1349,11 +1387,7 @@ export class GitDelivery {
       run.delivery?.reason === "review_deferred" ||
       !!run.parentRunId && deliveryState === "local";
     if (!plan?.cwd || !plan.workspaceId || pendingValidation) return false;
-    const registration = async () => {
-      const paths = nul(await this.git(plan.source, "worktree", "list", "--porcelain", "-z"))
-        .filter(line => line.startsWith("worktree ")).map(line => line.slice(9).replaceAll("\\", "/"));
-      return paths.some(path => samePath(path, plan.cwd!.replaceAll("\\", "/")));
-    };
+    const registration = () => this.registeredWorktree(plan.source, plan.cwd!);
     const ref = "refs/zelqio/retire/" + run.id;
     const check = async () => {
       const tree = await this.managed(plan);
