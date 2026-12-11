@@ -1,8 +1,5 @@
 import type { RunSummary } from "../shared/run-views";
-import { attentionClass, isOpen } from "./run-attention";
-
-export const runViews = ["active", "history"] as const;
-export type RunView = typeof runViews[number];
+import { classifyRun, type RunView } from "./run-attention";
 export const periods = ["day", "week", "month", "all"] as const;
 export type RunPeriod = typeof periods[number];
 const periodMs: Record<Exclude<RunPeriod, "all">, number> = { day: 86_400_000, week: 7 * 86_400_000, month: 30 * 86_400_000 };
@@ -16,15 +13,13 @@ export interface RunGroup {
   /** The root first, then its delegated runs depth first, each with its depth. */
   members: Array<{ run: RunSummary; depth: number }>;
   updatedAt: number;
-  /** Something in the coordination is still running or needs a person. */
-  active: boolean;
-  attention: boolean;
+  views: Record<RunView, boolean>;
 }
 
 const newest = (a: RunSummary, b: RunSummary) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1);
 
 /** Groups delegated runs under their coordinator. A run whose parent is not loaded stands as its own root: nothing is invented. */
-export function groupRuns(runs: readonly RunSummary[], now: number): RunGroup[] {
+export function groupRuns(runs: readonly RunSummary[]): RunGroup[] {
   const ids = new Set(runs.map(run => run.id));
   const children = new Map<string, RunSummary[]>();
   const roots: RunSummary[] = [];
@@ -46,11 +41,15 @@ export function groupRuns(runs: readonly RunSummary[], now: number): RunGroup[] 
     if (seen.has(root.id)) continue;
     const members: RunGroup["members"] = [];
     walk(root, 0, members);
+    const classified = members.map(({ run }) => classifyRun(run));
     groups.push({
       root, members,
       updatedAt: Math.max(...members.map(item => item.run.updatedAt)),
-      active: members.some(item => isOpen(item.run) || (item.run.status !== "delivered" && attentionClass(item.run, now) === "pending")),
-      attention: members.some(item => attentionClass(item.run, now) === "pending"),
+      views: {
+        active: classified.some(item => item.active),
+        attention: classified.some(item => item.attention),
+        history: classified.some(item => item.history),
+      },
     });
   }
   return groups.sort((a, b) => b.updatedAt - a.updatedAt || (a.root.id < b.root.id ? -1 : 1));
@@ -67,7 +66,7 @@ function matches(run: RunSummary, needle: string): boolean {
 export function visibleGroups(groups: readonly RunGroup[], filters: RunFilters, now: number): RunGroup[] {
   const needle = filters.search.trim().toLowerCase();
   return groups.filter(group => {
-    if ((filters.view === "active") !== group.active) return false;
+    if (!group.views[filters.view]) return false;
     if (filters.view === "history" && filters.period !== "all" && group.updatedAt < now - periodMs[filters.period]) return false;
     if (filters.status && !group.members.some(item => item.run.status === filters.status)) return false;
     return !needle || group.members.some(item => matches(item.run, needle));
