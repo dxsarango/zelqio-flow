@@ -70,7 +70,7 @@ Cada uno en su propio PR, después de la migración a Paseo 0.21.
 1. **A. Comunicación definitiva de la entrega:** PR, enlace, SHA, estado efectivo y restricciones en la superficie nativa, sin turno de modelo adicional, sin duplicados, recuperable tras reinicio y sin afirmar nada sin confirmar.
 2. **B. Calidad del PR:** conservar el tipo convencional pedido y componer una descripción determinista desde la evidencia registrada, con QA y revisión separadas de CI.
 3. **C. Incidencias:** continuar #220 junto con reconocer y resolver. Una entrega publicada a la espera de fusión manual no cuenta como fallo.
-4. **D. Recuperación de entregas pendientes:** operación explícita para continuar un candidato conservado, con autorización exacta, revisión del SHA y reconciliación, sin reabrir runs terminales.
+4. **D. Recuperación de entregas pendientes:** operación explícita para continuar un candidato conservado, con autorización exacta, revisión del SHA y reconciliación, sin reabrir runs terminales. Incluye exigir evidencia ligada al identificador del mensaje antes de dar por entregada una reanudación por cuota (hallazgo de la revisión de la migración, presente también con 0.20.3).
 5. **E. Dependencias de desarrollo:** `zod` y `minimatch`.
 
 Los workers en segundo plano se evaluarán con las capacidades nativas de 0.21. Un cambio visual amplio requiere propuesta previa.
