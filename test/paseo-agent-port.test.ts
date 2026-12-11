@@ -91,6 +91,16 @@ it("never asks Paseo for an agent without a provider and a model", async () => {
   expect(create).not.toHaveBeenCalled();
 });
 
+it("sends Auto Accept only to switch it off", async () => {
+  const configs: unknown[] = [];
+  const create = async (options: { config: unknown }) => { configs.push(options.config); return { id: "agent-1" }; };
+  const port = paseoAgentPort(() => ({ agents: { create } }) as unknown as PaseoApi);
+  const base = { key: "run-1-a1", provider: "opencode", model: "m", cwd: "/fixture", title: "T", prompt: "P", metadata: {} };
+  await port.create({ ...base, autoAccept: false });
+  await port.create(base);
+  expect(configs).toEqual([{ provider: "opencode/m", options: { auto_accept: false } }, { provider: "opencode/m" }]);
+});
+
 it("reads the agent's native queue from the 0.19 handle", async () => {
   const list = vi.fn(async () => ({ held: true, items: [{ id: "m1" }, { id: "m2" }] }));
   const api = { agents: { ref: () => ({ queue: { list } }) } } as unknown as PaseoApi;

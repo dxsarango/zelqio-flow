@@ -461,7 +461,22 @@ describe("delegation to native agents", () => {
       expect(created.provider).toBe(id);
       expect(created.prompt.includes("read, glob and grep tools")).toBe(id === "opencode");
       expect(created.modeId).toBeUndefined();
+      expect(created.autoAccept).toBeUndefined();
     }
+  });
+
+  it("keeps Auto Accept off for a delegated OpenCode worker and leaves its root as Paseo creates it", async () => {
+    const native = new RunManager({
+      port: paseo, store: new VersionedStore({ dir: directory, name: "auto-accept", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+      attempts: new AttemptJournal(join(directory, "auto-accept"), () => START),
+      readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id: "opencode" }] }),
+      readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { opencode: { use: "primary" as const, funding: "subscription" as const } } }),
+      clock: () => START, maxConcurrent: 6,
+    });
+    const coordinator = await native.submit({ prompt: "Coordinate it", cwd: directory, role: "orchestrator", capability: "coordinate" });
+    expect(paseo.created.at(-1)!.autoAccept).toBeUndefined();
+    await native.delegate(coordinator.current!.agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
+    expect(paseo.created.at(-1)).toMatchObject({ provider: "opencode", parentAgentId: coordinator.current!.agentId, autoAccept: false });
   });
 
   it("reports tasks delegated after an earlier report before delivering the coordinator", async () => {
