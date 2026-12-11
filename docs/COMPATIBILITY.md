@@ -81,7 +81,7 @@ Zelqio Flow revisa qué ofrece Paseo en cada versión, además de comprobar que 
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-La aplica el propietario: **Paseo 0.21.1** y el commit de `main` que integre la migración a 0.21. Sustituye a cualquier instrucción anterior. Hasta entonces, no aceptar la actualización de Paseo Desktop: el plugin instalado declara `<0.21.0` y dejaría de cargar.
+La aplica el propietario: **Paseo 0.21.1** y el commit de `main` `c9a96aa8a2ecc9687846fdcf6952f1c0c352aabd` (último cambio de código, con la migración a 0.21, #226 y #224). Los commits posteriores que solo cambien documentación no alteran el plugin. Sustituye a cualquier instrucción anterior. Hasta entonces, no aceptar la actualización de Paseo Desktop: el plugin instalado declara `<0.21.0` y dejaría de cargar.
 
 **0. Ventana segura** (si algo falla, no seguir; repetirla antes de una vuelta atrás): Runs → Activas vacío y ninguna entrega Git pendiente; `paseo agent ls -g --background` sin agentes en ejecución ni inicializando; en la aplicación, ningún agente esperando comandos en segundo plano, vigilancias de PR u otros agentes; `paseo permit ls` sin permisos pendientes.
 
@@ -104,7 +104,8 @@ git -C C:\dev\zelqio-flow-live status --short      # debe salir vacío
 
 ```powershell
 git -C C:\dev\zelqio-flow-live fetch origin
-git -C C:\dev\zelqio-flow-live checkout --detach <commit de main con la migración>
+git -C C:\dev\zelqio-flow-live checkout --detach c9a96aa8a2ecc9687846fdcf6952f1c0c352aabd
+git -C C:\dev\zelqio-flow-live rev-parse HEAD      # debe mostrar ese commit
 paseo plugin reload zelqio-flow
 ```
 
