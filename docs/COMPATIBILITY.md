@@ -65,9 +65,9 @@ Una versión que falle se anota con la causa en la evidencia y el rango **no** s
 
 ### Actualización pendiente de la instalación habitual (preparada, no aplicada)
 
-La aplica el propietario: **Zelqio Flow `6037a58`** (main tras #208, #210, #211 y #213). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior: la publicada con #209 tenía las rutas mal escritas.
+La aplica el propietario: **Zelqio Flow `04ad593`** (main tras #215, #216, #217, #218, #219 y #221). Paseo se queda en 0.20.3. Sustituye a cualquier instrucción anterior.
 
-Estado leído el 2026-12-10, sin modificar nada: Paseo 0.20.3; plugin `zelqio-flow` desde `C:\dev\zelqio-flow-live`, en HEAD desacoplado `ba537d1` y sin cambios locales.
+Estado leído el 2026-12-10, sin modificar nada: plugin `zelqio-flow` desde `C:\dev\zelqio-flow-live`, en HEAD desacoplado `6037a58` y sin cambios locales.
 
 **0. Ventana segura** (si algo falla, no seguir): Runs → Activas vacío y ninguna entrega Git pendiente; `paseo agent ls -g` sin agentes en ejecución; `paseo permit ls` sin permisos pendientes.
 
@@ -79,7 +79,7 @@ New-Item -ItemType Directory "$backup\state" | Out-Null
 Copy-Item "$HOME\.zelqio-flow*" "$backup\state" -Recurse
 git -C C:\dev\zelqio-flow-live status --short      # debe salir vacío
 git -C C:\dev\zelqio-flow-live fetch origin
-git -C C:\dev\zelqio-flow-live checkout --detach 6037a58f7d48bbd8bdb8d53a4b8450f06c49dfcc
+git -C C:\dev\zelqio-flow-live checkout --detach 04ad59372304765285fecd22abe282d381194afe
 git -C C:\dev\zelqio-flow-live rev-parse HEAD      # debe coincidir con el SHA anterior
 paseo plugin reload zelqio-flow
 ```
@@ -89,15 +89,13 @@ No hay dependencias nuevas ni campos nuevos en los datos. Tu checkout de desarro
 **2. Comprobación**, sin lanzar trabajo:
 
 - `paseo plugin ls zelqio-flow` → `running`.
-- Runs → **New coordination** → proyecto: aparecen **Origen** y **Base**; si la rama abierta no coincide con la integración, se puede elegir entre ambas. Cerrar con Cancelar.
-- En un workspace aparece el botón **Coordinar aquí** (en pantallas estrechas, dentro del menú «···»); abrirlo y cerrar con Cancelar.
-- Con «Revisión de permisos del proveedor» activada y Codex como coordinador, el panel anuncia revisión automática de permisos.
+- Runs → **New coordination** → proyecto: la rama de integración aparece primero y preseleccionada. Si la autorización remota global está denegada y la del proyecto es por proyecto, el panel lo advierte. Cerrar con Cancelar.
+- En la evidencia de un run, la CI figura como no ejecutada (`not_recorded`) y un resultado sin errores se muestra como «Sin señales de fallo (sin verificar)».
+- **Coordinar aquí** sobre un directorio de worktree retirado muestra «Este árbol de trabajo se retiró. No se puede iniciar una coordinación aquí.»; **Usar el proyecto original** permite continuar. Solo aplica si queda algún workspace así; no crear ni borrar worktrees para probarlo.
 
 **Recuperación:**
 
 ```powershell
-git -C C:\dev\zelqio-flow-live checkout --detach ba537d13de511c657cef50bbe7292cb481560aaf
+git -C C:\dev\zelqio-flow-live checkout --detach 6037a58f7d48bbd8bdb8d53a4b8450f06c49dfcc
 paseo plugin reload zelqio-flow
 ```
-
-Si se había iniciado una coordinación desde **Integración**, la versión anterior bloquea su entrega (no la envía a otra rama); el worktree y la rama se conservan.
