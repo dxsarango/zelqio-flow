@@ -3,9 +3,14 @@
   "policy": "docs/COMPATIBILITY.md#política-mientras-paseo-sea-anterior-a-100",
   "verified": [
     {
-      "version": "0.20.3",
-      "date": "2026-12-09",
-      "evidence": "SDK 0.20.3 aditivo frente a 0.20.2: agent-tools.ts y lifecycle.ts sin cambios (AgentToolContext sigue sin identidad de turno). typecheck, lint y suite completa con el SDK fijado; S1-S8, D1-D7 y worktree-base en daemon aislado 0.20.3. Ver docs/evidence/S11-paseo-0.20.3-compatibility.md. Las versiones anteriores a 0.20.3 dejan de mantenerse (historial en Git)."
+      "version": "0.21.0",
+      "date": "2026-12-11",
+      "evidence": "S1-S8, D1-D7, worktree-base, coordination, recovery, fault, opencode-auto-accept y actualización con vuelta a 0.20.3 en daemon aislado 0.21.0; interfaz web aislada. Ver docs/evidence/S11-paseo-0.21.0-compatibility.md. Las versiones anteriores a 0.21.0 dejan de mantenerse (historial en Git)."
+    },
+    {
+      "version": "0.21.1",
+      "date": "2026-12-11",
+      "evidence": "SDK fijado a 0.21.1 (solo corrige autenticación frente a 0.21.0). typecheck, lint y suite completa; S1-S8, D1-D7, worktree-base y coordination en daemon aislado 0.21.1. Ver docs/evidence/S11-paseo-0.21.0-compatibility.md."
     }
   ]
 }

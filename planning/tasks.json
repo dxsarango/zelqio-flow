@@ -3992,6 +3992,24 @@
           "date": "2026-12-11",
           "notes": "#223 integrado: auto_accept: false en workers OpenCode delegados. Candidato recuperado publicado en #224 (7a45a0a, aprobado, sin fusionar). Actualización preparada a 45254fd.",
           "limitations": "Sin proveedores reales ni validación visual. No cubre la ejecución raíz ni proveedores personalizados que extiendan OpenCode."
+        },
+        {
+          "kind": "real",
+          "command": "primer ciclo real completo del propietario (Paseo 0.20.3, Zelqio 45254fd), contrastado en solo lectura con runs, conversaciones nativas y GitHub",
+          "result": "PASS",
+          "sha": "a5318b8e819db4a95057b6f39c43815ce782a4a4",
+          "date": "2026-12-11",
+          "notes": "Raíz gestionada con implementación, QA y revisión independiente; PR #226 creado con el SHA revisado y CI verde, sin auto-merge. Detalle en docs/evidence/S11-T10-first-full-cycle-2026-12-11.md.",
+          "limitations": "Validación visual de #226 pendiente. #224 y #226 esperan autorización de fusión."
+        },
+        {
+          "kind": "local",
+          "command": "npm run check (93 ficheros, 1334 pruebas, 7 omitidas); e2e aislado S1-S8, D1-D7, worktree-base y coordinacion en 0.21.0 y 0.21.1; recovery, fault, opencode-auto-accept y upgrade-rollback en 0.21.0; revision independiente por SHA (5 rondas); CI de #227",
+          "result": "PASS",
+          "sha": "517cbcf50651e2176f50bfdf5548945c7ad3dfc2",
+          "date": "2026-12-11",
+          "notes": "Migracion a Paseo 0.21 integrada en a858f6f (#227): SDK 0.21.1, rango >=0.21.0 <0.22.0, espera nativa (waitingOn) sin dar por terminado al agente, relectura antes de reanudar y parada por presupuesto pendiente. Politica permanente de evolucion e inventario (docs/PASEO-INVENTORY.md). Temas propios de Zelqio: posibilidad futura vinculada a Indigo Nexus. #220 en borrador hasta completar D.",
+          "limitations": "Sin proveedores reales ni validacion visual sobre 0.21. Cuatro limitaciones registradas en docs/evidence/S11-paseo-0.21.0-compatibility.md; las garantias de identidad y reanudacion van antes de nuevas capacidades."
         }
       ]
     }

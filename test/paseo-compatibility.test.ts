@@ -52,6 +52,12 @@ describe("the Paseo range the manifest declares is backed by evidence (docs/COMP
     expect([...expected].filter(series => !minors.has(series))).toEqual([]);
   });
 
+  it("keeps the feature inventory evaluated for the newest verified minor series", () => {
+    const evaluated = /^Última versión de Paseo evaluada: (\d+\.\d+\.\d+)\r?$/m.exec(readFileSync(join(root, "docs/PASEO-INVENTORY.md"), "utf8"));
+    expect(evaluated).not.toBeNull();
+    expect(parts(evaluated![1]).slice(0, 2)).toEqual(parts(highest).slice(0, 2));
+  });
+
   it("keeps the e2e fixture plugin inside the declared range, so the harness can run on every verified version", () => {
     const fixture = range(read("poc/e2e/fixture/paseo-plugin.json").requirements.paseo);
     expect(compare(fixture.before, declared.before)).toBe(0);
