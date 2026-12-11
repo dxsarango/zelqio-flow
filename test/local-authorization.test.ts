@@ -4,7 +4,7 @@ import { purgeFinished } from "../server/retention";
 import { localScopeDigest } from "../server/local-authorization";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AttemptJournal } from "../server/attempt-journal";
 import type { GitDelivery } from "../server/git-delivery";
 import { localGrant } from "../server/local-authorization";
@@ -640,6 +640,20 @@ describe("local authorization in the run manager", () => {
       await manager.tick();
       expect((await manager.list())[0]).toMatchObject({ status: "cancelled" });
       expect(paseo.stopped).toEqual([run.current!.agentId]);
+    });
+
+    it("keeps the run and asks for a person when the stop at the end of the budget is not confirmed", async () => {
+      const manager = build();
+      const run = await approved(manager, { budgetMs: 60_000 });
+      const stop = vi.spyOn(paseo, "stop").mockRejectedValue(new Error("the agent still awaits others"));
+      Object.assign(paseo.agents.get(run.current!.agentId)!, { status: "idle", waiting: true });
+      now += 61_000;
+      await manager.tick();
+      await manager.tick();
+      const [held] = await manager.list();
+      expect(held).toMatchObject({ status: "running", attention: true });
+      expect(held.history.filter(entry => entry.note?.startsWith("The local time budget is over"))).toHaveLength(1);
+      expect(stop).toHaveBeenCalledTimes(2);
     });
   });
 

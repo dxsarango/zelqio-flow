@@ -175,3 +175,10 @@ it("stops the work a reload leaves behind, and refuses the stop when Paseo keeps
   await expect(paseoAgentPort(() => ({ agents: { ref: () => stuck } }) as unknown as PaseoApi).stop("agent-1"))
     .rejects.toThrow(/monitor/);
 });
+
+it("does not confirm the stop of an agent that still awaits other agents", async () => {
+  const reload = vi.fn(async () => null);
+  const api = { agents: { ref: () => ({ refresh: async () => ({ agent: { status: "idle", waitingOn: 1 } }), reload }) } } as unknown as PaseoApi;
+  await expect(paseoAgentPort(() => api).stop("agent-1")).rejects.toThrow(/awaits other agents/);
+  expect(reload).not.toHaveBeenCalled();
+});

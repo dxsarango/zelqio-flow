@@ -177,6 +177,23 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
+  it("does not replace an agent that woke up while the replacement was being chosen", async () => {
+    use("alpha", "primary");
+    use("beta", "auxiliary");
+    const manager = build();
+    await submit(manager);
+    paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
+    const read = paseo.snapshot.bind(paseo);
+    let reads = 0;
+    vi.spyOn(paseo, "snapshot").mockImplementation(async id => {
+      const snapshot = await read(id);
+      return snapshot && ++reads > 1 ? { ...snapshot, status: "running" as const, lastError: null } : snapshot;
+    });
+    await manager.tick();
+    expect(paseo.created).toHaveLength(1);
+    expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota" });
+  });
+
   it("never uses a provider the user switched off", async () => {
     use("alpha", "primary");
     use("beta", "primary");

@@ -1502,8 +1502,14 @@ export class RunManager {
     const busy = snapshot.status === "initializing" || snapshot.status === "running";
     // A local run has a fixed time budget from the moment its agent started. Cancelling uses the regular cancel path.
     if ((busy || snapshot.waiting) && run.local?.state === "consumed" && this.clock() - run.current.startedAt >= run.local.budgetMs) {
-      if (!run.local.policyId) await this.deps.port.stop(run.current.agentId);
-      await this.stopRun(run, "local time budget reached");
+      try {
+        if (!run.local.policyId) await this.deps.port.stop(run.current.agentId);
+        await this.stopRun(run, "local time budget reached");
+      } catch {
+        // The slot stays reserved and the stop is tried again; a person is told once.
+        const note = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
+        if (!run.history.some(entry => entry.note === note)) await this.save(this.note({ ...run, attention: true }, "waiting", { note }));
+      }
       return;
     }
     if (busy) {
@@ -1933,7 +1939,7 @@ ${childReport(children)}` : "");
     if (run.attempts < this.maxAttempts) {
       const decision = await this.choose(working, ctx, { continuity: current, suspended });
       const alternative = decision.selected;
-      if (alternative && alternative.provider !== current.provider && await this.canReplace(current.agentId)) {
+      if (alternative && alternative.provider !== current.provider && await this.canReplace(run, current.agentId)) {
         const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
         working = await this.prepareHandoff({ ...working, handledError: null, attention: false, stall: undefined }, handoffPrompt(run, activity), alternative);
         await this.launch(working, null);
@@ -1951,11 +1957,13 @@ ${childReport(children)}` : "");
   }
 
   /**
-   * A replacement starts only when Paseo no longer waits on the old agent's work, so it cannot wake and write beside it.
-   * Only observed: nothing is stopped here, since the agent may be in use by a person.
+   * A replacement starts only when, read again just before it, the old agent is quiet: no turn, no permission, no work
+   * Paseo waits on and nothing new from a person. So it cannot write beside its successor. Only observed: nothing is
+   * stopped here, since the agent may be in use.
    */
-  private canReplace(agentId: string): Promise<boolean> {
-    return this.deps.port.snapshot(agentId).then(snapshot => !snapshot?.waiting, () => false);
+  private canReplace(run: RunRecord, agentId: string): Promise<boolean> {
+    return this.deps.port.snapshot(agentId).then(snapshot => !snapshot || (!snapshot.waiting && !snapshot.pendingPermissions
+      && snapshot.status !== "running" && snapshot.status !== "initializing" && !this.newerUserMessage(run, snapshot)), () => false);
   }
 
   /** Keeps a run open while its idle agent waits on its own work. A long quiet wait is flagged, never acted on. */
@@ -2071,7 +2079,7 @@ ${childReport(children)}` : "");
       return;
     }
     const alternative = decision.selected;
-    if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts && await this.canReplace(current.agentId)) {
+    if (alternative && alternative.provider !== current.provider && run.attempts < this.maxAttempts && await this.canReplace(run, current.agentId)) {
       const activity = (await this.deps.port.recentActivity(current.agentId).catch(() => "")) ?? "";
       await this.launch(await this.prepareHandoff({ ...run, suspended, unverifiedChecks: 0, attention: false }, handoffPrompt(run, activity), alternative), null);
       return;

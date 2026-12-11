@@ -127,14 +127,15 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       const observe = async () => {
         const agent = (await handle.refresh())?.agent;
         if (!agent) throw new ZelqioError("unavailable", "Paseo could not confirm the state of the native agent.");
-        // Agents it awaits are separate sessions and are not stopped here.
         const background = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
-        return { turn: Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing", background: background > 0 };
+        return { turn: Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing", background: background > 0, waiting: Boolean(agent.waitingOn) };
       };
       let state = await observe();
-      if (!state.turn && !state.background) return;
-      await handle.reload();
-      state = await observe();
+      if (!state.turn && !state.background && !state.waiting) return;
+      if (state.turn || state.background) {
+        await handle.reload();
+        state = await observe();
+      }
       const refused: string[] = [];
       if (state.background) {
         // Work the daemon owns, such as a pull request watch, survives a reload and is stopped item by item.
@@ -149,6 +150,8 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       if (state.background) {
         throw new ZelqioError("unavailable", `Paseo still reports background work of the agent${refused.length ? ` (${[...new Set(refused)].join(", ")})` : ""}.`);
       }
+      // The agents it awaits are separate sessions that cannot be withdrawn here, and their notice would start it again.
+      if (state.waiting) throw new ZelqioError("unavailable", "The agent still awaits other agents. Stop them or archive it in Paseo.");
     },
 
     async lastReply(agentId) {
