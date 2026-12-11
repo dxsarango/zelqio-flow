@@ -39,11 +39,16 @@ El cliente pide permitir el plugin antes de cargarlo, como ya hacía 0.20.3.
 - Un agente real que quede esperando trabajo en segundo plano: la semántica sale del código de Paseo 0.21.0 y de pruebas unitarias.
 - Recarga del plugin durante un turno y reconexión del cliente.
 
-## Limitación conocida, anterior a esta migración
+## Limitaciones identificadas
 
-La confirmación de una reanudación por cuota se basa en ver un turno en marcha sin un mensaje de usuario más reciente. Si el envío se pierde y una notificación nativa despierta al agente, puede darse por entregado un mensaje que no llegó. Ocurre igual con 0.20.3. Corregirlo exige evidencia ligada al identificador del mensaje y va en un cambio propio, junto con la recuperación de entregas pendientes.
+| # | Limitación | Origen | Tratamiento |
+|---|---|---|---|
+| 1 | La confirmación de una reanudación por cuota se basa en ver un turno en marcha sin un mensaje de usuario más reciente. Si el envío se pierde y una notificación nativa despierta al agente, puede darse por entregado un mensaje que no llegó. | Preexistente (igual con 0.20.3) | Incremento D: evidencia ligada al identificador del mensaje. Prioridad previa a nuevas capacidades |
+| 2 | Los resultados de las tareas se integran en el árbol de un coordinador sin turno aunque un comando suyo en segundo plano esté escribiendo en él. Si lo deja sucio, la integración se bloquea como `integration_worktree_dirty`. | Preexistente (igual con 0.20.3) | Se evaluará con las capacidades nativas de 0.21 |
+| 3 | Un turno puede empezar entre la relectura del agente y el envío de la reanudación, y el envío lo interrumpiría. | Preexistente (el envío directo es el mismo). La migración añade la relectura, que acota el riesgo sin eliminarlo | Cerrarlo exige un envío que no interrumpa y no retenga el mensaje. Paseo 0.21 solo ofrece la cola, que retiene tras un rechazo, así que se descartó (revisión del 2026-12-11) |
+| 4 | Una actualización interrumpida a mitad de un informe pendiente podía dejarlo sin reconciliar. | Aparecía solo con el envío en cola, que se retiró. Con el envío directo no se produce | Sin acción. Se anota por transparencia |
 
-Del mismo modo, los resultados de las tareas se integran en el árbol de un coordinador sin turno aunque un comando suyo en segundo plano esté escribiendo en él. Si lo deja sucio, la integración se bloquea como `integration_worktree_dirty`. Con 0.20.3 ocurre igual.
+Ninguna limitación nueva queda introducida por la migración. Las garantías de identidad y reanudación (1 y 3) tienen prioridad sobre ampliar capacidades.
 
 ## PASEO-C01
 
@@ -57,3 +62,5 @@ Sigue abierto: `AgentToolContext` identifica al agente y carece de identidad del
 | `toolPolicy` nativa | Reducir solicitudes rutinarias de lectura. Exige probar reglas del propietario y rollback | P2 |
 | `ProjectIcon` y escala tipográfica del host | Coherencia visual | P3 |
 | `sidebarView`, temas de plugin, plugin obligatorio | No aplica. Zelqio sigue siendo opcional | — |
+
+Los temas propios de Zelqio no son necesarios para esta migración. Quedan como posibilidad futura, vinculada a Indigo Nexus, y requieren propuesta visual previa. #220 sigue en borrador hasta completar D.
