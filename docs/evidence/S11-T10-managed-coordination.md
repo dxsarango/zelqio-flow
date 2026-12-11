@@ -253,7 +253,7 @@ Acredita coordinador autorizado, implementación delegada y enrutada, worktree d
 
 1. Actualizar la instalación según `docs/COMPATIBILITY.md`.
 2. En el repositorio, `git fetch origin` (no cambia tu checkout). No hace falta pasar a `main`.
-3. Autorización remota **solo para este proyecto**: «por proyecto» en sus ajustes; la global se queda denegada.
+3. Autorización remota: la **global** debe estar en «Por proyecto». La global es un techo: si está en «Denegada», el ajuste del proyecto no tiene efecto y la entrega queda `remote_denied` (así ocurrió el 2026-12-10, por una instrucción errónea de una versión anterior de este paso). «Por proyecto» no publica por sí sola: cada repositorio necesita además su entrada en `git-projects.json`, y las entregas ya marcadas `remote_denied` no se reintentan.
 4. Crear `git-projects.json` en el directorio de datos de Zelqio (`.zelqio-flow` en tu carpeta de usuario). Si ya existe, añadir la entrada. En `commonDir`, la ruta con barras normales:
 
 ```json

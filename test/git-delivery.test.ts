@@ -6,7 +6,7 @@ import { integrationBaseRef, runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
 import { GitOperationJournal } from "../server/git-operation-journal";
 import { DeliveryBlocked, GitDelivery } from "../server/git-delivery";
-import { runGitCommand, type GitRunner } from "../server/git-runner";
+import { GitCommandError, runGitCommand, type GitRunner } from "../server/git-runner";
 
 const runner = runGitCommand(60_000);
 const git = (cwd: string, ...args: string[]) => runner("git", args, cwd).then(out => out.trim());
@@ -73,6 +73,27 @@ async function fixture(wrap?: GitRunner) {
   };
   return { root, source, remote, state, delivery, authorize };
 }
+
+describe("Git workspace discovery", () => {
+  it.each([
+    "fatal: not a git repository (or any of the parent directories): .git",
+    "fatal: not a git repository (or any parent up to mount point /)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).",
+  ])("recognizes a non-Git directory from %s", async message => {
+    const cwd = await folder();
+    const delivery = new GitDelivery(cwd, async () => { throw new GitCommandError("git", 128, message); });
+    expect(await delivery.workspaceRepository(cwd)).toEqual({ kind: "directory", cwd });
+    await expect(delivery.plan(cwd, task("plain", cwd))).resolves.toBeUndefined();
+  });
+
+  it("keeps a dangling .git link unverifiable", async () => {
+    const cwd = await folder();
+    await writeFile(join(cwd, ".git"), "gitdir: missing-git-directory\n");
+    const delivery = new GitDelivery(cwd, runner);
+    expect(await delivery.workspaceRepository(cwd)).toEqual({ kind: "unverifiable" });
+    // Git words this differently per platform; what matters is that it is not read as a directory without Git.
+    await expect(delivery.plan(cwd, task("dangling", cwd))).rejects.toThrow(/not a git repository:|gitfile does not point/i);
+  });
+});
 
 describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
   it("describes the base of a checkout against the integration branch without touching it", async () => {

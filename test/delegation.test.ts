@@ -446,6 +446,126 @@ describe("delegation to native agents", () => {
     expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ status: "delivered", result: "All integrated." });
   });
 
+  it("asks only an OpenCode agent to search with its own tools, without choosing any permission mode", async () => {
+    const providers = ["alpha", "opencode"];
+    for (const id of providers) {
+      const native = new RunManager({
+        port: paseo, store: new VersionedStore({ dir: directory, name: `hint-${id}`, version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+        attempts: new AttemptJournal(join(directory, id), () => START),
+        readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id }] }),
+        readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { [id]: { use: "primary" as const, funding: "subscription" as const } } }),
+        clock: () => START, maxConcurrent: 6,
+      });
+      await native.submit({ prompt: "Do it", cwd: directory });
+      const created = paseo.created.at(-1)!;
+      expect(created.provider).toBe(id);
+      expect(created.prompt.includes("read, glob and grep tools")).toBe(id === "opencode");
+      expect(created.modeId).toBeUndefined();
+    }
+  });
+
+  it("reports tasks delegated after an earlier report before delivering the coordinator", async () => {
+    const { run, agentId } = await root();
+    const first = await manager.delegate(agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
+    paseo.finish(first.current!.agentId, "first result");
+    paseo.finish(agentId, "Waiting.");
+    await manager.tick();
+    await manager.tick();
+    const second = await manager.delegate(agentId, { title: "Two", prompt: "Two", role: "reviewer", capability: "review" });
+    paseo.finish(agentId, "Delegated again.");
+    await manager.tick();
+    expect(await status(run.id)).toBe("running");
+    paseo.finish(second.current!.agentId, "second result");
+    await manager.tick();
+    await manager.tick();
+    expect(paseo.agents.get(agentId)!.sent).toHaveLength(2);
+    expect(paseo.agents.get(agentId)!.sent[1]).toContain("second result");
+    expect(paseo.deliveries[0]!.key).not.toBe(paseo.deliveries[1]!.key);
+    expect(await status(run.id)).toBe("running");
+    paseo.finish(agentId, "Done.");
+    await manager.tick();
+    expect(await status(run.id)).toBe("delivered");
+  });
+
+  const runsStore = () => new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+
+  it("does not close a report that a task created during its send has reopened", async () => {
+    const { run, agentId } = await root();
+    const first = await manager.delegate(agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
+    paseo.finish(first.current!.agentId, "first result");
+    await manager.onAgentUpdate(first.current!.agentId);
+    paseo.finish(agentId, "Waiting.");
+    // A second manager over the same store, as during an overlapping reload.
+    const other = new RunManager({
+      port: paseo, store: runsStore(), attempts: new AttemptJournal(directory, () => START),
+      readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings, clock: () => START, maxConcurrent: 6,
+    });
+    const send = paseo.send.bind(paseo);
+    paseo.send = async (id, text, key) => {
+      await send(id, text, key);
+      paseo.send = send;
+      await other.delegate(agentId, { title: "Two", prompt: "Two", role: "reviewer", capability: "review" });
+    };
+    await manager.tick();
+    expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ reported: false, pending: null });
+  });
+
+  it("does not send a report that no longer covers every task", async () => {
+    const { run, agentId } = await root();
+    const first = await manager.delegate(agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
+    paseo.finish(first.current!.agentId, "first result");
+    await manager.onAgentUpdate(first.current!.agentId);
+    paseo.finish(agentId, "Waiting.");
+    const other = new RunManager({
+      port: paseo, store: runsStore(), attempts: new AttemptJournal(directory, () => START),
+      readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings, clock: () => START, maxConcurrent: 6,
+    });
+    const lastReply = paseo.lastReply.bind(paseo);
+    paseo.lastReply = async id => {
+      if (id === agentId) {
+        paseo.lastReply = lastReply;
+        await other.delegate(agentId, { title: "Two", prompt: "Two", role: "reviewer", capability: "review" });
+      }
+      return lastReply(id);
+    };
+    await manager.tick();
+    expect(paseo.deliveries).toHaveLength(0);
+    expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ status: "running", reported: false, pending: null });
+  });
+
+  it("integrates and reports a writer left unintegrated by an earlier report", async () => {
+    const { run, agentId } = await root();
+    const child = await manager.delegate(agentId, { title: "Edit", prompt: "Edit", capability: "implement" });
+    paseo.finish(child.current!.agentId, "edited");
+    await manager.onAgentUpdate(child.current!.agentId);
+    const gitPlan = { source: directory, repository: "repo", branch: "feat/edit", baseRef: "refs/heads/main", baseSha: "a".repeat(40) };
+    // What the previous version could leave behind: the flag says reported while the writer's commit is not integrated.
+    await runsStore().update(state => ({ result: undefined, next: { runs: state.runs.map(entry => entry.id === run.id ? { ...entry, gitPlan }
+      : { ...entry, gitPlan, delivery: { state: "local" as const, sha: "b".repeat(40) } }) } }));
+    const check = await manager.delegate(agentId, { title: "Check", prompt: "Check", role: "reviewer", capability: "review", dependsOn: [child.id] });
+    expect(check.status).toBe("queued");
+    await runsStore().update(state => ({ result: undefined, next: { runs: state.runs.map(entry => entry.id === run.id ? { ...entry, reported: true } : entry) } }));
+    const integrate = vi.fn(async () => ({ state: "integrated" as const, sha: "b".repeat(40) }));
+    const upgraded = new RunManager({
+      port: paseo, store: runsStore(), attempts: new AttemptJournal(directory, () => START),
+      git: { integrate, retire: async () => false } as never,
+      readCatalog: async () => catalog, readUsage: async () => null, readSettings: async () => settings, clock: () => START, maxConcurrent: 6,
+    });
+    paseo.finish(agentId, "Done waiting.");
+    // The dependent task is still open, so nothing is sent yet; the owed report must survive the integration.
+    await upgraded.tick();
+    await upgraded.tick();
+    expect(integrate).toHaveBeenCalledOnce();
+    expect(paseo.agents.get(agentId)!.sent).toEqual([]);
+    expect((await upgraded.list()).find(entry => entry.id === run.id)?.reported).toBe(false);
+    paseo.finish((await upgraded.list()).find(entry => entry.id === check.id)!.current!.agentId, "checked");
+    await upgraded.tick();
+    await upgraded.tick();
+    expect(integrate).toHaveBeenCalledOnce();
+    expect(paseo.agents.get(agentId)!.sent).toEqual([expect.stringContaining("edited")]);
+    expect((await upgraded.list()).find(entry => entry.id === run.id)?.status).toBe("running");
+  });
+
   it("retries a report with the same message id and content if sending fails", async () => {
     const { run, agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
