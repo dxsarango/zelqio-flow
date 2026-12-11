@@ -1035,7 +1035,11 @@ export class RunManager {
         || live.current.provider !== current.provider || live.current.model !== current.model
         || live.current.sessionId !== current.sessionId) return { result: false };
       if (state.runs.some(entry => entry.id === updated.id)) return { result: false };
-      return { result: true, next: runsState.parse({ runs: [...state.runs, updated] }) };
+      // A new task is not covered by an earlier report: the coordinator is reported to again, and a report it is acting on
+      // is not resent.
+      const reporting = live.pending?.kind === "report" || (live.pending?.kind === "resume" && live.pending.key === `${live.id}-c`);
+      const runs = state.runs.map(entry => entry.id === live.id ? { ...live, reported: false, ...(reporting ? { pending: null } : {}) } : entry);
+      return { result: true, next: runsState.parse({ runs: [...runs, updated] }) };
     });
   }
 
@@ -1443,9 +1447,10 @@ export class RunManager {
     // The heartbeat never clears `current`; keep the narrowed type for the rest of the reconciliation.
     const run = await this.heartbeat(rebound, snapshot, this.clock()) as RunRecord & { current: NonNullable<RunRecord["current"]> };
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
-    const reportKey = `${run.id}-c`;
     // Earlier versions used a quota-resume marker for a report.
-    const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === reportKey);
+    const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === `${run.id}-c`);
+    // Each batch of delegated tasks has its own message id; a retry keeps the id that was recorded.
+    const reportKey = pendingReport ? run.pending!.key : `${run.id}-c${children.length}`;
     const needsReport = children.length > 0 && (!run.reported || pendingReport);
     const canRestoreForReport = snapshot?.status === "closed" && snapshot.restorable && needsReport;
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {

@@ -446,6 +446,29 @@ describe("delegation to native agents", () => {
     expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ status: "delivered", result: "All integrated." });
   });
 
+  it("reports tasks delegated after an earlier report before delivering the coordinator", async () => {
+    const { run, agentId } = await root();
+    const first = await manager.delegate(agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
+    paseo.finish(first.current!.agentId, "first result");
+    paseo.finish(agentId, "Waiting.");
+    await manager.tick();
+    await manager.tick();
+    const second = await manager.delegate(agentId, { title: "Two", prompt: "Two", role: "reviewer", capability: "review" });
+    paseo.finish(agentId, "Delegated again.");
+    await manager.tick();
+    expect(await status(run.id)).toBe("running");
+    paseo.finish(second.current!.agentId, "second result");
+    await manager.tick();
+    await manager.tick();
+    expect(paseo.agents.get(agentId)!.sent).toHaveLength(2);
+    expect(paseo.agents.get(agentId)!.sent[1]).toContain("second result");
+    expect(paseo.deliveries[0]!.key).not.toBe(paseo.deliveries[1]!.key);
+    expect(await status(run.id)).toBe("running");
+    paseo.finish(agentId, "Done.");
+    await manager.tick();
+    expect(await status(run.id)).toBe("delivered");
+  });
+
   it("retries a report with the same message id and content if sending fails", async () => {
     const { run, agentId } = await root();
     const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
