@@ -7,6 +7,7 @@ import type { GitDelivery } from "../server/git-delivery";
 import type { ProviderExhaustion } from "../server/provider-exhaustion";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput, type RunManagerDeps } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
+import { coordinatorPreview } from "../shared/coordination";
 import { normalizeProjectKey } from "../shared/project-key";
 import type { ProviderCatalogData } from "../shared/providers";
 import { runRecord, runsState, type RunGitPlan } from "../shared/runs";
@@ -445,6 +446,20 @@ describe("starting a managed coordination", () => {
     // By its directory alone the workspace would be an unknown project.
     expect(await manager.previewCoordinator("/work/trees/topic")).toMatchObject({ strategySource: "global" });
     expect(await manager.submit({ ...request, cwd: "/work/trees/topic", projectKey })).toMatchObject({ projectKey, cwd: "/work/trees/topic" });
+  });
+
+  it.each([
+    ["denied", "per_project", "denied", "remote_denied_above"],
+    ["denied", undefined, "denied", undefined],
+    ["per_project", "denied", "denied", undefined],
+    ["per_project", "per_project", "per_project", undefined],
+  ] as const)("previews remote authorization for global %s and project %s", async (global, project, value, note) => {
+    const projectKey = normalizeProjectKey(WORK);
+    settings = { ...settings, remoteAuthorization: global,
+      projects: { [projectKey]: { remoteAuthorization: project, elevatedConfirmed: false } } };
+    const preview = coordinatorPreview.parse(await build().previewCoordinator("/work/trees/topic", undefined, projectKey));
+    expect(preview.remoteAuthorization).toBe(value);
+    expect(preview.remoteAuthorizationNote).toBe(note);
   });
 
   it("previews with the sources of the request that asks, not the ones launches use", async () => {

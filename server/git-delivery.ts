@@ -1304,6 +1304,12 @@ export class GitDelivery {
       : { state: "waiting", reason: "human_approval_required", approval };
   }
 
+  /** The coordinator branch head produced by this task's integration, only once that operation is confirmed applied. */
+  async integratedHead(childId: string): Promise<string | null> {
+    const operation = (await this.journal.snapshot()).operations.find(entry => entry.intent.id === childId + "-integrate");
+    return operation?.status === "applied" ? operation.intent.expectedSha : null;
+  }
+
   async integrate(child: RunRecord, parent: RunRecord): Promise<RunDelivery> {
     if (child.local) return { state: "blocked", reason: "local_delivery_only", retained: true };
     const plan = child.gitPlan!;

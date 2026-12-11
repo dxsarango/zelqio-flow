@@ -7,7 +7,7 @@ import { Pressable, Text, View } from "react-native";
 import { coordinationOptionsRpc, usableCoordinationLocation, type CoordinatorPreview } from "../shared/coordination";
 import { unwrapResult } from "../shared/rpc";
 import { runsSubmitRpc } from "../shared/runs";
-import { baseChoice, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, keyFor, offersChoice, outcomeOfError, outcomeOfRun, pinProject, settleKey, startBlocker, type BaseChoice, type StartOutcome } from "./coordination-view";
+import { baseChoice, basePickFor, baseStanding, baseToken, branchOfRef, chosenBase, draftProject, goalLimit, keyFor, outcomeOfError, outcomeOfRun, pinProject, settleKey, startBlocker, type BaseChoice, type BasePick, type StartOutcome } from "./coordination-view";
 import { Button, Line, Panel, type Colors } from "./flow-ui";
 import { messages } from "./translations";
 
@@ -37,7 +37,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
   const [started, setStarted] = useState<{ runId: string; agentId: string } | null>(null);
-  const [picked, setPicked] = useState<BaseChoice | null>(null);
+  const [basePick, setBasePick] = useState<BasePick | null>(null);
   /** The base the person had in front of them when they wrote the goal or picked one. */
   const [seen, setSeen] = useState<string | null>(null);
   const [moved, setMoved] = useState(false);
@@ -63,6 +63,9 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
   const failure = list.error ?? (selected || workspaceId ? detail.error : null);
   const blocker = startBlocker({ project: selected, goal, preview, failed: failure !== null });
   const base = preview?.base ?? null;
+  const picked = basePickFor(basePick, selected, base);
+  // Keep the pick through loading, but discard it once a different project or checkout is known.
+  if (basePick && ((selected && basePick.project !== selected) || (base && picked === null))) setBasePick(null);
   const token = base ? baseToken(base, picked) : null;
   const openAgent = navigation?.openAgent;
   const conversation = (agentId: string) => openAgent ? () => openAgent({ agentId, serverId: host.id }) : null;
@@ -72,7 +75,7 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     setChosen(null);
     setWorkspaceId(null);
     setOutcome(null);
-    setPicked(null);
+    setBasePick(null);
     setSeen(null);
     setMoved(false);
   };
@@ -123,13 +126,14 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
       setWorkspaceId(null);
       setChosen(recoveryProject);
       setOutcome(null);
-      setPicked("current");
+      setBasePick(null);
       setSeen(null);
       setMoved(false);
     },
     pickBase: (choice: BaseChoice) => {
-      setPicked(choice);
-      setSeen(base ? baseToken(base, choice) : null);
+      if (!base || !selected) return;
+      setBasePick({ choice, project: selected, directory: base.directory });
+      setSeen(baseToken(base, choice));
       setMoved(false);
       setOutcome(null);
     },
@@ -137,20 +141,28 @@ export function useNewCoordination({ host, navigation, project, onRun }: Pick<Pl
     show: () => { setStarted(null); setOpen(true); },
     /** Opens the panel for one workspace, keeping a goal already written. */
     showWorkspace: (id: string) => {
-      if (inFlight.current) return;
+      if (inFlight.current || (open && workspaceId === id)) return;
       setStarted(null);
       setOpen(true);
       setWorkspaceId(id);
       setChosen(null);
       setOutcome(null);
-      setPicked(null);
+      setBasePick(null);
       setSeen(null);
       setMoved(false);
     },
     close,
     start,
     // The placeholder is not a choice: only picking a project replaces a pinned one.
-    choose: (key: string) => { if (key) setChosen(key); setOutcome(null); setPicked(null); setSeen(null); setMoved(false); },
+    choose: (key: string) => {
+      if (!key) return;
+      setChosen(key);
+      if (key === selected) return;
+      setOutcome(null);
+      setBasePick(null);
+      setSeen(null);
+      setMoved(false);
+    },
     write: (value: string) => { setChosen(current => pinProject(current, selected)); setSeen(current => current ?? token); setGoal(value); setOutcome(null); },
     retry: () => { void list.refetch(); if (selected || workspaceId) void detail.refetch(); },
     viewRun: (runId: string) => { close(); onRun(runId); },
@@ -204,16 +216,16 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
       <Value colors={colors} muted>{t(`coordination.workspace.${preview.workspace}`)}</Value>
     </Field>
     {base ? <Field colors={colors} label={t("coordination.base")}>
-      {offersChoice(base) && base.integration ? <View accessibilityRole="radiogroup">
-        <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "current"} onPress={() => onPick("current")}
-          title={`${t("coordination.openBranch")}: ${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}
-          warning={standing === "differs"} detail={t(standing === "differs" ? "coordination.baseDiffers" : "coordination.baseCurrent", { ...base.integration })} />
+      {base.integration ? <View accessibilityRole="radiogroup">
         <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "integration"} onPress={() => onPick("integration")}
           title={`${t("coordination.integrationBranch")}: ${base.integration.ref} @ ${base.integration.sha.slice(0, 8)}`}
           detail={t("coordination.asFetched")} />
+        <BaseOption colors={colors} disabled={busy} checked={baseChoice(base, picked) === "current"} onPress={() => onPick("current")}
+          title={`${t("coordination.openBranch")}: ${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}
+          warning={standing === "differs"} detail={t(standing === "differs" ? "coordination.baseDiffers" : "coordination.baseCurrent", { ...base.integration })} />
       </View> : <>
         <Value colors={colors}>{`${branchOfRef(base.ref)} @ ${base.sha.slice(0, 8)}`}</Value>
-        <Value colors={colors} muted>{base.integration ? t("coordination.baseCurrent", { ...base.integration }) : t("coordination.baseUnknown")}</Value>
+        <Value colors={colors} muted>{t("coordination.baseUnknown")}</Value>
       </>}
       {base.uncommitted ? <Value colors={colors} muted>{t("coordination.uncommitted", { count: base.uncommitted })}</Value> : null}
     </Field> : null}
@@ -235,6 +247,7 @@ function Preview({ preview, cwd, colors, picked, onPick, busy }: {
     </Field>
     <Field colors={colors} label={t("coordination.authorizations")}>
       <Value colors={colors}>{`${t("coordination.remote")}: ${t(`options.remote.${preview.remoteAuthorization}`)}`}</Value>
+      {preview.remoteAuthorizationNote ? <Value colors={colors} muted>{t(`prefs.scopes.notes.${preview.remoteAuthorizationNote}`)}</Value> : null}
       <Value colors={colors}>{`${t("coordination.localModels")}: ${t(`coordination.local.${preview.localExecution}`)}`}</Value>
       <Value colors={colors} muted>{t(`coordination.permissions.${preview.permissions}`)}</Value>
     </Field>

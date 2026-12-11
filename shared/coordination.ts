@@ -36,6 +36,7 @@ export const coordinatorPreview = z.strictObject({
   mode: workMode,
   workflow: gitWorkflow,
   remoteAuthorization,
+  remoteAuthorizationNote: z.literal("remote_denied_above").optional(),
   /** `blocked`: Git cannot isolate this checkout now, so a start would fail. */
   workspace: coordinationLocation.or(z.literal("blocked")),
   /** Null outside Git, or when the base could not be read. */
