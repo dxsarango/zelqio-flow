@@ -1052,7 +1052,11 @@ export class RunManager {
         || live.current.provider !== current.provider || live.current.model !== current.model
         || live.current.sessionId !== current.sessionId) return { result: false };
       if (state.runs.some(entry => entry.id === updated.id)) return { result: false };
-      return { result: true, next: runsState.parse({ runs: [...state.runs, updated] }) };
+      // A new task is not covered by an earlier report: the coordinator is reported to again, and a report it is acting on
+      // is not resent.
+      const reporting = live.pending?.kind === "report" || (live.pending?.kind === "resume" && live.pending.key === `${live.id}-c`);
+      const runs = state.runs.map(entry => entry.id === live.id ? { ...live, reported: false, ...(reporting ? { pending: null } : {}) } : entry);
+      return { result: true, next: runsState.parse({ runs: [...runs, updated] }) };
     });
   }
 
@@ -1468,10 +1472,15 @@ export class RunManager {
     // The heartbeat never clears `current`; keep the narrowed type for the rest of the reconciliation.
     const run = await this.heartbeat(rebound, snapshot, this.clock()) as RunRecord & { current: NonNullable<RunRecord["current"]> };
     const children = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
-    const reportKey = `${run.id}-c`;
     // Earlier versions used a quota-resume marker for a report.
-    const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === reportKey);
-    const needsReport = children.length > 0 && (!run.reported || pendingReport);
+    const pendingReport = run.pending?.kind === "report" || (run.pending?.kind === "resume" && run.pending.key === `${run.id}-c`);
+    // Each batch of delegated tasks has its own message id; a retry keeps the id that was recorded.
+    const reportKey = pendingReport ? run.pending!.key : `${run.id}-c${children.length}`;
+    // A delivered writer whose commit is not integrated yet is never covered by an earlier report, whatever the flag says
+    // (for example one delegated before this version was installed).
+    const unintegrated = run.gitPlan !== undefined && children.some(child => child.status === "delivered" && child.gitPlan !== undefined
+      && WRITERS.has(child.capability) && (child.delivery?.state === "pending" || child.delivery?.state === "local"));
+    const needsReport = children.length > 0 && (!run.reported || pendingReport || unintegrated);
     const canRestoreForReport = snapshot?.status === "closed" && snapshot.restorable && needsReport;
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !canRestoreForReport)) {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
@@ -1529,12 +1538,16 @@ export class RunManager {
         await this.exhausted({ ...run, userBaseline: snapshot.lastUserMessageAt }, full ?? "", limit.resetsAt, false, true);
         return;
       }
+      // Integrating erases the sign that a report is still owed, so that is recorded first.
+      if (unintegrated && run.reported) await this.amend(run.id, () => ({ reported: false }));
       // Integrate completed writers before waiting for dependents that need their commits.
       const reportedChildren = needsReport ? await this.integrateChildren(run, children) : children;
       if (!reportedChildren || reportedChildren.some(child => !TERMINAL.has(child.status))) return;
       if (needsReport) {
-        await this.save({ ...run, pending: { kind: "report", key: reportKey } });
-        await this.sendReport(run, reportedChildren, reportKey);
+        // Marked only while it still covers every delegated task; otherwise the next pass builds a new one.
+        const covered = new Set(reportedChildren.map(child => child.id));
+        if (await this.amend(run.id, (_live, runs) => runs.some(entry => entry.parentRunId === run.id && !covered.has(entry.id))
+          ? null : { pending: { kind: "report", key: reportKey } })) await this.sendReport(run, reportedChildren, reportKey);
         return;
       }
       const reply = clip(full, MAX_REPLY);
@@ -1749,7 +1762,19 @@ export class RunManager {
 
   private async sendReport(run: RunRecord, children: RunRecord[], key: string): Promise<void> {
     await this.deps.port.send(run.current!.agentId, childReport(children), key);
-    await this.save({ ...run, reported: true, pending: null });
+    // Only the report that is still pending is closed: a task created while it was being sent has already reopened it.
+    await this.amend(run.id, live => live.pending?.key === key ? { reported: true, pending: null } : null);
+  }
+
+  /** Changes fields of the stored run as it is now, in one update; `change` returns null to leave it. */
+  private amend(id: string, change: (live: RunRecord, runs: readonly RunRecord[]) => Partial<RunRecord> | null): Promise<boolean> {
+    return this.deps.store.update(state => {
+      const live = state.runs.find(entry => entry.id === id);
+      const patch = live && change(live, state.runs);
+      if (!live || !patch) return { result: false };
+      const next = { ...live, ...patch, updatedAt: this.clock() };
+      return { result: true, next: runsState.parse({ runs: state.runs.map(entry => entry.id === id ? next : entry) }) };
+    });
   }
 
   private async advanceDelivery(original: RunRecord): Promise<void> {
