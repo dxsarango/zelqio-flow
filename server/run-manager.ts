@@ -196,10 +196,6 @@ const LOCAL_RESTRICTED = "The task is restricted to local inference and no autho
 const TERMINAL = new Set<RunRecord["status"]>(["delivered", "failed", "cancelled"]);
 const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
-
-/** Keeps the newest events, and the first one of an adopted conversation: it is the only record that it was adopted. */
-const trimHistory = (history: RunRecord["history"]): RunRecord["history"] =>
-  history.length > MAX_HISTORY && history[0]!.note === "adopted" ? [history[0]!, ...history.slice(1 - MAX_HISTORY)] : history.slice(-MAX_HISTORY);
 const DEFAULT_STALL_MS = 45 * 60_000;
 const DEFAULT_LEASE_MS = 15 * 60_000;
 /** A closed session is reopened once per attempt; a reopen has this long to show before the agent is replaced. */
@@ -799,7 +795,7 @@ export class RunManager {
         note: latest.current.provider !== binding.provider || latest.current.model !== binding.model
           ? `provider changed from ${latest.current.provider}/${latest.current.model}` : "session bound",
       });
-      const updated = { ...next, updatedAt: now, history: trimHistory(next.history) };
+      const updated = { ...next, updatedAt: now, history: next.history.slice(-MAX_HISTORY) };
       rebound = updated;
       const runs = state.runs.map(entry => (entry.id === run.id ? updated : entry));
       return { result: undefined, next: runsState.parse({ runs }) };
@@ -1033,7 +1029,7 @@ export class RunManager {
 
   private async save(run: RunRecord, isNew = false): Promise<void> {
     const settled = TERMINAL.has(run.status) ? { ...run, lease: undefined } : run;
-    const updated = { ...settled, updatedAt: this.clock(), history: trimHistory(settled.history) };
+    const updated = { ...settled, updatedAt: this.clock(), history: settled.history.slice(-MAX_HISTORY) };
     await this.deps.store.update(state => {
       const exists = state.runs.some(entry => entry.id === updated.id);
       if (isNew && exists) return { result: undefined };
@@ -1050,7 +1046,7 @@ export class RunManager {
   private saveChildIfAuthoritative(child: RunRecord, parent: RunRecord): Promise<boolean> {
     const current = parent.current;
     if (!current?.sessionId) return Promise.resolve(false);
-    const updated = { ...child, updatedAt: this.clock(), history: trimHistory(child.history) };
+    const updated = { ...child, updatedAt: this.clock(), history: child.history.slice(-MAX_HISTORY) };
     return this.deps.store.update(state => {
       const live = state.runs.find(entry => entry.id === parent.id);
       if (!live || live.status !== "running" || live.parentRunId !== null || live.local || !live.current
@@ -1348,10 +1344,6 @@ export class RunManager {
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
       if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = { runId: working.id, done: new Promise(resolve => { launched = resolve; }) };
-      // A root coordinates when it was asked to, has delegated, or is the owner's adopted conversation. The stored Git
-      // baseline does not tell: a trivial task submitted to Zelqio records one too.
-      const coordinates = !working.parentRunId && !working.local && (working.capability === "coordinate" ||
-        working.history.some(event => event.note === "adopted") || (await this.list()).some(entry => entry.parentRunId === working.id));
       const agentInput: CreateAgentInput = {
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
         workspaceId: working.gitPlan?.workspaceId,
@@ -1367,8 +1359,8 @@ export class RunManager {
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
         ...(modeId ? { modeId } : {}),
         // Paseo merges the owner's configured OpenCode options, Auto Accept included, into every agent a plugin creates;
-        // the creation's own value wins. A worker's permission prompts stay with the person.
-        ...(target.provider === "opencode" && !coordinates ? { autoAccept: false as const } : {}),
+        // the creation's own value wins. A worker, that is a delegated or local task, keeps its prompts with the person.
+        ...(target.provider === "opencode" && (working.parentRunId || working.local) ? { autoAccept: false as const } : {}),
       };
       let startedAt = this.clock();
       const policyLocal = working.local?.policyId ? working.local : undefined;
@@ -1601,7 +1593,7 @@ export class RunManager {
         || latest.attempts !== run.attempts || latest.handoff || latest.pending?.kind === "create") return { result: undefined };
       const next = change(latest as RunRecord & { current: NonNullable<RunRecord["current"]> });
       if (!next) return { result: undefined };
-      applied = { ...next, updatedAt: this.clock(), history: trimHistory(next.history) };
+      applied = { ...next, updatedAt: this.clock(), history: next.history.slice(-MAX_HISTORY) };
       return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => (entry.id === run.id ? applied! : entry)) }) };
     });
     return applied;
