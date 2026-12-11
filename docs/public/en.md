@@ -5,7 +5,7 @@
 Zelqio Flow is a plugin for Paseo. With **Automatic** enabled in New Agent or New Workspace it picks a model among those you authorized, creates and coordinates native Paseo agents, and, when a provider reaches its limit, keeps the work and either reassigns it to another authorized provider or waits for Paseo to report recovered quota.
 
 ## Install
-- Requirements: Paseo within the range declared in `paseo-plugin.json` (currently `>=0.17.4 <0.20.0`), Node.js 24 for development checks.
+- Requirements: Paseo within the range declared in `paseo-plugin.json` (currently `>=0.21.0 <0.22.0`), Node.js 24 for development checks.
 - Try it first in an isolated daemon (own home and port), never in the daemon you use daily: `paseo plugin install <path-to-repo> --home <folder>` after starting `paseo daemon start --home <folder>` with `pluginsEnabled true`.
 - Compatibility rules and upgrade procedure: [COMPATIBILITY](../COMPATIBILITY.md).
 

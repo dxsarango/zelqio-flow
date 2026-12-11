@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isolate } from "./isolation.mjs";
 
-const [, , sandbox, runId, git, version = "0.20.3", ...options] = process.argv;
+const [, , sandbox, runId, git, version = "0.21.0", ...options] = process.argv;
 const delegation = options.includes("--delegation-isolation");
 const selection = options.filter(option => option !== "--delegation-isolation");
 assert(sandbox && runId && git, "Usage: node poc/e2e/run.mjs <sandbox> <run-id> <git.exe> [version] [--delegation-isolation] [S1 S2 …]");

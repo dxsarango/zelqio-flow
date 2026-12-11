@@ -5,7 +5,7 @@
 Zelqio Flow es un plugin de Paseo. Con **Automatic** activado en New Agent o New Workspace elige un modelo entre los que autorizaste, crea y coordina agentes nativos de Paseo y, si un proveedor llega a su límite, conserva el trabajo y lo reasigna a otro proveedor autorizado o espera a que Paseo informe cuota recuperada.
 
 ## Instalación
-- Requisitos: Paseo dentro del rango declarado en `paseo-plugin.json` (hoy `>=0.17.4 <0.20.0`); Node.js 24 para las comprobaciones de desarrollo.
+- Requisitos: Paseo dentro del rango declarado en `paseo-plugin.json` (hoy `>=0.21.0 <0.22.0`); Node.js 24 para las comprobaciones de desarrollo.
 - Pruébalo primero en un daemon aislado (home y puerto propios), nunca en el daemon de uso diario: `paseo plugin install <ruta-del-repo> --home <carpeta>` tras iniciar `paseo daemon start --home <carpeta>` con `pluginsEnabled true`.
 - Reglas de compatibilidad y procedimiento de actualización: [COMPATIBILITY](../COMPATIBILITY.md).
 
