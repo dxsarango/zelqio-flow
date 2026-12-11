@@ -165,9 +165,11 @@ it("stops the work a reload leaves behind, and refuses the stop when Paseo keeps
     .mockResolvedValueOnce(working).mockResolvedValueOnce(working).mockResolvedValueOnce({ agent: { status: "idle" } });
   const watch = { id: "watch-1", kind: "monitor", description: null, startedAt: "2026-12-11T00:00:00Z", canStop: true, stopToken: "token" };
   const stopWork = vi.fn(async () => undefined);
-  const handle = { refresh, reload: vi.fn(async () => null), backgroundWork: { list: vi.fn(async () => [watch]), stop: stopWork } };
+  const heartbeat = { ...watch, id: "heartbeat-1", kind: "heartbeat" };
+  const handle = { refresh, reload: vi.fn(async () => null), backgroundWork: { list: vi.fn(async () => [watch, heartbeat]), stop: stopWork } };
   await paseoAgentPort(() => ({ agents: { ref: () => handle } }) as unknown as PaseoApi).stop("agent-1");
-  expect(stopWork).toHaveBeenCalledWith(watch);
+  // A heartbeat is the person's schedule and does not count as running work: stopping it would delete it.
+  expect(stopWork.mock.calls).toEqual([[watch]]);
 
   const stuck = { ...handle, refresh: vi.fn(async () => working), backgroundWork: { list: async () => [watch], stop: async () => { throw new Error("refused"); } } };
   await expect(paseoAgentPort(() => ({ agents: { ref: () => stuck } }) as unknown as PaseoApi).stop("agent-1"))

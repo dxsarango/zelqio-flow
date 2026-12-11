@@ -4,7 +4,7 @@
 
 ## Cambios necesarios
 
-- **Esperas nativas.** El estado nativo no cambia y `waitingOn > 0` se lee aparte. Mientras dure, el run no se cierra, no se entrega por Git y su worktree no se retira; una espera larga y sin actividad se señala a la persona. El coordinador sigue recibiendo y se integran los resultados de sus tareas. Antes de sustituir un agente agotado se detiene su trabajo, y si Paseo no lo confirma el run espera en lugar de relevar. La cancelación detiene también el trabajo en segundo plano que sobrevive a una recarga, como una vigilancia de PR. La señal de energía recorre todos los agentes.
+- **Esperas nativas.** El estado nativo no cambia y `waitingOn > 0` se lee aparte. Mientras dure, el run no se cierra, no se entrega por Git y su worktree no se retira; una espera larga y sin actividad se señala a la persona. El coordinador sigue recibiendo y se integran los resultados de sus tareas. Un agente agotado solo se sustituye cuando Paseo deja de esperar su trabajo. Hasta entonces el run espera, sin interrumpirlo. El presupuesto de tiempo de un run local se aplica también durante la espera. La cancelación detiene también el trabajo en segundo plano que sobrevive a una recarga, como una vigilancia de PR, y conserva los heartbeats. La señal de energía recorre todos los agentes.
 - **Contrato de herramientas.** `AgentToolContext` añade `notifications`. Solo afectaba a un doble de prueba.
 - **Arnés e2e.** El daemon identifica al agente por el bearer que le inyecta, sin `callerAgentId` en la URL. El fixture exige ese encabezado.
 
@@ -21,7 +21,7 @@
 | `opencode-auto-accept.mjs` con OpenCode 1.19.6 aislado | PASS | No ejecutado |
 | `upgrade-rollback.mjs`: 0.20.3 → 0.21.0 → 0.20.3 sobre el mismo home | PASS | No ejecutado |
 
-En la ida y vuelta se conservan en las tres etapas los ajustes de proveedores, la identidad, workspace y timeline de cada agente y el estado y resultado de cada run, y la primera sesión se reabre. Cubre registros sin política de herramientas nueva: ver [Rollback de Paseo](../COMPATIBILITY.md#rollback-de-paseo). `paseo plugin remove` borra los ajustes del plugin.
+En la ida y vuelta se conservan en las tres etapas los ajustes de proveedores, la identidad, workspace y mensajes del timeline de cada agente y el estado y resultado de cada run, y la primera sesión se reabre. Cubre registros sin política de herramientas nueva: ver [Rollback de Paseo](../COMPATIBILITY.md#rollback-de-paseo). `paseo plugin remove` borra los ajustes del plugin.
 
 ## Interfaz
 
@@ -42,6 +42,8 @@ El cliente pide permitir el plugin antes de cargarlo, como ya hacía 0.20.3.
 ## Limitación conocida, anterior a esta migración
 
 La confirmación de una reanudación por cuota se basa en ver un turno en marcha sin un mensaje de usuario más reciente. Si el envío se pierde y una notificación nativa despierta al agente, puede darse por entregado un mensaje que no llegó. Ocurre igual con 0.20.3. Corregirlo exige evidencia ligada al identificador del mensaje y va en un cambio propio, junto con la recuperación de entregas pendientes.
+
+Del mismo modo, los resultados de las tareas se integran en el árbol de un coordinador sin turno aunque un comando suyo en segundo plano esté escribiendo en él. Si lo deja sucio, la integración se bloquea como `integration_worktree_dirty`. Con 0.20.3 ocurre igual.
 
 ## PASEO-C01
 

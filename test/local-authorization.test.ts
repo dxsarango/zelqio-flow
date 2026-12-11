@@ -631,6 +631,16 @@ describe("local authorization in the run manager", () => {
       expect(after.history.at(-1)).toMatchObject({ kind: "cancelled", note: "local time budget reached" });
       expect(paseo.stopped).toEqual([run.current!.agentId]);
     });
+
+    it("applies the budget to an agent without a turn that still waits on its own work", async () => {
+      const manager = build();
+      const run = await approved(manager, { budgetMs: 60_000 });
+      Object.assign(paseo.agents.get(run.current!.agentId)!, { status: "idle", waiting: true });
+      now += 61_000;
+      await manager.tick();
+      expect((await manager.list())[0]).toMatchObject({ status: "cancelled" });
+      expect(paseo.stopped).toEqual([run.current!.agentId]);
+    });
   });
 
   describe("hardening after the independent review", () => {

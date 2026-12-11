@@ -72,7 +72,8 @@ for (const [index, stage] of stages.entries()) {
     const kept = await client.invokePluginRpc("zelqio-flow", "settings.general.read", {});
     written ??= kept.values.providers;
     assert.deepEqual(kept.values.providers, written, "The settings written by the first stage changed");
-    const timeline = async id => (await api.agents.ref(id).timeline.refetch({ direction: "tail", limit: 100 })).entries.length;
+    const timeline = async id => (await api.agents.ref(id).timeline.refetch({ direction: "tail", limit: 100 })).entries
+      .map(entry => JSON.stringify([entry.item.type, entry.item.messageId ?? null, entry.item.text ?? null]));
     const readAgents = async () => {
       const listing = await api.agents.list({ filter: { includeBackground: true, includeInternal: true, includeArchived: true }, page: { limit: 100 } });
       const seen = new Map();
@@ -82,16 +83,21 @@ for (const [index, stage] of stages.entries()) {
       return seen;
     };
     const listRuns = async () => (await call("runs.list")).runs;
-    if (firstAgent) await api.agents.ref(firstAgent).reload();
     const seenAgents = await readAgents();
     const seenRuns = new Map((await listRuns()).map(run => [run.id, { status: run.status, result: run.result }]));
     for (const [id, before] of agents) {
       const now = seenAgents.get(id);
       assert(now, `Agent ${id} is no longer listed`);
-      assert.deepEqual({ ...now, entries: 0 }, { ...before, entries: 0 });
-      assert(before.entries > 0 && now.entries >= before.entries, `Agent ${id} lost timeline entries`);
+      assert.deepEqual({ ...now, entries: [] }, { ...before, entries: [] });
+      assert(before.entries.length > 0, `Agent ${id} had no timeline to compare`);
+      assert.deepEqual(now.entries.slice(0, before.entries.length), before.entries, `Agent ${id} lost or changed timeline entries`);
     }
     for (const [id, before] of runs) assert.deepEqual(seenRuns.get(id), before);
+    // Reopened only after the comparison, so nothing it writes can hide a lost entry.
+    if (firstAgent) {
+      await api.agents.ref(firstAgent).reload();
+      assert.equal((await api.agents.ref(firstAgent).refresh())?.agent.status, "idle", "The first session did not reopen");
+    }
     report({ stage: stage.name, carried: { agents: agents.size, runs: runs.size }, reopened: Boolean(firstAgent) });
 
     const run = await call("runs.submit", { prompt: `Work recorded during ${stage.name}`, cwd: probe.cwd });

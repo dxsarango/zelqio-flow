@@ -154,17 +154,27 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.list())[0]).toMatchObject({ status: "delivered", attention: false });
   });
 
-  it("stops the limited agent before replacing it, and waits instead when it cannot be stopped", async () => {
+  it("replaces a limited agent only once it no longer waits on its own work, without ever interrupting it", async () => {
     use("alpha", "primary");
     use("beta", "auxiliary");
     const manager = build();
     await submit(manager);
-    const stop = vi.spyOn(paseo, "stop").mockRejectedValue(new Error("a watch is still running"));
+    const stop = vi.spyOn(paseo, "stop");
+    paseo.agents.get("agent-1")!.waiting = true;
     paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
     await manager.tick();
-    expect(stop).toHaveBeenCalledWith("agent-1");
+    let [run] = await manager.list();
+    expect(run).toMatchObject({ status: "waiting_quota" });
+    now = run.resumeAt! + 1;
+    await manager.tick();
+    [run] = await manager.list();
     expect(paseo.created).toHaveLength(1);
-    expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota" });
+
+    paseo.agents.get("agent-1")!.waiting = false;
+    now = run.resumeAt! + 1;
+    await manager.tick();
+    expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta"]);
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it("never uses a provider the user switched off", async () => {

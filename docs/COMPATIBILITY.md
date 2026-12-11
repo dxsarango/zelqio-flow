@@ -112,4 +112,4 @@ No desinstalar el plugin para actualizarlo: `paseo plugin remove` borra sus ajus
 
 **4. Comprobar**, sin lanzar trabajo: `paseo daemon status` muestra 0.21.1; `paseo plugin ls zelqio-flow` → `running`; Runs conserva el historial; los agentes anteriores siguen en sus workspaces.
 
-**Vuelta atrás:** repetir la ventana segura, cerrar Paseo Desktop, `paseo daemon stop` y comprobar con `paseo daemon status`; instalar Paseo 0.20.3, `git -C C:\dev\zelqio-flow-live checkout --detach <commit anotado>` y `paseo plugin reload zelqio-flow`. Si falta algún agente, detener de nuevo el daemon y restaurar la copia de `.paseo`.
+**Vuelta atrás:** repetir la ventana segura, cerrar Paseo Desktop, `paseo daemon stop` y comprobar con `paseo daemon status`; instalar Paseo 0.20.3 y `git -C C:\dev\zelqio-flow-live checkout --detach <commit anotado>`; arrancar Paseo Desktop (o `paseo daemon start`), comprobar con `paseo daemon status` que es 0.20.3 y entonces `paseo plugin reload zelqio-flow`. Si falta algún agente, detener de nuevo el daemon y restaurar la copia de `.paseo`.

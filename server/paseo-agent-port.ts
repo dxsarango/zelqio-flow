@@ -138,7 +138,8 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       const refused: string[] = [];
       if (state.background) {
         // Work the daemon owns, such as a pull request watch, survives a reload and is stopped item by item.
-        for (const item of await handle.backgroundWork.list()) {
+        // Heartbeats are left alone: they do not count as running work, and stopping one deletes the person's schedule.
+        for (const item of (await handle.backgroundWork.list()).filter(item => item.kind !== "heartbeat")) {
           if (!item.canStop) refused.push(item.kind);
           else await handle.backgroundWork.stop(item).catch(() => { refused.push(item.kind); });
         }
