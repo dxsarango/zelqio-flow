@@ -90,7 +90,8 @@ describe("Git workspace discovery", () => {
     await writeFile(join(cwd, ".git"), "gitdir: missing-git-directory\n");
     const delivery = new GitDelivery(cwd, runner);
     expect(await delivery.workspaceRepository(cwd)).toEqual({ kind: "unverifiable" });
-    await expect(delivery.plan(cwd, task("dangling", cwd))).rejects.toThrow(/not a git repository:/i);
+    // Git words this differently per platform; what matters is that it is not read as a directory without Git.
+    await expect(delivery.plan(cwd, task("dangling", cwd))).rejects.toThrow(/not a git repository:|gitfile does not point/i);
   });
 });
 
