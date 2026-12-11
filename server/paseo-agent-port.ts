@@ -119,9 +119,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
     },
 
     async send(agentId, text, messageId) {
-      // Queued: an idle agent takes it at once, and one that started a turn is never interrupted. A queue Paseo holds is
-      // reported to a person by the run manager.
-      await api().agents.ref(agentId).send(text, { messageId, activeTurnBehavior: "queue" });
+      await api().agents.ref(agentId).send(text, { messageId });
     },
 
     async stop(agentId) {
