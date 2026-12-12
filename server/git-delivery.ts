@@ -179,29 +179,29 @@ export type TaskEvidence = { capability: RunRecord["capability"]; status: RunRec
 const taskNames: Record<string, string> = { implement: "Implementation", test: "QA", review: "Review", docs: "Documentation", coordinate: "Coordination" };
 
 /**
- * The pull request description, composed only from what Zelqio Flow recorded and the scanned file list. It states what was
- * reported and what was verified apart, never claims a check result that does not exist yet, and leaves out any text that
- * could be private or secret. No model writes it.
+ * The pull request description, composed only from structured facts Zelqio Flow recorded and the scanned file list. It never
+ * copies the objective or any agent text, so nothing private or unverified is published, and it never claims a check result
+ * that does not exist yet. No model writes it. The title already carries the objective.
  */
-export function pullRequestBody(input: { objective: string | null; files: string[]; candidate: string; reviews: RunRecord["reviews"]; tasks: TaskEvidence[] }) {
+export function pullRequestBody(input: { files: string[]; candidate: string; reviews: RunRecord["reviews"]; tasks: TaskEvidence[] }) {
   const sections: string[] = [];
-  const paragraph = (input.objective ?? "").replace(/^\s*objective:\s*/i, "").split(/\r?\n\s*\r?\n/, 1)[0].replace(/\s+/g, " ").trim().slice(0, 500);
-  if (paragraph && !privateText.test(paragraph) && !secretText(paragraph)) sections.push("## Objective\n\n" + paragraph);
   const shown = input.files.filter(file => !privateText.test(file) && !secretText(file));
   const list = shown.slice(0, 20).map(file => "- `" + file.replace(/`/g, "") + "`");
   if (shown.length > 20) list.push("- and " + (shown.length - 20) + " more");
   sections.push("## Changes\n\n" + (list.length ? input.files.length + (input.files.length === 1 ? " file changed:" : " files changed:") + "\n\n" + list.join("\n") : "No file list is available."));
   const reviews = (input.reviews ?? []).filter(entry => entry.sha === input.candidate);
-  const review = reviews.some(entry => entry.verdict === "approved" && entry.independent) ? "An independent review approved this exact commit."
+  const approved = reviews.some(entry => entry.verdict === "approved" && entry.independent) ? "An independent review approved this exact commit."
     : reviews.some(entry => entry.verdict === "approved") ? "A review approved this commit, but Zelqio Flow could not confirm that it was independent."
-    : reviews.some(entry => entry.verdict === "changes_requested") ? "A review requested changes to this commit."
-    : "No review is recorded for this commit.";
+    : "";
+  const review = [approved, reviews.some(entry => entry.verdict === "changes_requested") ? "A review requested changes to this commit." : ""]
+    .filter(Boolean).join(" ") || "No review is recorded for this commit.";
   const tasks = input.tasks.map(task => (taskNames[task.capability] ?? "Task") + ": " + task.status.replace(/_/g, " ") +
     (task.delivery ? " (" + task.delivery.replace(/_/g, " ") + ")" : ""));
   sections.push("## Verification\n\nVerified by Zelqio Flow:\n\n- " + review + "\n- Published commit: `" + input.candidate + "`" +
     (tasks.length ? "\n\nRecorded by Zelqio Flow for the delegated tasks (their own reports are not repeated here):\n\n" + tasks.map(line => "- " + line).join("\n") : "") +
     "\n\nThe required checks run on this pull request; no result is recorded at publication time.");
-  return sections.join("\n\n");
+  // Only printable text reaches the command line: a control character would stop the request after the push.
+  return sections.join("\n\n").split("").filter(character => { const code = character.charCodeAt(0); return code === 10 || code === 13 || (code > 31 && code !== 127); }).join("");
 }
 
 function githubRemote(url: string) {
@@ -1153,7 +1153,7 @@ export class GitDelivery {
             await this.api(cwd, pull, "repos/" + target.repository + "/pulls", "--method", "POST",
               "-f", "head=" + target.origin.split("/")[0] + ":" + plan.branch,
               "-f", "head_repo=" + target.origin.split("/")[1], "-f", "base=" + target.base,
-              "-f", "title=" + label, "-f", "body=" + pullRequestBody({ objective: run.prompt, files, candidate: candidate!, reviews: run.reviews, tasks: tasks ?? [] }));
+              "-f", "title=" + label, "-f", "body=" + pullRequestBody({ files, candidate: candidate!, reviews: run.reviews, tasks: tasks ?? [] }));
           });
         pr = await this.exactPull(cwd, target, plan.branch, candidate);
       }

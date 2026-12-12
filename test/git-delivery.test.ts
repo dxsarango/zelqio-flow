@@ -120,11 +120,10 @@ describe("Pull request titles", () => {
 
 describe("Pull request descriptions", () => {
   const candidate = "a".repeat(40);
-  const base = { objective: "Objective: Keep the requested type in the title.\n\nSecond paragraph.", files: ["server/a.ts", "test/a.test.ts"], candidate, reviews: undefined, tasks: [] };
+  const base = { files: ["server/a.ts", "test/a.test.ts"], candidate, reviews: undefined, tasks: [] };
 
-  it("states the objective, the files and the commit without claiming checks", () => {
+  it("states the files and the commit without claiming checks", () => {
     const body = pullRequestBody(base);
-    expect(body).toContain("## Objective\n\nKeep the requested type in the title.");
     expect(body).not.toContain("Second paragraph");
     expect(body).toContain("2 files changed:");
     expect(body).toContain("- `server/a.ts`");
@@ -152,12 +151,18 @@ describe("Pull request descriptions", () => {
     expect(body).toContain("- QA: delivered (no changes)");
   });
 
-  it("leaves out private or secret text and caps long lists", () => {
-    const body = pullRequestBody({ ...base, objective: "Edit C:\\Users\\me\\project", files: Array.from({ length: 25 }, (_, index) => "src/f" + index + ".ts").concat("docs/co-authored-by.md") });
-    expect(body).not.toContain("## Objective");
+  it("never copies agent text, caps long lists and drops private file names and control characters", () => {
+    const body = pullRequestBody({ ...base, files: Array.from({ length: 25 }, (_, index) => "src/f" + index + ".ts").concat("docs/co-authored-by.md") });
     expect(body).toContain("and 5 more");
     expect(body).not.toMatch(/Users|co-authored/i);
-    expect(pullRequestBody({ ...base, objective: "token ghp_" + "a".repeat(36) })).not.toContain("## Objective");
+    expect(pullRequestBody({ ...base, files: ["a.ts\u0000b"] })).not.toContain("\u0000");
+  });
+
+  it("shows a change request next to an approval of the same commit", () => {
+    const body = pullRequestBody({ ...base, reviews: [
+      { sha: candidate, reviewerRunId: "r1", verdict: "approved", independent: true, at: 1 },
+      { sha: candidate, reviewerRunId: "r2", verdict: "changes_requested", independent: true, at: 2 }] });
+    expect(body).toContain("approved this exact commit. A review requested changes");
   });
 });
 
@@ -878,7 +883,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
         expect(args).toContain("head_repo=fork");
         expect(args).toContain("base=main");
         expect(args).toContain("title=docs: Update the notes");
-        expect(args.find(arg => arg.startsWith("body="))).toMatch(/^body=## Objective[\s\S]*## Changes[\s\S]*## Verification/);
+        expect(args.find(arg => arg.startsWith("body="))).toMatch(/^body=## Changes[\s\S]*## Verification/);
         pr = { number: 9, html_url: "https://github.com/" + upstream + "/pull/9", state: "open",
           merged_at: null, merge_commit_sha: null, draft: false,
           head: { ref: expected.branch, sha: expected.sha, repo: { full_name: fork } },
