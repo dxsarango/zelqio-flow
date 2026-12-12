@@ -1616,6 +1616,31 @@ export class RunManager {
     return applied;
   }
 
+  /** Permission requests waiting for a person, by agent. Only observed, never answered, and not persisted. */
+  private readonly permissionSince = new Map<string, { at: number; tool: string }>();
+
+  /** A native permission request was raised. Starts timing the wait; it changes nothing about the run. */
+  permissionRequested(agentId: string, requestId: string, tool: string): void {
+    this.permissionSince.set(agentId + ":" + requestId, { at: this.clock(), tool });
+  }
+
+  /**
+   * The request was answered, by a person or by a rule. A wait of a minute or more is written to the run's history, so the
+   * time spent waiting for approval is told apart from the time the agent worked. The note holds only the tool name.
+   */
+  async permissionResolved(agentId: string, requestId: string, behavior: string): Promise<void> {
+    const key = agentId + ":" + requestId;
+    const waiting = this.permissionSince.get(key);
+    this.permissionSince.delete(key);
+    if (!waiting || this.clock() - waiting.at < 60_000) return;
+    const minutes = Math.round((this.clock() - waiting.at) / 60_000);
+    const run = (await this.list()).find(entry => entry.status === "running" && entry.current?.agentId === agentId);
+    if (!run?.current) return;
+    const safeTool = /^[\w.:-]{1,40}$/.test(waiting.tool) ? waiting.tool : "tool";
+    await this.patchLive(run as RunRecord & { current: NonNullable<RunRecord["current"]> },
+      latest => this.note(latest, "progress", { agentId, note: `waited ${minutes} min for a person to answer a ${safeTool} request (${behavior === "allow" ? "allowed" : "denied"})` }));
+  }
+
   /** Marks the run as needing a person, once, without acting on the agent. */
   private async holdForPerson(run: RunRecord & { current: NonNullable<RunRecord["current"]> }, why: string): Promise<boolean> {
     await this.patchLive(run, latest => latest.attention ? undefined : this.note({ ...latest, attention: true }, "stalled", { agentId: latest.current.agentId, note: why }));
