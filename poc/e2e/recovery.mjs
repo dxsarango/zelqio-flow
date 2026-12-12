@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { rolldown } from "rolldown";
+import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -73,6 +75,14 @@ try {
   const queue = await eventually(() => api.agents.ref(agentId).queue.list(), state => state.items.length >= 1, 10_000);
   report({ scenario: "R1-queue-read", verdict: "PASS", depth: queue.items.length, held: queue.held, itemKeys: Object.keys(queue.items[0]).sort() });
 
+  // R1b: the plugin's port finds a message it sent by its own identifier: the prompt of the creation, sent as attempt 1.
+  const portBundle = join(probe.cwd, "..", "agent-port.mjs");
+  await (await rolldown({ input: "server/paseo-agent-port.ts", platform: "node" })).write({ file: portBundle, format: "esm" });
+  const port = (await import(pathToFileURL(portBundle).href)).paseoAgentPort(() => api);
+  const evidence = async id => port.messageEvidence(agentId, id);
+  assert.equal(await evidence(`${run.id}-a1`), "latest", "the timeline keeps the message identifier");
+  assert.equal(await evidence(`${run.id}-r9`), "absent", "a message never sent is not found");
+
   // R2/R3: the daemon restarts while the coordinator runs; its session reads closed. Overlapping ticks must not create
   // a second agent and must reopen at most once.
   await client.close();
@@ -81,6 +91,10 @@ try {
   report({ restart: probe.start() });
   await connect();
   const closed = await api.agents.ref(agentId).refresh();
+  const restarted = await evidence(`${run.id}-a1`);
+  report({ afterRestart: restarted });
+  assert(restarted === "latest" || restarted === "superseded", "and keeps it across a daemon restart");
+  report({ scenario: "R1b-message-evidence", verdict: "PASS" });
   report({ scenario: "R2-after-restart-native-state", status: closed?.agent?.status, restorable: Boolean(closed?.agent?.persistence), archived: Boolean(closed?.agent?.archivedAt) });
   for (let wave = 0; wave < 8; wave += 1) {
     await Promise.all([list(), list(), list(), list()]);

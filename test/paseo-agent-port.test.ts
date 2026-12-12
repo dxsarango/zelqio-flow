@@ -101,6 +101,22 @@ it("sends Auto Accept only to switch it off", async () => {
   expect(configs).toEqual([{ provider: "opencode/m", options: { auto_accept: false } }, { provider: "opencode/m" }]);
 });
 
+it("tells whether a sent message is in the whole timeline, by its identifier", async () => {
+  let page: unknown;
+  const refetch = vi.fn(async () => page);
+  const port = paseoAgentPort(() => ({ agents: { ref: () => ({ timeline: { refetch } }) } }) as unknown as PaseoApi);
+  const user = (clientMessageId: string) => ({ item: { type: "user_message", text: "x", clientMessageId } });
+  page = { entries: [user("first"), user("run-r1")], hasOlder: false };
+  expect(await port.messageEvidence!("a", "run-r1")).toBe("latest");
+  expect(await port.messageEvidence!("a", "first")).toBe("superseded");
+  expect(await port.messageEvidence!("a", "missing")).toBe("absent");
+  page = { entries: [user("first")], hasOlder: true };
+  expect(await port.messageEvidence!("a", "missing")).toBe("unknown");
+  page = { entries: [], hasOlder: false };
+  expect(await port.messageEvidence!("a", "missing")).toBe("unknown");
+  expect(refetch).toHaveBeenCalledWith({ direction: "tail", limit: 0 });
+});
+
 it("reads the agent's native queue from the 0.19 handle", async () => {
   const list = vi.fn(async () => ({ held: true, items: [{ id: "m1" }, { id: "m2" }] }));
   const api = { agents: { ref: () => ({ queue: { list } }) } } as unknown as PaseoApi;

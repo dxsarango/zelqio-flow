@@ -427,6 +427,35 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(send).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ["absent", "running", { status: "waiting_quota", pending: { kind: "resume" } }],
+      ["latest", "running", { status: "running", pending: null }],
+      ["latest", "idle", { status: "running", pending: null }],
+      ["superseded", "idle", { status: "waiting_quota", pending: { kind: "resume" } }],
+      ["unknown", "running", { status: "running", pending: null }],
+    ] as const)("judges a resume whose send failed by the message itself (%s, %s)", async (evidence, status, expected) => {
+      use("alpha", "primary");
+      const read = vi.fn(async () => evidence);
+      Object.assign(paseo, { messageEvidence: read });
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        Object.assign(paseo.agents.get(id)!, { status, lastError: undefined }); // The turn that took it cleared the limit error.
+        throw new Error("connection reset");
+      });
+      await manager.tick();
+      let [run] = await manager.list();
+      now = run.resumeAt! + 1;
+      await manager.tick();
+      [run] = await manager.list();
+      expect(run).toMatchObject(expected);
+      expect(read).toHaveBeenCalledWith("agent-1", `${run.id}-r1`);
+      expect(send).toHaveBeenCalledTimes(1);
+      delete (paseo as { messageEvidence?: unknown }).messageEvidence;
+    });
+
     it("does not take an agent that is only waiting on its own work as proof that a resume arrived", async () => {
       use("alpha", "primary");
       const manager = build({ recheckMs: 500 });

@@ -38,6 +38,16 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       return { id: handle.id };
     },
 
+    async messageEvidence(agentId, messageId) {
+      // The whole history (limit 0): a missing message only means something when nothing was left out of the read.
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 0 });
+      const items = entriesOf(page).map(entry => entry.item as { type?: string; messageId?: string; clientMessageId?: string } | undefined);
+      const users = items.filter(item => item?.type === "user_message");
+      const index = users.findIndex(item => item!.clientMessageId === messageId || item!.messageId === messageId);
+      if (index >= 0) return index === users.length - 1 ? "latest" : "superseded";
+      return users.length === 0 || (page as { hasOlder?: boolean }).hasOlder !== false ? "unknown" : "absent";
+    },
+
     async createWorktree(input) {
       const workspace = await api().workspaces.create({
         idempotencyKey: input.key,

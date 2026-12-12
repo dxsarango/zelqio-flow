@@ -121,6 +121,12 @@ export interface CreateAgentInput {
   autoAccept?: false;
 }
 
+/**
+ * Whether a sent message is in the agent's timeline, by its own identifier. `latest`: it is, and nothing was written to the
+ * agent after it. `superseded`: it is, and a later user message exists. `absent`: the whole history does not hold it.
+ */
+export type MessageEvidence = "latest" | "superseded" | "absent" | "unknown";
+
 /** The part of Paseo the manager uses. The real implementation wraps the SDK; tests use a fake. */
 export interface AgentPort {
   create(input: CreateAgentInput): Promise<{ id: string }>;
@@ -131,6 +137,8 @@ export interface AgentPort {
   } | null>): Promise<{ id: string } | null>;
   snapshot(agentId: string): Promise<AgentSnapshot | null>;
   send(agentId: string, text: string, messageId: string): Promise<void>;
+  /** Absent or `unknown` keeps the judgement based on the agent's state. */
+  messageEvidence?(agentId: string, messageId: string): Promise<MessageEvidence>;
   stop(agentId: string): Promise<void>;
   /** The final answer of the latest turn, if any. */
   lastReply(agentId: string): Promise<string | null>;
@@ -1521,7 +1529,9 @@ export class RunManager {
         await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
         return;
       }
-      const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
+      // A turn that started after the resume was marked proves nothing on its own: a history without the message says it
+      // never arrived, and the resume stays pending.
+      const confirmed = run.pending?.kind === "resume" && !pendingReport && await this.evidence(run) !== "absent" ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
       const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined;
@@ -2029,6 +2039,11 @@ ${childReport(children)}` : "");
     if (settled.status === "blocked" && resolvesAmbiguity) await this.deps.attempts.resolveAmbiguous({ key, outcome, evidenceRef }).catch(() => undefined);
   }
 
+  private async evidence(run: RunRecord): Promise<MessageEvidence> {
+    if (!run.current || run.pending?.kind !== "resume" || !this.deps.port.messageEvidence) return "unknown";
+    return this.deps.port.messageEvidence(run.current.agentId, run.pending.key).catch(() => "unknown" as const);
+  }
+
   private confirmResume(run: RunRecord): RunRecord {
     const current = run.current!;
     const { [current.provider]: _removed, ...remaining } = run.suspended;
@@ -2057,7 +2072,11 @@ ${childReport(children)}` : "");
       // An earlier resume may or may not have reached the agent. A running agent with no newer user message shows it did.
       // Anything else cannot tell (a newer user message may be the resume itself or a person taking over): it is never sent
       // again, handed over or cancelled until a person checks it.
-      if ((snapshot.status === "running" || snapshot.status === "initializing") && !this.newerUserMessage(run, snapshot)) {
+      const evidence = await this.evidence(run);
+      const active = snapshot.status === "running" || snapshot.status === "initializing";
+      // The message itself, as the last thing written to the agent, proves the delivery whatever the agent is doing now.
+      const proven = evidence === "latest" && (active || snapshot.status === "idle" && !snapshot.lastError);
+      if (proven || evidence !== "absent" && active && !this.newerUserMessage(run, snapshot)) {
         await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
         return;
       }

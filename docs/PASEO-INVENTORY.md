@@ -104,4 +104,6 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 | F15 | Informes e integración de hijos validados en el ciclo real. Limitación 2 de la migración sigue abierta | 2026-12-11 |
 | F18 | Sin reanudaciones por cuota en el ciclo real. Limitaciones 1 y 3 de la migración siguen abiertas | 2026-12-11 |
 
+| F18 | La confirmación de una reanudación pendiente usa el `clientMessageId` de la línea de tiempo nativa en lugar de deducirlo del estado del agente. Validado en daemon 0.21.1 aislado | 2026-12-12 |
+
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).
