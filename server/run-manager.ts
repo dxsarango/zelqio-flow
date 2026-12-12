@@ -1839,7 +1839,9 @@ export class RunManager {
         run = { ...run, gitPlan: prepared.plan, delivery: prepared.delivery };
         await this.save(run);
       }
-      delivery = await git.deliver(await this.withVerifiedReviews(run), settingsForRun(settings, run));
+      const siblings = run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [];
+      delivery = await git.deliver(await this.withVerifiedReviews(run), settingsForRun(settings, run),
+        siblings.map(entry => ({ capability: entry.capability, status: entry.status, delivery: entry.delivery?.state ?? null })));
       if (run.local?.policyId) delivery = { ...delivery, retained: true };
       await this.save({ ...run, delivery });
     }
