@@ -529,6 +529,18 @@ describe("delegation to native agents", () => {
     expect(skipped.prompt).not.toContain("Do not retry a refused command");
     const stored = (await native.list()).find(run => run.title === "Kept")!;
     expect(stored.history.some(entry => entry.note?.startsWith("experiment: shell refusal not applied"))).toBe(true);
+    // A retry under the same key repeats the recorded decision, even if the experiment was switched off meanwhile.
+    configured = undefined;
+    const failing = paseo.create.bind(paseo);
+    let lost = true;
+    paseo.create = async input => { const made = await failing(input); if (lost) { lost = false; throw new Error("connection lost"); } return made; };
+    await native.delegate(agentId, { title: "Lost", prompt: "Lost", role: "reviewer", capability: "review" }).catch(() => undefined);
+    enabled = false;
+    await native.tick();
+    const [first, second] = paseo.created.filter(input => input.title.includes("Lost"));
+    paseo.create = failing;
+    expect(first.shellDeny).toBeDefined();
+    expect(second).toEqual(first);
     // The coordinator itself never gets the rules.
     expect(paseo.created[0]!.shellDeny).toBeUndefined();
   });

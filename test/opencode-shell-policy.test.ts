@@ -19,10 +19,8 @@ describe("experimental OpenCode shell denials", () => {
     expect(shellDenyRules(configured)).toBeUndefined();
   });
 
-  it("leaves a pattern the owner already set as it is", () => {
-    const rules = shellDenyRules({ options: { permission: { bash: { "rg *": "allow" } } } })!;
-    expect(rules).not.toHaveProperty("rg *");
-    expect(Object.values(rules)).toEqual(Array(DUPLICATED_SHELL_COMMANDS.length - 1).fill("deny"));
+  it("adds nothing when the owner already set one of the patterns", () => {
+    expect(shellDenyRules({ options: { permission: { bash: { "rg *": "allow" } } } })).toBeUndefined();
   });
 
   it("is off unless the operator's file turns it on", async () => {

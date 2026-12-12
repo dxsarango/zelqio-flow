@@ -16,7 +16,7 @@ const plain = (value: unknown): value is Record<string, unknown> => Boolean(valu
 /**
  * The bash rules to add, or undefined when adding any could loosen what the owner configured. Paseo merges the creation's
  * options over the configured ones, objects key by key and anything else replaced: sending an object over a configured
- * string such as `"deny"` would drop that deny. A pattern the owner already set is left as they set it.
+ * string such as `"deny"` would drop that deny. Nothing is added either when the owner already set one of these patterns.
  * `configured` is the daemon's `providers.opencode` entry.
  */
 export function shellDenyRules(configured: unknown): Record<string, "deny"> | undefined {
@@ -28,8 +28,10 @@ export function shellDenyRules(configured: unknown): Record<string, "deny"> | un
   if (permission !== undefined && !plain(permission)) return undefined;
   const bash = (permission as Record<string, unknown> | undefined)?.bash;
   if (bash !== undefined && !plain(bash)) return undefined;
-  const rules = DUPLICATED_SHELL_COMMANDS.map(command => `${command} *`).filter(pattern => !Object.hasOwn(bash ?? {}, pattern));
-  return rules.length ? Object.fromEntries(rules.map(pattern => [pattern, "deny" as const])) : undefined;
+  const patterns = DUPLICATED_SHELL_COMMANDS.map(command => `${command} *`);
+  // All or nothing: a pattern the owner already set is their choice, and a partial set would make the instruction false.
+  if (patterns.some(pattern => Object.hasOwn(bash ?? {}, pattern))) return undefined;
+  return Object.fromEntries(patterns.map(pattern => [pattern, "deny" as const]));
 }
 
 /** The operator's opt-in, kept in the plugin state. Absent, unreadable or anything but `true` means off. */

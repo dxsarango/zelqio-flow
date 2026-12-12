@@ -61,6 +61,7 @@ export interface AgentSnapshot {
   waiting?: boolean;
 }
 
+const SHELL_REFUSED = "experiment: duplicated shell commands are refused for this worker";
 const BUDGET_UNCONFIRMED = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
 
 /** What stands for the session of an agent whose provider has reported none. */
@@ -1356,12 +1357,18 @@ export class RunManager {
       phase = "agent";
       if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = { runId: working.id, done: new Promise(resolve => { launched = resolve; }) };
       // Delegated OpenCode implementation, documentation and review only: never a root, a conversation, QA or another provider.
+      // Decided once per attempt key and written down before the creation: a retry must send the same request.
       let shellDeny: Record<string, "deny"> | undefined;
-      let shellSkipped = false;
+      const recorded = working.history.find(entry => entry.note?.startsWith("experiment: ") && entry.note.endsWith(`[${key}]`))?.note;
       if (target.provider === "opencode" && working.parentRunId && !working.local && ["implement", "docs", "review"].includes(run.capability)
-        && this.deps.port.opencodeSettings && await this.deps.shellDenyEnabled?.().catch(() => false)) {
-        shellDeny = await this.deps.port.opencodeSettings().then(shellDenyRules, () => undefined);
-        shellSkipped = !shellDeny;
+        && this.deps.port.opencodeSettings && (recorded || await this.deps.shellDenyEnabled?.().catch(() => false))) {
+        if (!recorded || recorded.startsWith(SHELL_REFUSED)) shellDeny = await this.deps.port.opencodeSettings().then(shellDenyRules, () => undefined);
+        // The first request may have carried the rules; now they would cover what the owner configured since. Send neither.
+        if (recorded?.startsWith(SHELL_REFUSED) && !shellDeny) throw new Error("The OpenCode permission options changed while this agent was being created.");
+        if (!recorded) {
+          working = this.note(working, "progress", { note: `${shellDeny ? SHELL_REFUSED : "experiment: shell refusal not applied, the configured OpenCode permission options could not be read or could be loosened"} [${key}]` });
+          await this.save(working);
+        }
       }
       const agentInput: CreateAgentInput = {
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
@@ -1425,10 +1432,6 @@ export class RunManager {
         // Confirmed creation consumes the grant. A standing-policy launch with a missing acknowledgement is held.
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id, note: routeNote(decision, grant) });
-      // Recorded so the waits of runs with and without the experiment can be told apart.
-      if (shellDeny || shellSkipped) working = this.note(working, "progress", { agentId: created.id, note: shellDeny
-        ? "experiment: duplicated shell commands are refused for this worker"
-        : "experiment: shell refusal not applied, the configured OpenCode permission options could not be read or could be loosened" });
       await this.save(working);
       // Part of the launch, which holds the queue: nothing can save an older copy over it or delay it. A failed read is not
       // a failed launch, and the periodic reconciliation still covers the run.
