@@ -4010,6 +4010,23 @@
           "date": "2026-12-11",
           "notes": "Migracion a Paseo 0.21 integrada en a858f6f (#227): SDK 0.21.1, rango >=0.21.0 <0.22.0, espera nativa (waitingOn) sin dar por terminado al agente, relectura antes de reanudar y parada por presupuesto pendiente. Politica permanente de evolucion e inventario (docs/PASEO-INVENTORY.md). Temas propios de Zelqio: posibilidad futura vinculada a Indigo Nexus. #220 en borrador hasta completar D.",
           "limitations": "Sin proveedores reales ni validacion visual sobre 0.21. Cuatro limitaciones registradas en docs/evidence/S11-paseo-0.21.0-compatibility.md; las garantias de identidad y reanudacion van antes de nuevas capacidades."
+        },
+        {
+          "kind": "real",
+          "command": "segundo ciclo real del propietario sobre Paseo 0.21.1 (Zelqio c9a96aa), contrastado en solo lectura con runs, lineas de tiempo de Paseo y GitHub",
+          "result": "PASS",
+          "sha": "787ba744b2f5e14e2bf4b94b19a13fd8219f8a68",
+          "date": "2026-12-11",
+          "notes": "Raiz run-e0bf810e con impl-1, qa-1 (1361 pruebas) y rev-1 independiente; PR #230 con el SHA revisado, CI verde, sin auto-merge; integrado con autorizacion del propietario (main b6934ca). De 141 min de ejecucion, impl-1 espero unos 113 min autorizaciones de tres comandos de shell (rg x2, Test-Path). Detalle en docs/evidence/S11-T10-second-real-cycle-2026-12-11.md.",
+          "limitations": "La hora de cada solicitud de permiso no se guarda: la espera se infiere. El informe final del coordinador precedio 13 s a la publicacion del PR. Titulo del PR con tipo feat porque #230 aun no estaba instalado; cuerpo generico."
+        },
+        {
+          "kind": "e2e",
+          "command": "node poc/e2e/permission-policy.mjs (daemon Paseo 0.21.1 aislado, OpenCode 1.19.6 real, modelo simulado)",
+          "result": "PASS",
+          "date": "2026-12-11",
+          "notes": "Investigacion de ToolPolicy y reglas de sesion: un allow de sesion anula un deny del propietario; ToolPolicy preaprobar bash aprueba todo el shell preguntado; un deny de sesion responde al instante. Propuesta al propietario en docs/evidence/S11-T10-permissions-0.21.1.md. Sin cambios de permisos.",
+          "limitations": "Solo OpenCode; Claude, Codex y Junie no se comprobaron. Propuesta pendiente de aprobacion."
         }
       ]
     }
