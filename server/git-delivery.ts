@@ -142,12 +142,35 @@ function unsafeRepositoryConfig(listing: string) {
   return false;
 }
 
+const conventionalHeader = /^(fix|feat|docs|refactor|test|chore|perf|build|ci|style|revert)(?:\(([^()\r\n]+)\))?(!)?:[ \t]+(\S.*)$/i;
+const safeScope = /^[\p{L}\p{N}][\p{L}\p{N} ._/-]{0,50}$/u;
+const safeSubject = (value: string) =>
+  !!value && !privateText.test(value) && !secretText(value) && /^[\p{L}\p{N}][\p{L}\p{N} .,_()'-]{0,90}$/u.test(value);
+
 function gitLabel(title: string | null, capability: RunRecord["capability"]) {
   const type = capability === "docs" ? "docs" : capability === "test" ? "test" : "feat";
   const first = (title ?? "").split(/\r?\n/, 1)[0].trim().replace(/^[a-z]+(?:\([^)]*\))?!?:\s+/i, "");
-  const safe = first && !privateText.test(first) && !secretText(first) &&
-    /^[\p{L}\p{N}][\p{L}\p{N} .,_()'-]{0,90}$/u.test(first);
-  return { type, subject: safe ? first : "deliver task changes" };
+  return { type, subject: safeSubject(first) ? first : "deliver task changes" };
+}
+
+/**
+ * The pull request title keeps an explicit leading Conventional Commit type instead of replacing it with the
+ * capability default. Branch names and commit subjects keep using `gitLabel`.
+ */
+export function pullRequestTitle(title: string | null, capability: RunRecord["capability"]) {
+  const first = (title ?? "").split(/\r?\n/, 1)[0].trim();
+  const match = conventionalHeader.exec(first);
+  if (!match) {
+    const { type, subject } = gitLabel(title, capability);
+    return type + ": " + subject;
+  }
+  const type = match[1]!.toLowerCase();
+  const breaking = match[3] ? "!" : "";
+  // A scope is newly public text: only emit it when it is plain and free of private or secret content.
+  const scope = match[2] && safeScope.test(match[2]) &&
+    !privateText.test(match[2]) && !secretText(match[2]) ? "(" + match[2] + ")" : "";
+  const subject = match[4]!.trim();
+  return type + scope + breaking + ": " + (safeSubject(subject) ? subject : "deliver task changes");
 }
 
 function githubRemote(url: string) {
@@ -1095,11 +1118,11 @@ export class GitDelivery {
             await this.revalidate(run, plan, candidate!, settings, target);
             if (!this.allowed(target, "pr.create", target.base) ||
                 await this.remoteSha(cwd, target.url, branchRef(plan.branch)) !== candidate) block("remote_changed");
-            const { type, subject } = gitLabel(run.title, run.capability);
+            const label = pullRequestTitle(run.title, run.capability);
             await this.api(cwd, pull, "repos/" + target.repository + "/pulls", "--method", "POST",
               "-f", "head=" + target.origin.split("/")[0] + ":" + plan.branch,
               "-f", "head_repo=" + target.origin.split("/")[1], "-f", "base=" + target.base,
-              "-f", "title=" + type + ": " + subject, "-f", "body=Changes for the requested task.");
+              "-f", "title=" + label, "-f", "body=Changes for the requested task.");
           });
         pr = await this.exactPull(cwd, target, plan.branch, candidate);
       }
