@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { integrationBaseRef, runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
 import { GitOperationJournal } from "../server/git-operation-journal";
-import { DeliveryBlocked, GitDelivery } from "../server/git-delivery";
+import { DeliveryBlocked, GitDelivery, pullRequestTitle } from "../server/git-delivery";
 import { GitCommandError, runGitCommand, type GitRunner } from "../server/git-runner";
 
 const runner = runGitCommand(60_000);
@@ -73,6 +73,50 @@ async function fixture(wrap?: GitRunner) {
   };
   return { root, source, remote, state, delivery, authorize };
 }
+
+describe("Pull request titles", () => {
+  it("keeps the requested Conventional Commit type instead of the capability default", () => {
+    expect(pullRequestTitle("fix: do not list the agent outcome as a local check", "docs"))
+      .toBe("fix: do not list the agent outcome as a local check");
+    expect(pullRequestTitle("feat: add the option", "implement")).toBe("feat: add the option");
+  });
+
+  it.each(["fix", "feat", "docs", "refactor", "test", "chore", "perf", "build", "ci", "style", "revert"])(
+    "preserves an explicit %s type", type => {
+      expect(pullRequestTitle(`${type}: keep this type`, "implement")).toBe(`${type}: keep this type`);
+    });
+
+  it.each([
+    ["feat(api): add endpoint", "feat(api): add endpoint"],
+    ["refactor(core)!: drop the legacy path", "refactor(core)!: drop the legacy path"],
+    ["fix!: stop reading the stale cache", "fix!: stop reading the stale cache"],
+  ])("keeps a valid scope or breaking marker from %s", (title, expected) => {
+    expect(pullRequestTitle(title, "docs")).toBe(expected);
+  });
+
+  it.each([
+    ["Update the notes", "docs", "docs: Update the notes"],
+    ["Update the notes", "test", "test: Update the notes"],
+    ["Update the notes", "implement", "feat: Update the notes"],
+    ["update: keep the notes", "docs", "docs: keep the notes"],
+    ["fix(scope: malformed", "docs", "docs: deliver task changes"],
+    ["fixup: not a header", "docs", "docs: not a header"],
+  ])("falls back to the capability default for %s", (title, capability, expected) => {
+    expect(pullRequestTitle(title, capability as "docs" | "test" | "implement")).toBe(expected);
+  });
+
+  it("emits one prefix", () => {
+    const title = pullRequestTitle("fix: fix the build", "test");
+    expect(title).toBe("fix: fix the build");
+    expect(title.match(/^fix:/g)).toHaveLength(1);
+  });
+
+  it("keeps private or secret text out of a scope and the subject", () => {
+    expect(pullRequestTitle("fix(/Users/me/project): note", "implement")).toBe("fix: note");
+    expect(pullRequestTitle("fix(token ghp_" + "a".repeat(36) + "): note", "implement")).toBe("fix: note");
+    expect(pullRequestTitle("fix: C:\\Users\\me\\project", "implement")).toBe("fix: deliver task changes");
+  });
+});
 
 describe("Git workspace discovery", () => {
   it.each([
@@ -790,6 +834,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
         expect(args).toContain("head=fixture:" + expected.branch);
         expect(args).toContain("head_repo=fork");
         expect(args).toContain("base=main");
+        expect(args).toContain("title=docs: Update the notes");
         pr = { number: 9, html_url: "https://github.com/" + upstream + "/pull/9", state: "open",
           merged_at: null, merge_commit_sha: null, draft: false,
           head: { ref: expected.branch, sha: expected.sha, repo: { full_name: fork } },
