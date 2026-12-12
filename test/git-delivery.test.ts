@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { integrationBaseRef, runRecord, type RunRecord } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
 import { GitOperationJournal } from "../server/git-operation-journal";
-import { DeliveryBlocked, GitDelivery, pullRequestTitle } from "../server/git-delivery";
+import { DeliveryBlocked, GitDelivery, pullRequestBody, pullRequestTitle } from "../server/git-delivery";
 import { GitCommandError, runGitCommand, type GitRunner } from "../server/git-runner";
 
 const runner = runGitCommand(60_000);
@@ -115,6 +115,49 @@ describe("Pull request titles", () => {
     expect(pullRequestTitle("fix(/Users/me/project): note", "implement")).toBe("fix: note");
     expect(pullRequestTitle("fix(token ghp_" + "a".repeat(36) + "): note", "implement")).toBe("fix: note");
     expect(pullRequestTitle("fix: C:\\Users\\me\\project", "implement")).toBe("fix: deliver task changes");
+  });
+});
+
+describe("Pull request descriptions", () => {
+  const candidate = "a".repeat(40);
+  const base = { objective: "Objective: Keep the requested type in the title.\n\nSecond paragraph.", files: ["server/a.ts", "test/a.test.ts"], candidate, reviews: undefined, tasks: [] };
+
+  it("states the objective, the files and the commit without claiming checks", () => {
+    const body = pullRequestBody(base);
+    expect(body).toContain("## Objective\n\nKeep the requested type in the title.");
+    expect(body).not.toContain("Second paragraph");
+    expect(body).toContain("2 files changed:");
+    expect(body).toContain("- `server/a.ts`");
+    expect(body).toContain("`" + candidate + "`");
+    expect(body).toContain("No review is recorded for this commit.");
+    expect(body).toContain("no result is recorded at publication time");
+    expect(body).not.toMatch(/passed|green|CI passed/i);
+  });
+
+  it.each([
+    [[{ sha: candidate, reviewerRunId: "r", verdict: "approved", independent: true, at: 1 }], "An independent review approved this exact commit."],
+    [[{ sha: candidate, reviewerRunId: "r", verdict: "approved", independent: false, at: 1 }], "could not confirm that it was independent"],
+    [[{ sha: candidate, reviewerRunId: "r", verdict: "changes_requested", independent: true, at: 1 }], "requested changes"],
+    [[{ sha: "b".repeat(40), reviewerRunId: "r", verdict: "approved", independent: true, at: 1 }], "No review is recorded for this commit."],
+  ] as const)("reports a review of the exact commit only (%#)", (reviews, text) => {
+    expect(pullRequestBody({ ...base, reviews: [...reviews] })).toContain(text);
+  });
+
+  it("lists the delegated tasks from recorded facts and never their text", () => {
+    const body = pullRequestBody({ ...base, tasks: [
+      { capability: "implement", status: "delivered", delivery: "integrated" },
+      { capability: "test", status: "delivered", delivery: "no_changes" },
+    ] });
+    expect(body).toContain("- Implementation: delivered (integrated)");
+    expect(body).toContain("- QA: delivered (no changes)");
+  });
+
+  it("leaves out private or secret text and caps long lists", () => {
+    const body = pullRequestBody({ ...base, objective: "Edit C:\\Users\\me\\project", files: Array.from({ length: 25 }, (_, index) => "src/f" + index + ".ts").concat("docs/co-authored-by.md") });
+    expect(body).not.toContain("## Objective");
+    expect(body).toContain("and 5 more");
+    expect(body).not.toMatch(/Users|co-authored/i);
+    expect(pullRequestBody({ ...base, objective: "token ghp_" + "a".repeat(36) })).not.toContain("## Objective");
   });
 });
 
@@ -835,6 +878,7 @@ describe("Git delivery in real linked worktrees", { timeout: 240_000 }, () => {
         expect(args).toContain("head_repo=fork");
         expect(args).toContain("base=main");
         expect(args).toContain("title=docs: Update the notes");
+        expect(args.find(arg => arg.startsWith("body="))).toMatch(/^body=## Objective[\s\S]*## Changes[\s\S]*## Verification/);
         pr = { number: 9, html_url: "https://github.com/" + upstream + "/pull/9", state: "open",
           merged_at: null, merge_commit_sha: null, draft: false,
           head: { ref: expected.branch, sha: expected.sha, repo: { full_name: fork } },
