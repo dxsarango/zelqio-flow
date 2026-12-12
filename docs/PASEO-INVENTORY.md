@@ -92,3 +92,16 @@ En la columna nativa, las rutas bajo `packages/` pertenecen a Paseo v0.21.0. «N
 - Los efectos remotos deben tolerar datos externos obsoletos. La cola de merge deriva a revisión y los checks locales tienen cobertura parcial. El adaptador Git deriva el campo de aceptación de las comprobaciones verificadas. La aceptación funcional independiente queda sin verificar. El estado de entrega puede conocerse sin ejecución de CI y los checks observados deben mostrarse con su SHA (F26–F32, F37).
 - La aprobación local habilitada por grant confía en el acceso al RPC del daemon. El ID de solicitud y el SHA vinculan el candidato y la identidad del decisor queda sin verificar (F29).
 - La retirada Git puede dejar un workspace nativo registrado cuya carpeta ya no existe. La recuperación contextual preserva la opción de volver al proyecto original. Las capturas históricas web documentan viewports concretos. Validación en dispositivos móviles reales, compatibilidad visual transversal y equivalencia entre plataformas quedan **sin verificar** (F32–F45).
+
+## Actualizaciones posteriores a la evaluación 0.21.0
+
+Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditoría de cada fila.
+
+| Fila | Resultado | Fecha |
+|---|---|---|
+| F11 | Segundo ciclo real: `auto_accept: false` conservado y sin aprobaciones automáticas. Los workers OpenCode esperaron ≈ 113 min autorizaciones de shell (`rg`, `Test-Path`) con herramientas nativas equivalentes. Sonda `permission-policy.mjs`: `ToolPolicy` solo actúa sobre lo que OpenCode pregunta y por nombre de herramienta; un `allow` de sesión anula un `deny` del propietario. Propuesta pendiente: [permisos](evidence/S11-T10-permissions-0.21.1.md) | 2026-12-11 |
+| F13 | Coordinación gestionada validada con proveedores reales en 0.21.1 (autoridad, delegación, integración, revisión independiente). Falta aprovechar `request.capabilities` | 2026-12-11 |
+| F15 | Informes e integración de hijos validados en el ciclo real. Limitación 2 de la migración sigue abierta | 2026-12-11 |
+| F18 | Sin reanudaciones por cuota en el ciclo real. Limitaciones 1 y 3 de la migración siguen abiertas | 2026-12-11 |
+
+Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).
