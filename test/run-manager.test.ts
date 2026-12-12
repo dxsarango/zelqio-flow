@@ -133,6 +133,24 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect((await manager.list())[0]).toMatchObject({ status: "delivered", result: "Done: /health returns 200." });
   });
 
+  it("records how long a worker waited for a person to answer a permission, without touching the run", async () => {
+    use("alpha", "primary");
+    const manager = build();
+    const run = await submit(manager);
+    manager.permissionRequested("agent-1", "p1", "bash");
+    now = START + 5_000;
+    manager.permissionRequested("agent-1", "p2", "read");
+    await manager.permissionResolved("agent-1", "p2", "allow");
+    now = START + 99 * 60_000;
+    await manager.permissionResolved("agent-1", "p1", "allow");
+    await manager.permissionResolved("agent-1", "unknown", "allow");
+    const [stored] = await manager.list();
+    const notes = stored.history.filter(entry => entry.note?.startsWith("waited"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0].note).toBe("waited 99 min for a person to answer a bash request (allowed)");
+    expect(stored).toMatchObject({ id: run.id, status: "running", attention: false });
+  });
+
   it("keeps an agent that waits on its own work open, and flags it for a person when it stays quiet", async () => {
     use("alpha", "primary");
     const manager = build({ stallMs: 60_000 });
