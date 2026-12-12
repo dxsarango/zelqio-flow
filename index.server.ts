@@ -493,6 +493,15 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined);
   });
+  // The time a request waits for a person is recorded so it can be told apart from the time the agent worked.
+  const removePermissionBefore = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    await ready(paseo);
+    runs.permissionRequested(agent.id, request.id, request.name);
+  });
+  const removePermissionAfter = server.addHook("agent.permission.after", async ({ agent, requestId, resolution }, { paseo }) => {
+    await ready(paseo);
+    await runs.permissionResolved(agent.id, requestId, resolution.behavior);
+  });
   const timer = setInterval(() => {
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
   }, TICK_MS);
@@ -502,6 +511,8 @@ export default function contribute(server: PluginServerContext) {
     clearInterval(timer);
     void power.release();
     removeHook();
+    removePermissionBefore();
+    removePermissionAfter();
     removeCreateBefore();
     removeCreateAfter();
     removeOpen();
