@@ -158,6 +158,12 @@ describe("Pull request descriptions", () => {
     expect(pullRequestBody({ ...base, files: ["a.ts\u0000b"] })).not.toContain("\u0000");
   });
 
+  it("stays within a bounded size even with very long paths and many tasks", () => {
+    const body = pullRequestBody({ ...base, files: Array.from({ length: 40 }, (_, index) => "d/".repeat(600) + index), tasks: Array.from({ length: 8 }, () => ({ capability: "test" as const, status: "delivered" as const, delivery: "no_changes" as const })) });
+    expect(body.length).toBeLessThanOrEqual(6000);
+    expect(body).not.toContain("d/d/d/d/");
+  });
+
   it("shows a change request next to an approval of the same commit", () => {
     const body = pullRequestBody({ ...base, reviews: [
       { sha: candidate, reviewerRunId: "r1", verdict: "approved", independent: true, at: 1 },

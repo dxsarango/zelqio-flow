@@ -185,7 +185,8 @@ const taskNames: Record<string, string> = { implement: "Implementation", test: "
  */
 export function pullRequestBody(input: { files: string[]; candidate: string; reviews: RunRecord["reviews"]; tasks: TaskEvidence[] }) {
   const sections: string[] = [];
-  const shown = input.files.filter(file => !privateText.test(file) && !secretText(file));
+  // Bounded: the body travels on the command line, and a very long path or list must not stop the request after the push.
+  const shown = input.files.filter(file => file.length <= 120 && !privateText.test(file) && !secretText(file));
   const list = shown.slice(0, 20).map(file => "- `" + file.replace(/`/g, "") + "`");
   if (shown.length > 20) list.push("- and " + (shown.length - 20) + " more");
   sections.push("## Changes\n\n" + (list.length ? input.files.length + (input.files.length === 1 ? " file changed:" : " files changed:") + "\n\n" + list.join("\n") : "No file list is available."));
@@ -201,7 +202,8 @@ export function pullRequestBody(input: { files: string[]; candidate: string; rev
     (tasks.length ? "\n\nRecorded by Zelqio Flow for the delegated tasks (their own reports are not repeated here):\n\n" + tasks.map(line => "- " + line).join("\n") : "") +
     "\n\nThe required checks run on this pull request; no result is recorded at publication time.");
   // Only printable text reaches the command line: a control character would stop the request after the push.
-  return sections.join("\n\n").split("").filter(character => { const code = character.charCodeAt(0); return code === 10 || code === 13 || (code > 31 && code !== 127); }).join("");
+  const text = sections.join("\n\n").split("").filter(character => { const code = character.charCodeAt(0); return code === 10 || code === 13 || (code > 31 && code !== 127); }).join("");
+  return text.length > 6000 ? text.slice(0, 6000) : text;
 }
 
 function githubRemote(url: string) {
