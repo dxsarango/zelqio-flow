@@ -23,7 +23,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
           provider: `${input.provider}/${input.model}`,
           ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
           ...(input.modeId ? { modeId: input.modeId } : {}),
-          ...(input.autoAccept === false ? { options: { auto_accept: false } } : {}),
+          ...(input.autoAccept === false ? { options: { auto_accept: false, ...(input.shellDeny ? { permission: { bash: input.shellDeny } } : {}) } } : {}),
         },
         prompt: input.prompt,
         clientMessageId: input.key,
@@ -36,6 +36,11 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         ? await api().workspaces.ref(input.workspaceId).agents.create(options)
         : await api().agents.create({ ...options, cwd: input.cwd });
       return { id: handle.id };
+    },
+
+    async opencodeSettings() {
+      const response = await api().config.get();
+      return (response.config?.providers as Record<string, unknown> | undefined)?.opencode;
     },
 
     async createWorktree(input) {

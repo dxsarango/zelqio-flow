@@ -104,4 +104,6 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 | F15 | Informes e integración de hijos validados en el ciclo real. Limitación 2 de la migración sigue abierta | 2026-12-11 |
 | F18 | Sin reanudaciones por cuota en el ciclo real. Limitaciones 1 y 3 de la migración siguen abiertas | 2026-12-11 |
 
+| F11 | Política experimental (apagada por defecto): `deny` de sesión de `rg`, `grep`, `Select-String`, `findstr`, `Test-Path` y `Get-ChildItem` en workers OpenCode de implementación, documentación y revisión, usando `config.get()` y `options.permission` nativos. Validada en aislamiento; sin validar con un modelo real | 2026-12-12 |
+
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).

@@ -16,11 +16,13 @@ assert(sandbox && runId && git && opencode,
 // The stand-in asks for exactly the shell command named after "RUN:" in the prompt, then finishes.
 const text = content => typeof content === "string" ? content : (content ?? []).map(part => part.text ?? "").join("");
 const toolResults = [];
+const offered = new Set();
 const model = createServer((request, response) => {
   let body = "";
   request.on("data", chunk => { body += chunk; });
   request.on("end", () => {
     const { messages = [], tools = [], stream } = JSON.parse(body || "{}");
+    for (const tool of tools) offered.add(tool.function?.name);
     const last = messages.at(-1);
     if (last?.role === "tool") toolResults.push(text(last.content));
     const command = /RUN:([^\n"]+)/.exec(text(messages.findLast(message => message.role === "user")?.content))?.[1]?.trim();
@@ -83,6 +85,12 @@ try {
         ...(extras.toolPolicy ? { toolPolicy: extras.toolPolicy } : {}) } });
     for (const deadline = Date.now() + 60_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 500))) {
       const agent = await snapshot(id);
+      // A denied shell is not even offered to the model, so the turn ends without a tool call.
+      if (agent?.status === "idle" && toolResults.length === results && !(agent.pendingPermissions?.length ?? 0) && Date.now() > deadline - 45_000) {
+        const outcome = { label, pending: 0, requestName: null, ran: false, status: "idle", toolResult: "no shell call" };
+        console.log(JSON.stringify(outcome));
+        return outcome;
+      }
       if ((agent?.pendingPermissions?.length ?? 0) || toolResults.length > results) {
         await new Promise(resolve => setTimeout(resolve, 2_000));
         let settled = await snapshot(id);
@@ -127,6 +135,55 @@ try {
   await worker("policy-allow-bash", "echo ran", { toolPolicy: { preapproved: [{ kind: "tool", name: "bash" }] } });
   await worker("policy-allow-bash-denied-command", "echo denied", { toolPolicy: { preapproved: [{ kind: "tool", name: "bash" }] } });
   await worker("policy-deny-unmatched", "echo ran", { toolPolicy: { preapproved: [], unmatched: "deny", denyMessage: "Use read, glob or grep instead." } });
+  // Each candidate command, the way a model usually writes it, plus the forms that could slip past.
+  const candidates = { permission: { bash: Object.fromEntries(["rg", "grep", "Select-String", "findstr", "Test-Path", "Get-ChildItem"].map(name => [`${name} *`, "deny"])) } };
+  let index = 0;
+  for (const command of ["rg foo", "rg", "grep -r foo .", "Select-String -Path a.txt -Pattern foo", "findstr foo a.txt",
+    "Test-Path node_modules", "Get-ChildItem", "Get-ChildItem -Recurse -Filter *.ts", "get-childitem", "select-string -Pattern x a.txt",
+    "sls x a.txt", "gci", "ls", "dir", "echo ran | Select-String ran", "if (Test-Path a.txt) { echo yes }", "git grep foo", "npm run check"]) {
+    const outcome = await worker(`candidate-${index++}`, command, candidates);
+    const verdict = outcome.pending ? "asks" : /prevents you from using/.test(outcome.toolResult) ? "denied" : "runs";
+    console.log(JSON.stringify({ candidate: command, verdict }));
+  }
+  const rejected = await worker("deny-message", "rg foo", candidates);
+  console.log(JSON.stringify({ fullDenyMessage: toolResults.at(-1) }));
+  console.log(JSON.stringify({ offeredTools: [...offered].filter(name => !name?.startsWith("paseo_")).sort() }));
+  // The plugin's own path: read the configured entry, derive the rules, create the worker through the agent port.
+  const policyBundle = join(probe.cwd, "..", "shell-policy.mjs");
+  await (await rolldown({ input: "server/opencode-shell-policy.ts", platform: "node" })).write({ file: policyBundle, format: "esm" });
+  const { shellDenyRules } = await import(pathToFileURL(policyBundle).href);
+  const rules = shellDenyRules(await port.opencodeSettings());
+  assert(rules, "nothing configured: the rules apply");
+  const viaPort = async (label, command) => {
+    const results = toolResults.length;
+    const { id } = await port.create({ key: `${runId}-${label}`, provider: "opencode", model: "fake/m1", cwd: probe.cwd, title: label,
+      prompt: `RUN:${command}`, metadata: {}, autoAccept: false, shellDeny: rules });
+    for (const deadline = Date.now() + 60_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 500))) {
+      const agent = await snapshot(id);
+      if ((agent?.pendingPermissions?.length ?? 0) || toolResults.length > results)
+        return { pending: agent.pendingPermissions?.length ?? 0, result: toolResults.slice(results).join(" ") };
+    }
+    throw new Error(`${label}: neither a permission request nor a tool result`);
+  };
+  const portDenied = await viaPort("port-denied", "rg foo");
+  assert.equal(portDenied.pending, 0, "the plugin's own creation denies at once");
+  assert.match(portDenied.result, /prevents you from using/);
+  assert.equal((await viaPort("port-other", "echo ran")).pending, 1, "and everything else keeps asking");
+  console.log(JSON.stringify({ viaPluginPort: "PASS" }));
+  // What the plugin can read before creating an agent: the owner's configured provider options.
+  const read = async () => (await api.config.get()).config?.providers?.opencode ?? null;
+  console.log(JSON.stringify({ configuredBefore: await read() }));
+  await client.close(); client = undefined;
+  probe.stop();
+  probe.checked("daemon", "config", "set", "agents.providers", JSON.stringify({ opencode: { options: { permission: { bash: "deny" } } } }));
+  probe.start();
+  ({ client, api } = await probe.connect());
+  console.log(JSON.stringify({ configuredAfter: await read() }));
+  assert.equal(shellDenyRules(await paseoAgentPort(() => api).opencodeSettings()), undefined, "an owner's string deny is never covered");
+  // The hazard: an object sent over the owner's string replaces it, and their deny of every other command is lost.
+  expect(await worker("owner-string-deny-kept", "echo ran"), false, 0, "the owner's configured deny holds");
+  const replaced = await worker("owner-string-deny-replaced", "echo ran", candidates);
+  console.log(JSON.stringify({ hazard: replaced.pending ? "the object replaced the owner's deny: the command now asks" : "owner's deny kept" }));
   // A person answers later: the pending request survives and the worker continues.
   await worker("answered-allow", "echo ran", {}, "allow");
   await worker("answered-deny", "echo ran", {}, "deny");

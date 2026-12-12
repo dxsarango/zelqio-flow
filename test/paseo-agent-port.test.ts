@@ -101,6 +101,17 @@ it("sends Auto Accept only to switch it off", async () => {
   expect(configs).toEqual([{ provider: "opencode/m", options: { auto_accept: false } }, { provider: "opencode/m" }]);
 });
 
+it("adds only the denials next to Auto Accept off, and reads the configured OpenCode entry", async () => {
+  const configs: unknown[] = [];
+  const create = async (options: { config: unknown }) => { configs.push(options.config); return { id: "agent-1" }; };
+  const get = vi.fn(async () => ({ config: { providers: { opencode: { options: { auto_accept: true } } } } }));
+  const port = paseoAgentPort(() => ({ agents: { create }, config: { get } }) as unknown as PaseoApi);
+  await port.create({ key: "run-1-a1", provider: "opencode", model: "m", cwd: "/fixture", title: "T", prompt: "P", metadata: {},
+    autoAccept: false, shellDeny: { "rg *": "deny" } });
+  expect(configs).toEqual([{ provider: "opencode/m", options: { auto_accept: false, permission: { bash: { "rg *": "deny" } } } }]);
+  expect(await port.opencodeSettings!()).toEqual({ options: { auto_accept: true } });
+});
+
 it("reads the agent's native queue from the 0.19 handle", async () => {
   const list = vi.fn(async () => ({ held: true, items: [{ id: "m1" }, { id: "m2" }] }));
   const api = { agents: { ref: () => ({ queue: { list } }) } } as unknown as PaseoApi;

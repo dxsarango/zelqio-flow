@@ -497,6 +497,54 @@ describe("delegation to native agents", () => {
     expect(paseo.created.at(-1)).toMatchObject({ provider: "opencode", parentAgentId: coordinator.current!.agentId, autoAccept: false });
   });
 
+  it("refuses the duplicated shell commands only to delegated OpenCode implementation, docs and review, and only when turned on", async () => {
+    let enabled = false;
+    let configured: unknown = undefined;
+    const native = new RunManager({
+      port: Object.assign(Object.create(paseo), { opencodeSettings: async () => configured }) as typeof paseo,
+      shellDenyEnabled: async () => enabled,
+      store: new VersionedStore({ dir: directory, name: "shell-deny", version: 1, schema: runsState, defaults: () => ({ runs: [] }) }),
+      attempts: new AttemptJournal(join(directory, "shell-deny"), () => START),
+      readCatalog: async () => ({ ...catalog, providers: [{ ...catalog.providers[0]!, id: "opencode" }] }),
+      readUsage: async () => null, readSettings: async () => ({ ...settings, providers: { opencode: { use: "primary" as const, funding: "subscription" as const } } }),
+      clock: () => START, maxConcurrent: 10,
+    });
+    const coordinator = await native.submit({ prompt: "Coordinate it", cwd: directory, role: "orchestrator", capability: "coordinate" });
+    const agentId = coordinator.current!.agentId;
+    const delegate = async (title: string, capability: "implement" | "docs" | "review" | "test") => {
+      await native.delegate(agentId, { title, prompt: title, role: capability === "test" ? "qa" : capability === "review" ? "reviewer" : "developer", capability });
+      return paseo.created.at(-1)!;
+    };
+    expect((await delegate("Off", "review")).shellDeny).toBeUndefined();
+
+    enabled = true;
+    const review = await delegate("On", "review");
+    expect(review.shellDeny).toMatchObject({ "rg *": "deny", "Get-ChildItem *": "deny" });
+    expect(review.prompt).toContain("Do not retry a refused command");
+    expect((await delegate("QA", "test")).shellDeny).toBeUndefined();
+
+    configured = { options: { permission: { bash: "deny" } } };
+    const skipped = await delegate("Kept", "review");
+    expect(skipped.shellDeny).toBeUndefined();
+    expect(skipped.prompt).not.toContain("Do not retry a refused command");
+    const stored = (await native.list()).find(run => run.title === "Kept")!;
+    expect(stored.history.some(entry => entry.note?.startsWith("experiment: shell refusal not applied"))).toBe(true);
+    // A retry under the same key repeats the recorded decision, even if the experiment was switched off meanwhile.
+    configured = undefined;
+    const failing = paseo.create.bind(paseo);
+    let lost = true;
+    paseo.create = async input => { const made = await failing(input); if (lost) { lost = false; throw new Error("connection lost"); } return made; };
+    await native.delegate(agentId, { title: "Lost", prompt: "Lost", role: "reviewer", capability: "review" }).catch(() => undefined);
+    enabled = false;
+    await native.tick();
+    const [first, second] = paseo.created.filter(input => input.title.includes("Lost"));
+    paseo.create = failing;
+    expect(first.shellDeny).toBeDefined();
+    expect(second).toEqual(first);
+    // The coordinator itself never gets the rules.
+    expect(paseo.created[0]!.shellDeny).toBeUndefined();
+  });
+
   it("reports tasks delegated after an earlier report before delivering the coordinator", async () => {
     const { run, agentId } = await root();
     const first = await manager.delegate(agentId, { title: "One", prompt: "One", role: "reviewer", capability: "review" });
