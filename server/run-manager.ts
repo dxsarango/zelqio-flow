@@ -27,6 +27,7 @@ import { validateWorkEnvironment, type EnvironmentVerdict } from "./work-environ
 import { classifyCoordinator, planAgentLoss, planProbeFailure, type SessionObservation } from "./watchdog";
 import { compileTaskGraph } from "./task-graph";
 import { preferIndependent, reviewIsIndependent } from "./independent-review";
+import { SHELL_DENY_INSTRUCTION, shellDenyRules } from "./opencode-shell-policy";
 
 /** What a coordinator (or the owner) can read about the authority of a root run. */
 export interface AuthorityReport {
@@ -119,6 +120,8 @@ export interface CreateAgentInput {
   workspaceId?: string;
   /** OpenCode's Auto Accept. Only ever switched off: nothing here can turn automatic approval on. */
   autoAccept?: false;
+  /** Extra OpenCode shell rules. Only denials can be expressed. */
+  shellDeny?: Record<string, "deny">;
 }
 
 /** The part of Paseo the manager uses. The real implementation wraps the SDK; tests use a fake. */
@@ -130,6 +133,8 @@ export interface AgentPort {
     operations: RunLocalAuthorization["operations"]; files: string[]; launchBefore: number; budgetMs: number;
   } | null>): Promise<{ id: string } | null>;
   snapshot(agentId: string): Promise<AgentSnapshot | null>;
+  /** The daemon's configured `providers.opencode` entry. Absent or failing means it cannot be known. */
+  opencodeSettings?(): Promise<unknown>;
   send(agentId: string, text: string, messageId: string): Promise<void>;
   stop(agentId: string): Promise<void>;
   /** The final answer of the latest turn, if any. */
@@ -167,6 +172,8 @@ export interface RunManagerDeps {
   /** Probes the servers of local models that configure a probe URL. Absent: every model's availability is unknown. */
   availability?: ModelAvailability;
   git?: GitDelivery;
+  /** The operator's opt-in for the experimental OpenCode shell denials. Absent means off. */
+  shellDenyEnabled?(): Promise<boolean>;
   /** Enables filesystem and run-record validation for coordination on the daemon. */
   verifyCoordinationContext?: boolean;
   readCatalog(): Promise<ProviderCatalogData>;
@@ -1348,6 +1355,14 @@ export class RunManager {
       const delegatedReader = Boolean(run.parentRunId && this.deps.git && !writes(run));
       phase = "agent";
       if (working.parentRunId === null && working.capability === "coordinate" && !working.local) this.launching = { runId: working.id, done: new Promise(resolve => { launched = resolve; }) };
+      // Delegated OpenCode implementation, documentation and review only: never a root, a conversation, QA or another provider.
+      let shellDeny: Record<string, "deny"> | undefined;
+      let shellSkipped = false;
+      if (target.provider === "opencode" && working.parentRunId && !working.local && ["implement", "docs", "review"].includes(run.capability)
+        && this.deps.port.opencodeSettings && await this.deps.shellDenyEnabled?.().catch(() => false)) {
+        shellDeny = await this.deps.port.opencodeSettings().then(shellDenyRules, () => undefined);
+        shellSkipped = !shellDeny;
+      }
       const agentInput: CreateAgentInput = {
         key, provider: target.provider, model: target.model, cwd: working.gitPlan?.cwd ?? run.cwd,
         workspaceId: working.gitPlan?.workspaceId,
@@ -1355,7 +1370,8 @@ export class RunManager {
           (delegatedReader ? "\n\nRead-only task: inspect and report. Do not modify files, Git state, or remotes." : working.gitPlan
             ? "\n\nWork in the assigned checkout. Leave commits and remote publication to Zelqio Flow. Keep the checkout clean before delegating work that needs your changes." : "") +
           // An instruction, not a permission: it changes nothing about what the provider allows.
-          (target.provider === "opencode" ? "\n\nRead and search files with your read, glob and grep tools rather than shell commands: shell commands can wait for a person's approval." : ""),
+          (target.provider === "opencode" ? "\n\nRead and search files with your read, glob and grep tools rather than shell commands: shell commands can wait for a person's approval." : "") +
+          (shellDeny ? SHELL_DENY_INSTRUCTION : ""),
         title: `Zelqio · ${run.title ?? clip(run.prompt, 48)}`,
         // A run that asked for a local model never gets the delegation tools, on whichever provider it ends up.
         metadata: { "zelqio.run": run.id, "zelqio.attempt": String(attempt), ...(run.parentRunId ? { "zelqio.parent": run.parentRunId } : {}), ...(run.local ? { "zelqio.local": "1" } : {}) },
@@ -1365,6 +1381,7 @@ export class RunManager {
         // Paseo merges the owner's configured OpenCode options, Auto Accept included, into every agent a plugin creates;
         // the creation's own value wins. A worker, that is a delegated or local task, keeps its prompts with the person.
         ...(target.provider === "opencode" && (working.parentRunId || working.local) ? { autoAccept: false as const } : {}),
+        ...(shellDeny ? { shellDeny } : {}),
       };
       let startedAt = this.clock();
       const policyLocal = working.local?.policyId ? working.local : undefined;
@@ -1408,6 +1425,10 @@ export class RunManager {
         // Confirmed creation consumes the grant. A standing-policy launch with a missing acknowledgement is held.
         ...(grant && working.local ? { local: { ...working.local, state: "consumed" as const } } : {}),
       }, handoff ? "reassigned" : "started", { provider: target.provider, model: target.model, agentId: created.id, note: routeNote(decision, grant) });
+      // Recorded so the waits of runs with and without the experiment can be told apart.
+      if (shellDeny || shellSkipped) working = this.note(working, "progress", { agentId: created.id, note: shellDeny
+        ? "experiment: duplicated shell commands are refused for this worker"
+        : "experiment: shell refusal not applied, the configured OpenCode permission options could not be read or could be loosened" });
       await this.save(working);
       // Part of the launch, which holds the queue: nothing can save an older copy over it or delay it. A failed read is not
       // a failed launch, and the periodic reconciliation still covers the run.

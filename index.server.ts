@@ -5,6 +5,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ApprovalRequests } from "./server/approval-requests";
 import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
+import { shellDenyEnabled } from "./server/opencode-shell-policy";
 import { coordinationProjects, coordinationWorkspace } from "./server/coordination-projects";
 import { coordinationOptionsRpc } from "./shared/coordination";
 import { childSummary, delegationTools } from "./server/delegation-tools";
@@ -113,6 +114,7 @@ export default function contribute(server: PluginServerContext) {
     availability,
     git,
     verifyCoordinationContext: true,
+    shellDenyEnabled: () => shellDenyEnabled(directory),
     readRoles,
     // Test-only overrides; production keeps the defaults.
     recheckMs: Number(process.env.ZELQIO_RECHECK_MS) || undefined,

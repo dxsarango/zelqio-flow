@@ -65,3 +65,47 @@ Operaciones que seguirán requiriendo intervención: shell no cubierto por tu co
 ## No verificado
 
 Que otros modelos usen las herramientas nativas tras un rechazo, la precedencia de Junie, Claude y Codex con reglas de sesión, y el comportamiento de `$(…)` en PowerShell (la sonda corre con el shell que OpenCode elige en el entorno aislado).
+
+## Política experimental implementada (autorizada el 2026-12-12, desactivada por defecto)
+
+El propietario autorizó implementar y probar en aislamiento la reducción de permisos. **No está activada en ninguna instalación**: su activación depende de una validación real controlada que inicie el propietario.
+
+**Alcance.** Solo workers delegados del proveedor integrado `opencode` con capacidad `implement`, `docs` o `review`. No afecta a la ejecución raíz, a conversaciones, a QA (`test`), a `architecture`/`ui`, a ejecuciones locales ni a otros proveedores. `auto_accept: false` se conserva. Solo se añaden reglas `deny`; no hay `allow`, ni `unmatched: deny`, ni intervención en el motor de permisos.
+
+**Activación.** Fichero `experiments.json` en el estado del plugin (`~/.zelqio-flow`) con `{"opencodeShellDeny": true}`. Ausente, ilegible o distinto de `true`: apagado. La versión anterior del plugin ignora el fichero, así que la vuelta atrás no necesita nada.
+
+**Configuración del propietario.** Antes de crear el worker, Zelqio lee `providers.opencode` de la configuración del daemon. Paseo fusiona las opciones de la creación sobre las configuradas: objetos clave a clave, y cualquier otro valor se sustituye. La sonda lo confirmó: con `permission.bash: "deny"` configurado, enviar el objeto **sustituye esa denegación** y el comando vuelve a preguntar. Por eso, si la configuración no se puede leer o alguno de `options`, `permission` o `permission.bash` no es un objeto, Zelqio no añade nada y lo anota en el historial del run. Un patrón que el propietario ya haya definido se deja como está.
+
+## Sustitución por herramientas nativas, comando a comando
+
+OpenCode 1.19.6 ofrece al modelo `bash`, `edit`, `glob`, `grep`, `read`, `write`, `task`, `todowrite`, `webfetch`, `question` y `skill`. **No hay herramienta `list`**: `read` sobre un directorio lista sus entradas.
+
+| Comando | Uso habitual | Sustituto | Lo que no cubre |
+|---|---|---|---|
+| `rg` | Buscar texto, listar ficheros (`--files`) | `grep`, `glob` | Opciones avanzadas (multilínea, recuentos, tipos), PCRE |
+| `grep` | Buscar, o filtrar la salida de otro comando | `grep` | **Filtrar una salida por tubería**: se rechaza el comando entero y hay que ejecutarlo sin filtro |
+| `Select-String` | Buscar y filtrar en PowerShell | `grep` | Igual que arriba; objetos de PowerShell |
+| `findstr` | Buscar y filtrar en cmd | `grep` | Igual que arriba |
+| `Test-Path` | Comprobar si algo existe, a veces dentro de `if` | `glob`, `read` | **Condiciones compuestas** (`if (Test-Path x) { … }`), tipos de entrada |
+| `Get-ChildItem` | Listar y recorrer directorios | `glob`, `read` | Tamaño, fechas, atributos ocultos y otros proveedores de PowerShell (`Env:`, `HKCU:`) |
+
+## Resultados en aislamiento
+
+| Caso | Resultado |
+|---|---|
+| Los seis comandos con argumentos | Rechazo inmediato, sin solicitud pendiente |
+| `rg` y `Get-ChildItem` sin argumentos | Rechazo |
+| `get-childitem`, `select-string` (minúsculas) | Rechazo |
+| `echo ran \| Select-String ran`, `if (Test-Path a.txt) { … }`, `echo ran; rg foo` | Rechazo del comando entero |
+| Alias `sls`, `gci`, `ls`, `dir` | **Siguen preguntando** (no se listan: pueden volver a causar esperas) |
+| `git grep`, `npm run check` | Siguen preguntando, como antes |
+| Mensaje al modelo | «The user has specified a rule which prevents you…» seguido de las reglas, con los patrones denegados. Zelqio añade al encargo qué comandos se rechazan, qué herramienta usar y que no reintente |
+| Camino real del plugin (leer configuración → crear por el puerto) | Rechazo inmediato; el resto sigue preguntando |
+| `permission.bash: "deny"` configurado | No se añade nada: la denegación se conserva |
+
+## Limitaciones de la política experimental
+
+- **No validado con un modelo real:** reintentos repetidos, abandono del encargo y calidad de la sustitución solo pueden medirse en una coordinación real. Las notas de espera (#233) y la nota «experiment: …» del historial permiten comparar antes y después.
+- Los patrones son texto: un alias o una ruta al ejecutable evita la regla, y entonces el comando pregunta como hoy. No es un sandbox.
+- Un `allow` del propietario definido en `opencode.json` sobre estos comandos queda anulado para estos workers (reducción). Zelqio no lee ese fichero.
+- Paseo guarda las opciones de la creación en el registro del agente. Si después el propietario configura en Paseo una denegación como texto (`bash: "deny"`), al reabrir **ese** worker el objeto guardado la sustituiría. Afecta a workers ya creados con el experimento, no a los nuevos.
