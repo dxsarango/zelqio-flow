@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import { AttemptJournal } from "../server/attempt-journal";
-import { childSummary, delegationTools } from "../server/delegation-tools";
+import { childSummary, delegationTools, missingCoordinationTools } from "../server/delegation-tools";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 import { runsState, type RunRecord } from "../shared/runs";
@@ -886,5 +886,14 @@ describe("delegation to native agents", () => {
       expect((await guarded.authority(agentId)).environment).toEqual({ status: "ready", recoverable: 3 });
       await expect(guarded.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
     });
+  });
+});
+
+describe("missing coordination tools", () => {
+  it("reads the effective capabilities of an open without assuming more than they say", () => {
+    expect(missingCoordinationTools(undefined)).toEqual([]);
+    expect(missingCoordinationTools({ tools: true, disabledTools: [] })).toEqual([]);
+    expect(missingCoordinationTools({ tools: false, disabledTools: [] })).toContain("zelqio_delegate");
+    expect(missingCoordinationTools({ tools: true, disabledTools: ["zelqio_authority", "create_agent"] })).toEqual(["zelqio_authority"]);
   });
 });

@@ -233,6 +233,24 @@ describe("run manager: real orchestration loop over native agents", () => {
     expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
   });
 
+  it("says at once that a coordinator was opened without coordination tools, and only once", async () => {
+    use("alpha", "primary");
+    const manager = build();
+    const run = await manager.submit({ prompt: "Coordinate", cwd: "/work/repo", role: "orchestrator", capability: "coordinate" });
+    manager.sessionTools("agent-1", ["zelqio_delegate"]);
+    await manager.tick();
+    await manager.tick();
+    let [stored] = await manager.list();
+    expect(stored).toMatchObject({ id: run.id, status: "running", attention: true });
+    expect(stored.history.filter(entry => entry.note?.startsWith("Paseo opened this coordinator without"))).toHaveLength(1);
+
+    // A later open that has them clears the flag; the history keeps what happened.
+    manager.sessionTools("agent-1", []);
+    await manager.tick();
+    [stored] = await manager.list();
+    expect(stored.attention).toBe(false);
+  });
+
   it("never uses a provider the user switched off", async () => {
     use("alpha", "primary");
     use("beta", "primary");

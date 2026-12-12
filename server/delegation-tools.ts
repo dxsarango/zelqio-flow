@@ -117,6 +117,19 @@ function text(children: ChildSummary[]): string {
  * recurse. Zelqio Flow chooses the model of every delegated task from the models the user authorized; the coordinator
  * names the work and its role, never a provider.
  */
+/** The coordination tools a coordinator cannot work without. */
+const ESSENTIAL_TOOLS = ["zelqio_delegate", "zelqio_status", "zelqio_authority"];
+
+/**
+ * What Paseo says this session will not receive, from the effective capabilities of the open. An empty list is not a
+ * promise that the provider exposes the tools: authority is still confirmed when a tool is called.
+ */
+export function missingCoordinationTools(capabilities: { tools?: boolean; disabledTools?: readonly string[] } | undefined): string[] {
+  if (!capabilities) return [];
+  if (capabilities.tools === false) return [...ESSENTIAL_TOOLS];
+  return ESSENTIAL_TOOLS.filter(name => capabilities.disabledTools?.includes(name));
+}
+
 export function delegationTools(port: DelegationPort): AgentToolDefinition[] {
   return [
     defineAgentTool({
