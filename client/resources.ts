@@ -30,6 +30,7 @@ export const resources = {
       base: "Base {{ref}}",
       deliveryState: "Delivery state",
       approvalExpires: "Approval expires {{at}}",
+      awaitingManualMerge: "Pull request published, waiting for your merge",
       iteration: "Iteration {{count}}",
       checks: "Checks: {{checks}}",
       health: {
@@ -848,6 +849,7 @@ export const resources = {
       base: "Base {{ref}}",
       deliveryState: "Estado de entrega",
       approvalExpires: "La aprobación caduca {{at}}",
+      awaitingManualMerge: "PR publicada, pendiente de que la fusiones",
       iteration: "Iteración {{count}}",
       checks: "Comprobaciones: {{checks}}",
       health: {

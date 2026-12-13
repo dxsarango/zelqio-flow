@@ -2,11 +2,15 @@ import type { RunSummary } from "../shared/run-views";
 
 const deliveryStops = ["blocked", "review", "manual", "remote_denied"];
 
+/** A pull request was the requested delivery: it is published and merging it is the owner's own step, not an incident. */
+export const awaitingManualMerge = (run: RunSummary) =>
+  run.delivery?.state === "review" && run.delivery.reason === "merge_not_authorized" && run.delivery.prUrl !== null;
+
 /** A run a person has to look at: recorded attention, a stall, a result to review, a model authorization or a delivery that stopped. */
 function needsAttention(run: RunSummary): boolean {
   return run.status === "failed" || run.attention || run.stalled || run.outcome?.state === "needs_review" ||
     run.local?.state === "proposed" || run.local?.state === "postponed" ||
-    deliveryStops.includes(run.delivery?.state ?? "");
+    (deliveryStops.includes(run.delivery?.state ?? "") && !awaitingManualMerge(run));
 }
 
 export function attentionMessage(run: RunSummary) {

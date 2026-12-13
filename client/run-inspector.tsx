@@ -13,7 +13,7 @@ import { isRootCoordinator } from "./runs-view";
 import { dateFormatter } from "./format";
 import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
 import { statusTone } from "./agent-topology";
-import { attentionMessage, classifyRun } from "./run-attention";
+import { attentionMessage, awaitingManualMerge, classifyRun } from "./run-attention";
 import { messages } from "./translations";
 import { agentOutcomeStatusKey, splitInspectorEvidence } from "./run-inspector-view";
 
@@ -46,7 +46,8 @@ function DeliveryPane({ run, colors }: { run: RunDetailData; colors: Colors }) {
   const checks = run.delivery?.fix?.checks;
   const state = run.delivery?.state;
   const known = ["pending", "no_changes", "local", "remote_denied", "review", "checks", "merged", "direct", "integrated", "blocked", "unmanaged", "manual"] as const;
-  const label = state && (known as readonly string[]).includes(state) ? t(`runs.git.${state as typeof known[number]}`) : state;
+  const label = awaitingManualMerge(run) ? t("runInspector.awaitingManualMerge")
+    : state && (known as readonly string[]).includes(state) ? t(`runs.git.${state as typeof known[number]}`) : state;
   const safeUrl = url && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(url) ? url : null;
   return <>
     {!run.delivery && !run.git ? <Line colors={colors} muted>{t("runList.noDelivery")}</Line> : null}

@@ -25,6 +25,17 @@ describe("run activity", () => {
     expect(classifyRun(run("retained", { status: "cancelled", delivery: delivery(state) }))).toEqual({ active: false, attention: true, history: false });
   });
 
+  it("treats a published pull request awaiting the owner's merge as finished, not as an incident", () => {
+    const published = { ...delivery("review"), reason: "merge_not_authorized", prUrl: "https://github.com/o/r/pull/1" };
+    expect(classifyRun(run("pr", { delivery: published }))).toEqual({ active: false, attention: false, history: true });
+    for (const other of [
+      { delivery: { ...published, reason: "human_approval_required" } },
+      { delivery: { ...published, prUrl: null } },
+      { delivery: published, status: "failed" },
+      { delivery: published, outcome: { state: "needs_review", notes: [] } },
+    ] satisfies Partial<RunSummary>[]) expect(classifyRun(run("pr", other)).attention).toBe(true);
+  });
+
   it.each(["pending", "checks"])("counts %s delivery as pending coordination work", state => {
     expect(classifyRun(run("delivery", { delivery: { ...delivery(state), approval: state === "checks" ? { expiresAt: now } : null } }))).toEqual({ active: true, attention: false, history: false });
     expect(classifyRun(run("failed", { status: "failed", delivery: delivery(state) }))).toEqual({ active: false, attention: true, history: false });
