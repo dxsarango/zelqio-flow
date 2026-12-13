@@ -103,5 +103,6 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 | F13 | Coordinación gestionada validada con proveedores reales en 0.21.1 (autoridad, delegación, integración, revisión independiente). Falta aprovechar `request.capabilities` | 2026-12-11 |
 | F15 | Informes e integración de hijos validados en el ciclo real. Limitación 2 de la migración sigue abierta | 2026-12-11 |
 | F18 | Sin reanudaciones por cuota en el ciclo real. Limitaciones 1 y 3 de la migración siguen abiertas | 2026-12-11 |
+| F40 | La entrega de una coordinación que cambia (PR publicada o fusionada, bloqueo, commit local) envía una notificación nativa de Paseo, sin texto del encargo y sin despertar al modelo. La fila en la conversación del coordinador requiere validación visual | 2026-12-12 |
 
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).

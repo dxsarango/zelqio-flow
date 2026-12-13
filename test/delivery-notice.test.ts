@@ -1,0 +1,72 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { AttemptJournal } from "../server/attempt-journal";
+import { deliveryNotice } from "../server/delivery-notice";
+import type { GitDelivery } from "../server/git-delivery";
+import { RunManager, type AgentPort } from "../server/run-manager";
+import { VersionedStore } from "../server/store";
+import { runsState, type RunDelivery, type RunRecord } from "../shared/runs";
+import { defaultSettings } from "../shared/settings";
+
+const sha = "a".repeat(40);
+const run = (delivery: RunDelivery, extra: Partial<RunRecord> = {}) =>
+  ({ id: "run", parentRunId: null, prompt: "private request text", current: { agentId: "agent-1" }, delivery, ...extra }) as RunRecord;
+const pr = "https://github.com/o/r/pull/12";
+
+it("announces a published pull request with its commit, review and test evidence, and no request text", () => {
+  const published = run({ state: "checks", sha, prUrl: pr },
+    { reviews: [{ sha, reviewerRunId: "rev", verdict: "approved", independent: true, at: 1 }] });
+  const tasks = [{ parentRunId: "run", capability: "test", status: "delivered" }] as RunRecord[];
+  const notice = deliveryNotice(run({ state: "pending" }), published, tasks)!;
+  expect(notice).toEqual({ title: "PR #12 published · publicada", body: "aaaaaaa · review ✓ · QA finished · terminado",
+    key: "zelqio-delivery:run:published", open: { type: "agent", agentId: "agent-1" } });
+  expect(JSON.stringify(notice)).not.toContain("private");
+});
+
+it("says nothing while a delivery only waits, and tells a block, a merge and a local commit once each", () => {
+  const waiting = run({ state: "checks", sha, prUrl: pr });
+  expect(deliveryNotice(run({ state: "pending" }), run({ state: "pending" }), [])).toBeNull();
+  expect(deliveryNotice(waiting, run({ state: "review", sha, prUrl: pr }), [])).toBeNull();
+  expect(deliveryNotice(waiting, waiting, [])).toBeNull();
+  expect(deliveryNotice(waiting, run({ state: "merged", sha, prUrl: pr }), [])?.title).toBe("PR #12 merged · fusionada");
+  expect(deliveryNotice(waiting, run({ state: "blocked", reason: "checks_failed", sha }), [])?.body).toBe("aaaaaaa · checks_failed");
+  expect(deliveryNotice(run({ state: "pending" }), run({ state: "local", sha }), [])?.title).toBe("Local commit ready · Commit local listo");
+});
+
+it("notifies the change made by one look and never again, even if the notification fails", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zelqio-notice-"));
+  try {
+    const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+    let status = "running";
+    const port = {
+      create: async () => ({ id: "agent-1" }),
+      snapshot: async () => ({ id: "agent-1", status, lastError: null, pendingPermissions: 0, archived: false, restorable: false, lastUserMessageAt: null }),
+      lastReply: async () => "Done.",
+    } as unknown as AgentPort;
+    const deliver = vi.fn(async () => ({ state: "review" as const, sha, prUrl: pr }));
+    const git = { deliver, retire: async () => false } as unknown as GitDelivery;
+    const announce = vi.fn(async () => { throw new Error("notifications unavailable"); });
+    const settings = { ...defaultSettings(), providers: { alpha: { use: "primary" as const, funding: "subscription" as const } } };
+    const build = (extra: { git?: GitDelivery; announce?: typeof announce } = {}) => new RunManager({
+      port, store, attempts: new AttemptJournal(directory, () => 1_000), ...extra,
+      readCatalog: async () => ({ generatedAt: new Date(0).toISOString(), providers: [{ id: "alpha", label: "alpha", status: "ready", enabled: true,
+        source: "builtin", models: [{ id: "alpha-model", label: "alpha", isDefault: true, selectable: true, thinkingOptions: [] }], modes: [] }] }),
+      readUsage: async () => null, readSettings: async () => settings, readRoles: async () => ({}), clock: () => 1_000,
+    });
+    const first = build();
+    await first.submit({ prompt: "Add a health endpoint", cwd: "/work/repo" });
+    status = "idle";
+    await first.tick();
+    await store.update(state => ({ result: null, next: { runs: state.runs.map(entry => ({ ...entry, delivery: { state: "pending" as const },
+      gitPlan: { repository: "/work/repo", source: "/work/repo", baseRef: "refs/heads/main", baseSha: sha, branch: "feat/x", cwd: "/work/tree", workspaceId: "ws" } })) } }));
+    const manager = build({ git, announce });
+    await manager.tick();
+    await manager.tick();
+    await build({ git, announce }).recoverAfterRestart();
+    expect((await manager.list())[0]!.delivery).toMatchObject({ state: "review", prUrl: pr });
+    expect(announce).toHaveBeenCalledTimes(1);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

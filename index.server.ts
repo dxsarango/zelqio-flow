@@ -112,6 +112,7 @@ export default function contribute(server: PluginServerContext) {
     exhaustion,
     availability,
     git,
+    announce: async notice => server.notifications.send(notice),
     verifyCoordinationContext: true,
     readRoles,
     // Test-only overrides; production keeps the defaults.

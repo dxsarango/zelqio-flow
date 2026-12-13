@@ -11,6 +11,7 @@ import type { UsageSnapshot } from "../shared/usage";
 import type { AttemptJournal } from "./attempt-journal";
 import { chooseEffort, estimateComplexity } from "./effort";
 import type { ProviderExhaustion } from "./provider-exhaustion";
+import { deliveryNotice } from "./delivery-notice";
 import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
 import type { ModelAvailability } from "./local-availability";
@@ -168,6 +169,8 @@ export interface RunManagerDeps {
   /** Probes the servers of local models that configure a probe URL. Absent: every model's availability is unknown. */
   availability?: ModelAvailability;
   git?: GitDelivery;
+  /** Tells the person about a coordination's delivery. A failure here never changes or repeats the delivery. */
+  announce?(notice: NonNullable<ReturnType<typeof deliveryNotice>>): Promise<unknown>;
   /** Enables filesystem and run-record validation for coordination on the daemon. */
   verifyCoordinationContext?: boolean;
   readCatalog(): Promise<ProviderCatalogData>;
@@ -1842,6 +1845,16 @@ export class RunManager {
   }
 
   private async advanceDelivery(original: RunRecord): Promise<void> {
+    await this.deliveryStep(original);
+    if (!this.deps.announce || original.parentRunId !== null) return;
+    // Only a change made by this step is told, so a restart or a later look never repeats it.
+    const tasks = await this.list();
+    const latest = tasks.find(entry => entry.id === original.id);
+    const notice = latest && deliveryNotice(original, latest, tasks);
+    if (notice) await this.deps.announce(notice).catch(() => undefined);
+  }
+
+  private async deliveryStep(original: RunRecord): Promise<void> {
     const git = this.deps.git;
     let run = original;
     // A planned worktree that was never created has nothing to deliver.
