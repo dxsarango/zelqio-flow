@@ -181,7 +181,7 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
     </View>
     {pane === "result" ? <>
       {why.length ? <View style={{ margin: 12, padding: 10, borderWidth: 1, borderColor: run.status === "failed" ? colors.statusDanger : colors.statusWarning, borderRadius: 6, gap: 4 }}>
-        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(open && !attention ? "runList.why.waiting" : "runList.why.title")}</Text>
+        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(run.acknowledgement ? "runList.why.seen" : open && !attention ? "runList.why.waiting" : "runList.why.title")}</Text>
         {why.map((line, index) => <Text key={index} selectable style={{ color: colors.foreground, fontSize: 12 }}>{line}</Text>)}
       </View> : null}
       {attention && run.acknowledgeable ? <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
