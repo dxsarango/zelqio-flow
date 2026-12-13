@@ -11,6 +11,7 @@ import type { UsageSnapshot } from "../shared/usage";
 import type { AttemptJournal } from "./attempt-journal";
 import { chooseEffort, estimateComplexity } from "./effort";
 import type { ProviderExhaustion } from "./provider-exhaustion";
+import { deliveryNotice, type DeliveryNotice } from "./delivery-notice";
 import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
 import type { ModelAvailability } from "./local-availability";
@@ -178,6 +179,8 @@ export interface RunManagerDeps {
   /** Probes the servers of local models that configure a probe URL. Absent: every model's availability is unknown. */
   availability?: ModelAvailability;
   git?: GitDelivery;
+  /** Tells the person about a coordination's delivery, without waiting for the notification. It never changes the delivery. */
+  announce?(notice: DeliveryNotice): Promise<unknown>;
   /** Enables filesystem and run-record validation for coordination on the daemon. */
   verifyCoordinationContext?: boolean;
   readCatalog(): Promise<ProviderCatalogData>;
@@ -1851,6 +1854,7 @@ export class RunManager {
         await this.save(this.note({ ...run, status: "failed", attention: true,
           delivery: { state: "blocked", reason: outcome.reason, retained: true },
           error: "Delegated Git integration stopped. Review the child and coordinator branches." }, "failed"));
+        await this.announceDelivery(run);
         return null;
       }
     }
@@ -1875,6 +1879,24 @@ export class RunManager {
   }
 
   private async advanceDelivery(original: RunRecord): Promise<void> {
+    await this.deliveryStep(original);
+    await this.announceDelivery(original);
+  }
+
+  /** Only a change since `before` is told, so records that predate this are never announced. */
+  private async announceDelivery(before: RunRecord): Promise<void> {
+    if (!this.deps.announce || before.parentRunId !== null) return;
+    // Informing never changes what the delivery did: every failure here is dropped.
+    try {
+      const tasks = await this.list();
+      const run = tasks.find(entry => entry.id === before.id);
+      // The same re-derived review independence the delivery decision uses, not the stored flag.
+      const notice = run && deliveryNotice(before, await this.withVerifiedReviews(run), tasks);
+      if (notice) await this.deps.announce(notice);
+    } catch { /* the run records already hold the outcome */ }
+  }
+
+  private async deliveryStep(original: RunRecord): Promise<void> {
     const git = this.deps.git;
     let run = original;
     // A planned worktree that was never created has nothing to deliver.

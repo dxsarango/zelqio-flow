@@ -9,6 +9,7 @@ import { coordinationProjects, coordinationWorkspace } from "./server/coordinati
 import { coordinationOptionsRpc } from "./shared/coordination";
 import { childSummary, delegationTools, missingCoordinationTools } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
+import { DeliveryNotices } from "./server/delivery-notice";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
 import { GitOperationJournal } from "./server/git-operation-journal";
@@ -104,6 +105,7 @@ export default function contribute(server: PluginServerContext) {
     const saved = await readSettings();
     return saved ? settingsForRun(saved, run) : null;
   }, approvals);
+  const notices = new DeliveryNotices(directory, async notice => server.notifications.send(notice));
   const runs = new RunManager({
     port,
     localPolicyUsage,
@@ -112,6 +114,7 @@ export default function contribute(server: PluginServerContext) {
     exhaustion,
     availability,
     git,
+    announce: notices.announce,
     verifyCoordinationContext: true,
     readRoles,
     // Test-only overrides; production keeps the defaults.
@@ -181,7 +184,7 @@ export default function contribute(server: PluginServerContext) {
   const purgeNow = async () => {
     const saved = await readSettings();
     if (!saved) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, policy: saved.retention, now: Date.now() }));
+    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, notices, policy: saved.retention, now: Date.now() }));
   };
   let lastPurge = 0;
   const purgeWhenDue = async () => {
