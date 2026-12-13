@@ -21,7 +21,7 @@ it("announces a published pull request with its commit, review and test evidence
   const tasks = [{ parentRunId: "run", capability: "test", status: "delivered" }] as RunRecord[];
   const notice = deliveryNotice(run({ state: "pending" }), published, tasks)!;
   expect(notice).toEqual({ title: "PR #12 published · publicada", body: "aaaaaaa · review ✓ · QA finished · terminado",
-    key: "zelqio-delivery:run:published", open: { type: "agent", agentId: "agent-1" } });
+    key: "zelqio:published:run", open: { type: "agent", agentId: "agent-1" } });
   expect(JSON.stringify(notice)).not.toContain("private");
 });
 
@@ -33,6 +33,9 @@ it("says nothing while a delivery only waits, and tells a block, a merge and a l
   expect(deliveryNotice(waiting, run({ state: "merged", sha, prUrl: pr }), [])?.title).toBe("PR #12 merged · fusionada");
   expect(deliveryNotice(waiting, run({ state: "blocked", reason: "checks_failed", sha }), [])?.body).toBe("aaaaaaa · checks_failed");
   expect(deliveryNotice(run({ state: "pending" }), run({ state: "local", sha }), [])?.title).toBe("Local commit ready · Commit local listo");
+  // A block that will be retried is not announced, and the key stays within what Paseo accepts.
+  expect(deliveryNotice(waiting, run({ state: "blocked", reason: "git_evidence_unavailable", sha, prUrl: pr, nextAt: 1 }), [])).toBeNull();
+  expect(deliveryNotice(waiting, run({ state: "merged", sha, prUrl: pr }, { id: "r".repeat(200) }), [])!.key!.length).toBe(128);
 });
 
 it("notifies the change made by one look and never again, even if the notification fails", async () => {
@@ -47,7 +50,8 @@ it("notifies the change made by one look and never again, even if the notificati
     } as unknown as AgentPort;
     const deliver = vi.fn(async () => ({ state: "review" as const, sha, prUrl: pr }));
     const git = { deliver, retire: async () => false } as unknown as GitDelivery;
-    const announce = vi.fn(async () => { throw new Error("notifications unavailable"); });
+    // Never answered: the manager must not wait for it.
+    const announce = vi.fn(() => new Promise<never>(() => undefined));
     const settings = { ...defaultSettings(), providers: { alpha: { use: "primary" as const, funding: "subscription" as const } } };
     const build = (extra: { git?: GitDelivery; announce?: typeof announce } = {}) => new RunManager({
       port, store, attempts: new AttemptJournal(directory, () => 1_000), ...extra,
@@ -68,5 +72,10 @@ it("notifies the change made by one look and never again, even if the notificati
     expect((await manager.list())[0]!.delivery).toMatchObject({ state: "review", prUrl: pr });
     expect(announce).toHaveBeenCalledTimes(1);
     expect(deliver).toHaveBeenCalledTimes(1);
+    // Going back and forth does not tell the same pull request again.
+    await store.update(state => ({ result: null, next: { runs: state.runs.map(entry => ({ ...entry, delivery: { state: "pending" as const } })) } }));
+    await manager.tick();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(announce).toHaveBeenCalledTimes(1);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

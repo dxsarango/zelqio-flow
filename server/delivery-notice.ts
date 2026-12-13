@@ -2,12 +2,13 @@ import type { PluginNotificationSendInput } from "@getpaseo/plugin/server";
 import type { RunRecord } from "../shared/runs";
 
 /** The delivery fact worth telling a person about, if any. Moving between waiting states of one pull request is not news. */
-function fact(run: RunRecord): string | undefined {
+export function deliveryFact(run: RunRecord): string | undefined {
   const delivery = run.delivery;
   switch (delivery?.state) {
     case "review": case "checks": return delivery.prUrl ? "published" : undefined;
     case "merged": case "direct": case "local": case "manual": case "remote_denied": return delivery.state;
-    case "blocked": return `blocked:${delivery.reason ?? ""}`;
+    // A block that will be looked at again (a failed read, an unconfirmed outcome) is not yet news.
+    case "blocked": return delivery.nextAt === undefined ? `blocked:${delivery.reason ?? ""}` : undefined;
     default: return undefined;
   }
 }
@@ -24,8 +25,8 @@ const TITLES: Record<string, [string, string]> = {
  * a push notification leaves the machine. Sending it never touches the delivery, and nothing is sent to the model.
  */
 export function deliveryNotice(before: RunRecord, run: RunRecord, tasks: readonly RunRecord[]): PluginNotificationSendInput | null {
-  const now = fact(run);
-  if (!now || now === fact(before) || !run.delivery) return null;
+  const now = deliveryFact(run);
+  if (!now || now === deliveryFact(before) || !run.delivery) return null;
   const { sha, prUrl, reason } = run.delivery;
   const kind = now.split(":", 1)[0]!;
   const [en, es] = TITLES[kind]!;
@@ -41,7 +42,8 @@ export function deliveryNotice(before: RunRecord, run: RunRecord, tasks: readonl
     reason,
   ].filter(Boolean).join(" · ");
   return {
-    title, body: body || "Zelqio Flow", key: `zelqio-delivery:${run.id}:${now}`.slice(0, 200),
+    title, body: body || "Zelqio Flow", // Paseo refuses keys over 128 characters; the fact goes first so that truncating never merges two of them.
+    key: `zelqio:${now}:${run.id}`.slice(0, 128),
     open: run.current ? { type: "agent", agentId: run.current.agentId } : { type: "screen", screenId: "status" },
   };
 }
