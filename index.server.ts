@@ -9,6 +9,7 @@ import { coordinationProjects, coordinationWorkspace } from "./server/coordinati
 import { coordinationOptionsRpc } from "./shared/coordination";
 import { childSummary, delegationTools, missingCoordinationTools } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
+import { notifyOnce } from "./server/delivery-notice";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
 import { GitOperationJournal } from "./server/git-operation-journal";
@@ -112,7 +113,7 @@ export default function contribute(server: PluginServerContext) {
     exhaustion,
     availability,
     git,
-    announce: async notice => server.notifications.send(notice),
+    announce: notifyOnce(directory, async notice => server.notifications.send(notice)),
     verifyCoordinationContext: true,
     readRoles,
     // Test-only overrides; production keeps the defaults.

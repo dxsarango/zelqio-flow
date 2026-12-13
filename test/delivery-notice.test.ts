@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { AttemptJournal } from "../server/attempt-journal";
-import { deliveryNotice } from "../server/delivery-notice";
+import { deliveryNotice, notifyOnce } from "../server/delivery-notice";
 import type { GitDelivery } from "../server/git-delivery";
 import { RunManager, type AgentPort } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
@@ -53,8 +53,9 @@ it("notifies the change made by one look and never again, even if the notificati
     // Never answered: the manager must not wait for it.
     const announce = vi.fn(() => new Promise<never>(() => undefined));
     const settings = { ...defaultSettings(), providers: { alpha: { use: "primary" as const, funding: "subscription" as const } } };
-    const build = (extra: { git?: GitDelivery; announce?: typeof announce } = {}) => new RunManager({
-      port, store, attempts: new AttemptJournal(directory, () => 1_000), ...extra,
+    // A new notifier each time, as after a restart: what was told is read from disk.
+    const build = (extra: { git?: GitDelivery } = {}) => new RunManager({
+      port, store, attempts: new AttemptJournal(directory, () => 1_000), ...extra, announce: notifyOnce(directory, announce),
       readCatalog: async () => ({ generatedAt: new Date(0).toISOString(), providers: [{ id: "alpha", label: "alpha", status: "ready", enabled: true,
         source: "builtin", models: [{ id: "alpha-model", label: "alpha", isDefault: true, selectable: true, thinkingOptions: [] }], modes: [] }] }),
       readUsage: async () => null, readSettings: async () => settings, readRoles: async () => ({}), clock: () => 1_000,
@@ -65,10 +66,10 @@ it("notifies the change made by one look and never again, even if the notificati
     await first.tick();
     await store.update(state => ({ result: null, next: { runs: state.runs.map(entry => ({ ...entry, delivery: { state: "pending" as const },
       gitPlan: { repository: "/work/repo", source: "/work/repo", baseRef: "refs/heads/main", baseSha: sha, branch: "feat/x", cwd: "/work/tree", workspaceId: "ws" } })) } }));
-    const manager = build({ git, announce });
+    const manager = build({ git });
     await manager.tick();
     await manager.tick();
-    await build({ git, announce }).recoverAfterRestart();
+    await build({ git }).recoverAfterRestart();
     expect((await manager.list())[0]!.delivery).toMatchObject({ state: "review", prUrl: pr });
     expect(announce).toHaveBeenCalledTimes(1);
     expect(deliver).toHaveBeenCalledTimes(1);
@@ -77,5 +78,10 @@ it("notifies the change made by one look and never again, even if the notificati
     await manager.tick();
     expect(deliver).toHaveBeenCalledTimes(2);
     expect(announce).toHaveBeenCalledTimes(1);
+    await store.update(state => ({ result: null, next: { runs: state.runs.map(entry => ({ ...entry, delivery: { state: "pending" as const } })) } }));
+    await build({ git }).tick();
+    expect(announce).toHaveBeenCalledTimes(1);
+    // The run record is left as the delivery wrote it.
+    expect(JSON.stringify((await manager.list())[0]!.history)).not.toContain("notif");
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

@@ -11,7 +11,7 @@ import type { UsageSnapshot } from "../shared/usage";
 import type { AttemptJournal } from "./attempt-journal";
 import { chooseEffort, estimateComplexity } from "./effort";
 import type { ProviderExhaustion } from "./provider-exhaustion";
-import { deliveryFact, deliveryNotice } from "./delivery-notice";
+import { deliveryNotice } from "./delivery-notice";
 import type { GitDelivery } from "./git-delivery";
 import { deriveModelFacts, providerQuotas } from "./model-facts";
 import type { ModelAvailability } from "./local-availability";
@@ -169,7 +169,7 @@ export interface RunManagerDeps {
   /** Probes the servers of local models that configure a probe URL. Absent: every model's availability is unknown. */
   availability?: ModelAvailability;
   git?: GitDelivery;
-  /** Tells the person about a coordination's delivery. A failure here never changes or repeats the delivery. */
+  /** Tells the person about a coordination's delivery, without waiting for the notification. It never changes the delivery. */
   announce?(notice: NonNullable<ReturnType<typeof deliveryNotice>>): Promise<unknown>;
   /** Enables filesystem and run-record validation for coordination on the daemon. */
   verifyCoordinationContext?: boolean;
@@ -1850,22 +1850,13 @@ export class RunManager {
     await this.announceDelivery(original);
   }
 
-  /**
-   * Tells each delivery fact of a coordination once. Only a change since `before` counts, so records that predate this
-   * are never announced, and the history remembers what was told when a delivery goes back and forth.
-   */
+  /** Only a change since `before` is told, so records that predate this are never announced. */
   private async announceDelivery(before: RunRecord): Promise<void> {
-    const announce = this.deps.announce;
-    if (!announce || before.parentRunId !== null) return;
+    if (!this.deps.announce || before.parentRunId !== null) return;
     const tasks = await this.list();
     const run = tasks.find(entry => entry.id === before.id);
     const notice = run && deliveryNotice(before, run, tasks);
-    if (!notice) return;
-    const told = `notified the delivery: ${deliveryFact(run)}`.slice(0, 200);
-    const first = await this.amend(run.id, live => live.history.some(entry => entry.note === told) ? null
-      : { history: [...live.history, { at: this.clock(), kind: "progress" as const, note: told }].slice(-MAX_HISTORY) });
-    // Not awaited: this runs inside the manager's queue, and a notification with no answer must not stall other runs.
-    if (first) void announce(notice).catch(() => undefined);
+    if (notice) await this.deps.announce(notice).catch(() => undefined);
   }
 
   private async deliveryStep(original: RunRecord): Promise<void> {

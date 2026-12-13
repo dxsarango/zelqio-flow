@@ -1,8 +1,27 @@
 import type { PluginNotificationSendInput } from "@getpaseo/plugin/server";
+import { z } from "zod";
 import type { RunRecord } from "../shared/runs";
+import { VersionedStore } from "./store";
+
+const toldState = z.strictObject({ keys: z.array(z.string().max(128)) });
+
+/**
+ * Sends each notice once, when a delivery goes back and forth or the plugin restarts. Remembered apart from the run
+ * records: their bounded history is evidence for delivery decisions, and an older version ignores this file.
+ */
+export function notifyOnce(directory: string, send: (notice: PluginNotificationSendInput) => Promise<unknown>) {
+  const told = new VersionedStore({ dir: directory, name: "delivery-notices", version: 1, schema: toldState, defaults: () => ({ keys: [] }) });
+  return async (notice: PluginNotificationSendInput): Promise<void> => {
+    const key = notice.key!;
+    const first = await told.update(state => state.keys.includes(key) ? { result: false }
+      : { result: true, next: { keys: [...state.keys, key].slice(-1000) } });
+    // Not awaited: the caller runs inside the manager's queue, and a notification with no answer must not stall it.
+    if (first) void send(notice).catch(() => undefined);
+  };
+}
 
 /** The delivery fact worth telling a person about, if any. Moving between waiting states of one pull request is not news. */
-export function deliveryFact(run: RunRecord): string | undefined {
+function deliveryFact(run: RunRecord): string | undefined {
   const delivery = run.delivery;
   switch (delivery?.state) {
     case "review": case "checks": return delivery.prUrl ? "published" : undefined;
