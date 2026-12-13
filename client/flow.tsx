@@ -96,9 +96,9 @@ export function FlowScreen(props: PluginScreenProps) {
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "600" }}>{t(`flow.${section}`)}</Text>
         {section === "runs" && !coordination.open ? <Button colors={colors} label={t("coordination.title")} onPress={coordination.show} /> : null}
       </View>
-      {section === "overview" ? <OverviewScreen compact={compact} colors={colors} project={project} setProject={changeProject}
+      {section === "overview" ? <OverviewScreen hostId={props.host.id} compact={compact} colors={colors} project={project} setProject={changeProject}
         openRun={id => { setRunId(id); setSection("runs"); }} openResources={() => navigate("resources")} openAgents={() => navigate("agents")} openSettings={() => navigate("settings")}
-        openRuns={() => { setRunId(null); navigate("runs"); }} /> : null}
+        openRuns={view => { if (view) setFilters({ ...defaultRunFilters, view }); setRunId(null); navigate("runs"); }} /> : null}
       {section === "runs" ? <StartedNotice state={coordination} colors={colors} /> : null}
       {section === "runs" ? <RunsScreen host={props.host} navigation={props.navigation} colors={colors} width={width} project={project} setProject={changeProject}
         filters={filters} setFilters={setFilters} runId={runId} setRunId={setRunId}

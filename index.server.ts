@@ -42,7 +42,7 @@ import { routingPreviewRpc } from "./shared/routing-preview";
 import { modelFundingOf } from "./shared/settings";
 import { ZelqioError } from "./shared/errors";
 import { evidencePreviewRpc } from "./shared/evidence-preview";
-import { flowAvailabilityRpc, flowConnectionRpc, flowConnectRpc, flowEvidenceRpc, flowProjectsRpc, flowRunsGetRpc, flowRunsPageRpc } from "./shared/flow-snapshots";
+import { flowAvailabilityRpc, flowConnectionRpc, flowConnectRpc, flowEvidenceRpc, flowProjectsRpc, flowRunsAcknowledgeRpc, flowRunsGetRpc, flowRunsPageRpc } from "./shared/flow-snapshots";
 import { activityGetRpc } from "./shared/activity";
 import { localAvailabilityRpc } from "./shared/local-availability";
 import { localPolicyRpc } from "./shared/local-policy";
@@ -51,7 +51,9 @@ import { LocalPolicyUsage, PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { sessionStateRpc } from "./shared/session-state";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
-import { atRest, mergeReconciler, RunResolutions } from "./server/run-resolutions";
+import { atRest, mergeReconciler, RunResolutions, unrest, type RestDeps } from "./server/run-resolutions";
+import type { RunRecord } from "./shared/runs";
+import { acknowledgementReviewer, acknowledgeRun, RunAcknowledgements, withdrawForAgent } from "./server/run-acknowledgements";
 import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
@@ -96,6 +98,7 @@ export default function contribute(server: PluginServerContext) {
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
   const resolutions = new RunResolutions(directory);
+  const acknowledgements = new RunAcknowledgements(directory);
   const localPolicyUsage = new LocalPolicyUsage(directory);
   // The SDK adapter has no verified standing-policy sandbox. Leave that execution capability unavailable.
   const port = paseoAgentPort(api);
@@ -186,7 +189,7 @@ export default function contribute(server: PluginServerContext) {
   const purgeNow = async () => {
     const saved = await readSettings();
     if (!saved) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, resolutions, notices, policy: saved.retention, now: Date.now() }));
+    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, resolutions, acknowledgements, notices, policy: saved.retention, now: Date.now() }));
   };
   let lastPurge = 0;
   const purgeWhenDue = async () => {
@@ -312,11 +315,11 @@ export default function contribute(server: PluginServerContext) {
   };
   handleZelqio(server, runsPageRpc, async (input, { paseo }) => {
     await fresh(paseo);
-    return buildRunPage(await runs.list(), input, Date.now, await resolutions.read());
+    return buildRunPage(await runs.list(), input, Date.now, await resolutions.read(), await acknowledgements.read());
   });
   handleZelqio(server, runsGetRpc, async (input, { paseo }) => {
     await fresh(paseo);
-    return buildRunDetail(await runs.list(), input.id, Date.now, await resolutions.read());
+    return buildRunDetail(await runs.list(), input.id, Date.now, await resolutions.read(), await acknowledgements.read());
   });
   // Read-only and side-effect free: the composer indicator must not tick, reconcile or advance a lease just by being open.
   handleZelqio(server, sessionStateRpc, input => runs.sessionState(input.runId));
@@ -350,12 +353,23 @@ export default function contribute(server: PluginServerContext) {
     return buildLinkedSessions(agents, await readFlowRuns(), Date.now(), complete);
   });
   handleZelqio(server, flowConnectionRpc, async () => ({ connected: runtimeConnected }));
+  const rest: RestDeps = { snapshot: agentId => port.snapshot(agentId), queue: async agentId => await port.queue?.(agentId) ?? null,
+    openWork: (run, expected) => git.openWork(run, expected) };
+  const openOf = (run: RunRecord) => unrest(run, undefined, { ...rest, openWork: entry => git.heldWork(entry) });
+  // Not awaited by the hooks: it takes its turn between the manager's mutations.
+  const seenNoLonger = (agentId: string) =>
+    void runs.maintain(() => withdrawForAgent({ runs: readFlowRuns, acknowledgements }, agentId)).catch(() => undefined);
   handleZelqio(server, flowConnectRpc, async (_input, { paseo }) => {
     await fresh(paseo);
     return { connected: true as const };
   });
-  handleZelqio(server, flowRunsPageRpc, async input => buildRunPage(await readFlowRuns(), input, Date.now, await resolutions.read()));
-  handleZelqio(server, flowRunsGetRpc, async input => buildRunDetail(await readFlowRuns(), input.id, Date.now, await resolutions.read()));
+  handleZelqio(server, flowRunsPageRpc, async input => buildRunPage(await readFlowRuns(), input, Date.now, await resolutions.read(), await acknowledgements.read()));
+  handleZelqio(server, flowRunsGetRpc, async input => buildRunDetail(await readFlowRuns(), input.id, Date.now, await resolutions.read(), await acknowledgements.read()));
+  handleZelqio(server, flowRunsAcknowledgeRpc, async (input, { paseo }) => {
+    await ready(paseo);
+    await runs.maintain(() => acknowledgeRun({ runs: readFlowRuns, acknowledgements, open: openOf, clock: Date.now }, input));
+    return { acknowledged: true as const };
+  });
   handleZelqio(server, powerStateRpc, async (_input, { paseo }) => {
     await ready(paseo);
     return powerView();
@@ -502,11 +516,13 @@ export default function contribute(server: PluginServerContext) {
   const removeHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
     await ready(paseo);
     await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined);
+    seenNoLonger(agent.id);
   });
   // The time a request waits for a person is recorded so it can be told apart from the time the agent worked.
   const removePermissionBefore = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     await ready(paseo);
     runs.permissionRequested(agent.id, request.id, request.name);
+    seenNoLonger(agent.id);
   });
   const removePermissionAfter = server.addHook("agent.permission.after", async ({ agent, requestId, resolution }, { paseo }) => {
     await ready(paseo);
@@ -520,12 +536,13 @@ export default function contribute(server: PluginServerContext) {
       const saved = await readSettings();
       return saved ? git.observeMerged(run, settingsForRun(saved, run)) : null;
     },
-    quiet: (run, found) => atRest(run, found, { snapshot: agentId => port.snapshot(agentId),
-      queue: async agentId => await port.queue?.(agentId) ?? null, openWork: (entry, sha) => git.openWork(entry, sha) }),
+    quiet: (run, found) => atRest(run, found, rest),
   });
+  const reviewMarks = acknowledgementReviewer({ runs: readFlowRuns, acknowledgements, open: openOf, exclusive: work => runs.maintain(work), clock: Date.now });
   const timer = setInterval(() => {
     // Without a connection no agent can be read, and every recorded merge would be withdrawn for nothing.
     if (latest) void reconcileMerges().catch(() => undefined);
+    if (latest) void reviewMarks().catch(() => undefined);
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
   }, TICK_MS);
   timer.unref?.();

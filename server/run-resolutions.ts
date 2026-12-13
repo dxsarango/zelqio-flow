@@ -52,25 +52,33 @@ function unsettled(run: RunRecord, known: ReadonlyMap<string, Resolution>): bool
     delivery.nextAt === undefined && known.get(run.id)?.publishedSha !== delivery.sha;
 }
 
-/**
- * Whether nothing of the run can still change: no open work in Git, no message waiting in the agent's queue (a stopped
- * turn keeps them held) and no agent that works, waits or asks for permission. What cannot be read is not at rest.
- * The agent is read last, so what started during the Git inspection is seen.
- */
-export async function atRest(run: RunRecord, found: MergedPull, deps: {
+export interface RestDeps {
   snapshot(agentId: string): Promise<{ status: string; waiting?: boolean; pendingPermissions: number } | null>;
   queue(agentId: string): Promise<{ depth: number } | null>;
-  openWork(run: RunRecord, expected: string): Promise<unknown>;
-}): Promise<boolean> {
-  if (await deps.openWork(run, found.publishedSha)) return false;
-  if (!run.current) return true;
-  const queued = await deps.queue(run.current.agentId);
-  if (queued?.depth) return false;
-  const agent = await deps.snapshot(run.current.agentId);
-  if (agent && (agent.status === "running" || agent.status === "initializing" || agent.waiting || agent.pendingPermissions)) return false;
-  // A removed agent has no queue to read.
-  return !agent || !!queued;
+  openWork(run: RunRecord, expected?: string): Promise<"operation_pending" | "unpublished_work" | null>;
 }
+
+export type Unrest = "operation_pending" | "unpublished_work" | "agent_active";
+
+/**
+ * What can still change of a run: open work in Git, a message waiting in the agent's queue (a stopped turn keeps them
+ * held) or an agent that works, waits or asks for permission. What cannot be read is not at rest. The agent is read
+ * last, so what started during the Git inspection is seen.
+ */
+export async function unrest(run: RunRecord, expected: string | undefined, deps: RestDeps): Promise<Unrest | null> {
+  const open = await deps.openWork(run, expected);
+  if (open) return open;
+  if (!run.current) return null;
+  const queued = await deps.queue(run.current.agentId);
+  if (queued?.depth) return "agent_active";
+  const agent = await deps.snapshot(run.current.agentId);
+  // A removed agent has no queue to read.
+  if (!agent) return null;
+  return !queued || agent.status === "running" || agent.status === "initializing" || agent.waiting || agent.pendingPermissions
+    ? "agent_active" : null;
+}
+
+export const atRest = async (run: RunRecord, found: MergedPull, deps: RestDeps) => !await unrest(run, found.publishedSha, deps);
 
 export interface ReconcileDeps {
   runs(): Promise<readonly RunRecord[]>;

@@ -311,7 +311,8 @@ export class GitDelivery {
   /** Runs Git with a private index so the checkout's own staging area is never touched. */
   private gitIndex(cwd: string, index: string, ...args: string[]) {
     return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
-      "-c", "core.fsmonitor=false", ...args], cwd, { GIT_INDEX_FILE: index });
+      // A split index would leave a shared file in the repository after the private one is removed.
+      "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", ...args], cwd, { GIT_INDEX_FILE: index });
   }
 
   private async api<T>(cwd: string, schema: z.ZodType<T>, route: string, ...args: string[]): Promise<T> {
@@ -740,15 +741,64 @@ export class GitDelivery {
   }
 
   /**
-   * Read-only and without any transport: what of the run is still open in Git. A pending operation, or work beyond
-   * `expected` that exists only in its checkout or branch.
+   * Whether the checkout of an adopted agent, which is not the one the delivery publishes from, holds anything that neither
+   * the baseline nor the expected commit has: files that differ from the expected commit, entries staged with other content,
+   * or commits, however they are dated. A fetched remote ref proves nothing here: its branch may be gone from the remote.
+   * What cannot be read counts. The working files are compared through a private index; no object is written.
    */
-  async openWork(run: RunRecord, expected: string): Promise<"operation_pending" | "unpublished_work" | null> {
+  private async adoptedWork(run: RunRecord, expected: string): Promise<boolean> {
+    const baseline = run.adopted!;
+    try {
+      const tree = await this.checkout(run.cwd, true);
+      if (tree.repository !== baseline.repository || tree.operation) return true;
+      if (tree.tracked.length || tree.untracked.length) {
+        // The real index can hold content that the files no longer show.
+        const staged = async (against: string) => nul(await this.gitLocal(tree.cwd, "diff-index", "--cached", "--no-renames",
+          "--ignore-submodules=none", "--name-only", "-z", against, "--"));
+        const unexpected = new Set(await staged(expected));
+        if ((await staged(tree.head)).some(path => unexpected.has(path))) return true;
+        const index = join(tree.gitDir, "zelqio-" + run.id + ".open-index");
+        try {
+          await this.gitIndex(tree.cwd, index, "read-tree", expected);
+          await this.gitIndex(tree.cwd, index, "update-index", "-q", "--refresh").catch(error => { if (!errorCode(error, 1)) throw error; });
+          if (nul(await this.gitIndex(tree.cwd, index, "--no-optional-locks", "diff-files", "--ignore-submodules=none",
+              "--name-only", "-z")).length ||
+              nul(await this.gitIndex(tree.cwd, index, "ls-files", "-z", "--others", "--exclude-standard")).length) return true;
+        } finally {
+          await rm(index, { force: true });
+        }
+      }
+      return !!(await this.gitLocal(tree.cwd, "rev-list", "-n", "1", "HEAD", "--not", baseline.head, expected)).trim();
+    } catch {
+      return true;
+    }
+  }
+
+  /** A published or merged run expects its commit; any other, the one it started from. */
+  private expectedCommit(run: RunRecord): string | undefined {
+    const delivery = run.delivery;
+    return delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state))
+      ? delivery.sha : run.gitPlan?.baseSha ?? run.adopted?.head;
+  }
+
+  /** openWork, and also the checkout of an adopted agent: what a person asks to stop seeing must hold nothing in either. */
+  async heldWork(run: RunRecord): Promise<"operation_pending" | "unpublished_work" | null> {
+    const open = await this.openWork(run);
+    if (open || !run.adopted) return open;
+    return await this.adoptedWork(run, this.expectedCommit(run)!) ? "unpublished_work" : null;
+  }
+
+  /**
+   * Without any transport and changing nothing of the run: what of it is still open in Git. A pending operation, or work
+   * beyond the expected commit that exists only in its delivery checkout or branch.
+   */
+  async openWork(run: RunRecord, expected?: string): Promise<"operation_pending" | "unpublished_work" | null> {
     if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) {
       return "operation_pending";
     }
     const plan = run.gitPlan;
     if (!plan) return null;
+    const head = expected ?? this.expectedCommit(run)!;
     // Only the planned checkout may hold the branch: any other holds it because it was moved, or is another copy, and what
     // is in it cannot be told from the branch. A retired checkout leaves no registration.
     const real = (path: string) => realpath(path).catch(() => path);
@@ -764,11 +814,11 @@ export class GitDelivery {
     if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
       // A directory that cannot be proven to be the clean checkout counts as open.
       const work = await this.managed(plan, true).catch(() => null);
-      return !work || work.head !== expected || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
+      return !work || work.head !== head || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
     }
     if (held) return "unpublished_work";
     const tip = (await this.gitLocal(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
-    return tip && tip !== expected ? "unpublished_work" : null;
+    return tip && tip !== head ? "unpublished_work" : null;
   }
 
   /**

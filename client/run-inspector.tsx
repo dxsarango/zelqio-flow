@@ -1,8 +1,8 @@
-import { flowEvidenceRpc as evidencePreviewRpc, flowRunsGetRpc as runsGetRpc } from "../shared/flow-snapshots";
+import { flowEvidenceRpc as evidencePreviewRpc, flowRunsAcknowledgeRpc, flowRunsGetRpc as runsGetRpc } from "../shared/flow-snapshots";
 
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Linking, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
@@ -13,7 +13,7 @@ import { isRootCoordinator } from "./runs-view";
 import { dateFormatter } from "./format";
 import { Button, Dot, Line, Panel, Tabs, Tag, toneColor, type Colors } from "./flow-ui";
 import { statusTone } from "./agent-topology";
-import { attentionMessage, needsAttention } from "./run-attention";
+import { attentionMessage, awaitingManualMerge, classifyRun } from "./run-attention";
 import { messages } from "./translations";
 import { agentOutcomeStatusKey, splitInspectorEvidence } from "./run-inspector-view";
 
@@ -46,7 +46,8 @@ function DeliveryPane({ run, colors }: { run: RunDetailData; colors: Colors }) {
   const checks = run.delivery?.fix?.checks;
   const state = run.delivery?.state;
   const known = ["pending", "no_changes", "local", "remote_denied", "review", "checks", "merged", "direct", "integrated", "blocked", "unmanaged", "manual"] as const;
-  const label = state && (known as readonly string[]).includes(state) ? t(`runs.git.${state as typeof known[number]}`) : state;
+  const label = awaitingManualMerge(run) ? t("runInspector.awaitingManualMerge")
+    : state && (known as readonly string[]).includes(state) ? t(`runs.git.${state as typeof known[number]}`) : state;
   const safeUrl = url && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(url) ? url : null;
   return <>
     {!run.delivery && !run.git ? <Line colors={colors} muted>{t("runList.noDelivery")}</Line> : null}
@@ -128,6 +129,13 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
   // A reading that failed to refresh, or of another attempt than the one shown, says nothing about its authority.
   const authority = session.isError || !session.data || session.data.epoch !== run?.attempts ? null : session.data.authority;
   const dates = dateFormatter(locale, "short");
+  const client = useQueryClient();
+  const mark = useRpc(flowRunsAcknowledgeRpc);
+  const acknowledge = useMutation({
+    mutationFn: async (incident: string) => unwrapResult(await mark({ id, incident })),
+    // Also after a refusal: the run may have changed since it was read.
+    onSettled: () => Promise.all([query.refetch(), client.invalidateQueries({ queryKey: ["zelqio.flow.run-activity"] })]),
+  });
   const aside = close ? <Button colors={colors} label={t("runList.back")} onPress={close} /> : null;
   if (query.isPending) return <Panel colors={colors} title={id} aside={aside}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;
   if (!run) return <Panel colors={colors} title={id} aside={aside}>
@@ -142,7 +150,7 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
     </View> : null;
   const name = run.title || `${run.role} · ${run.id.slice(0, 8)}`;
   const open = run.status === "running" || run.status === "waiting_quota" || run.status === "queued";
-  const attention = needsAttention(run);
+  const attention = classifyRun(run).attention;
   const why: string[] = [];
   if (run.status === "failed") why.push(run.error?.text ?? t("runList.failedNoReason"));
   if (run.status === "waiting_quota") why.push(run.resumeAt ? t("runs.waitingUntil", { at: dates.format(new Date(run.resumeAt)) }) : t("runList.waitingNoTime"));
@@ -173,9 +181,15 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
     </View>
     {pane === "result" ? <>
       {why.length ? <View style={{ margin: 12, padding: 10, borderWidth: 1, borderColor: run.status === "failed" ? colors.statusDanger : colors.statusWarning, borderRadius: 6, gap: 4 }}>
-        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(open && !attention ? "runList.why.waiting" : "runList.why.title")}</Text>
+        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(run.acknowledgement ? "runList.why.seen" : open && !attention ? "runList.why.waiting" : "runList.why.title")}</Text>
         {why.map((line, index) => <Text key={index} selectable style={{ color: colors.foreground, fontSize: 12 }}>{line}</Text>)}
       </View> : null}
+      {attention && run.acknowledgeable ? <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
+        <Button colors={colors} label={t("runInspector.acknowledge")} disabled={acknowledge.isPending} onPress={() => acknowledge.mutate(run.acknowledgeable!)} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("runInspector.acknowledgeHint")}</Text>
+        {acknowledge.error ? <Text accessibilityLiveRegion="polite" selectable style={{ color: colors.statusWarning, fontSize: 12 }}>{acknowledge.error.message}</Text> : null}
+      </View> : null}
+      {run.acknowledgement ? <Line colors={colors} muted>{t("runInspector.acknowledged", { at: dates.format(new Date(run.acknowledgement.at)) })}</Line> : null}
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingTop: 8 }}>{t("runList.request")}</Text>
       <Text selectable style={{ color: colors.foreground, fontSize: 12, paddingHorizontal: 12, paddingBottom: 6 }}>{run.prompt.text}{run.prompt.truncated ? " …" : ""}</Text>
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingTop: 6 }}>{t("runInspector.result")}</Text>

@@ -17,6 +17,12 @@ export const flowAvailabilityRpc = {
   input: z.strictObject({ provider: z.string().min(1).max(200) }),
 };
 
+/** The person's own mark that they saw an incident. Only the interface calls it: no agent tool does. */
+export const flowRunsAcknowledgeRpc = defineZelqioRpc({
+  name: "flow.runs.acknowledge",
+  input: z.strictObject({ id: z.string().min(1).max(200), incident: z.string().min(1).max(64) }),
+  data: z.strictObject({ acknowledged: z.literal(true) }),
+});
 export const flowRunsPageRpc = { ...runsPageRpc, name: "zelqio.flow.runs.page" };
 export const flowRunsGetRpc = { ...runsGetRpc, name: "zelqio.flow.runs.get" };
 export const flowEvidenceRpc = { ...evidencePreviewRpc, name: "zelqio.flow.evidence" };

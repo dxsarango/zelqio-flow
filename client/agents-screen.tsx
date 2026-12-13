@@ -1,22 +1,24 @@
 import { activityGetRpc } from "../shared/activity";
-import { flowProjectsRpc as projectsListRpc, flowRunsPageRpc as runsPageRpc } from "../shared/flow-snapshots";
+import { flowProjectsRpc as projectsListRpc } from "../shared/flow-snapshots";
 import { useRpc, useTranslation, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsRow, SettingsSection, SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
 import { dateFormatter } from "./format";
+import { Line, Tabs } from "./flow-ui";
 import { LinkedSessionsPanel } from "./linked-sessions-panel";
 import {
   fitNodeWidth, graphColumns, layoutFor, layoutGraph, pathSegments, relationsOf, statusTone, treeRows,
   type Tone, type Topology, type TopologyNode, type TreeRow,
 } from "./agent-topology";
 import {
-  agentFilters, coordinationOf, displayName, focusTopology, isExpanded, pageOfCoordinations, projectViews, summaryTopology, visibleCoordinations,
-  type AgentFilter,
+  coordinationOf, displayName, focusTopology, isExpanded, pageOfCoordinations, projectViews, summaryTopology, visibleCoordinations,
 } from "./agents-view";
+import { runViews, type RunView } from "./run-attention";
 import { messages } from "./translations";
+import { useRunActivity } from "./use-run-activity";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 type Props = Pick<PluginScreenProps, "host" | "navigation"> & { project: string | null; setProject(value: string | null): void; colors: Colors; openRun(id: string): void };
@@ -66,7 +68,6 @@ function Field({ label, value, colors }: { label: string; value: string; colors:
 
 export function AgentsScreen({ project, setProject, host, navigation, colors, openRun }: Props) {
   const { t, locale } = useTranslation(messages);
-  const read = useRpc(runsPageRpc);
   const readActivity = useRpc(activityGetRpc);
   const readProjects = useRpc(projectsListRpc);
   const window = useWindowDimensions();
@@ -77,19 +78,12 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   const [tab, setTab] = useState<Tab>("summary");
   const [graph, setGraph] = useState(false);
   const [graphMode, setGraphMode] = useState<"focus" | "summary">("focus");
-  const [filter, setFilter] = useState<AgentFilter>("active");
+  const [filter, setFilter] = useState<RunView>("active");
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(0);
   // Older runs load page by page with the existing cursor; nothing here changes what is retained.
-  const query = useInfiniteQuery({
-    queryKey: ["zelqio.flow.agents", host.id, project],
-    queryFn: async ({ pageParam }) => unwrapResult(await read({ limit: 100, ...(pageParam ? { cursor: pageParam } : {}), ...(project ? { projectKey: project } : {}) })),
-    initialPageParam: "",
-    getNextPageParam: last => last.nextCursor ?? undefined,
-    refetchInterval: 15_000,
-    retry: false,
-  });
+  const { query, runs, counts, first } = useRunActivity(host.id, project);
   // Activity is complementary: when it is unavailable the view keeps the recorded data and says so.
   const activity = useQuery({
     queryKey: ["zelqio.flow.agents.activity", host.id],
@@ -98,22 +92,17 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
     retry: false,
   });
   const projects = useQuery({ queryKey: ["zelqio.flow.projects"], queryFn: async () => unwrapResult(await readProjects({})), retry: false });
-  const runs = useMemo(() => query.data?.pages.flatMap(page => page.items) ?? [], [query.data]);
-  const snapshotAt = query.data?.pages[0]?.generatedAt;
-  const views = useMemo(() => projectViews(runs, activity.data, snapshotAt), [runs, activity.data, snapshotAt]);
+  const views = useMemo(() => projectViews(runs, activity.data), [runs, activity.data]);
   if (query.isPending) return <SettingsSection title=""><SettingsRow label={t("state.loading")} /></SettingsSection>;
   if (query.isError && !query.data) return <SettingsSection title=""><SettingsAction label={t("runs.unavailable")} actionLabel={t("resources.retry")} onPress={() => void query.refetch()} /></SettingsSection>;
-  if (!query.data) return null;
-  const first = query.data.pages[0]!;
-  const now = first.generatedAt;
+  if (!first) return null;
   const dates = dateFormatter(locale, "short");
   const known = projects.data?.projects ?? [];
   const choices = [{ value: "", label: t("flow.all") }, ...known.map(item => ({ value: item.key, label: item.name || item.key }))];
   if (project && !known.some(item => item.key === project)) choices.push({ value: project, label: project });
   const projectName = (key: string | null) => known.find(item => item.key === key)?.name || key?.split("/").filter(Boolean).at(-1) || t("agentScreen.unknownProject");
-  const visible = views.map(view => ({ view, list: visibleCoordinations(view, filter, search, now) }));
+  const visible = views.map(view => ({ view, list: visibleCoordinations(view, filter, search) }));
   const shownCount = visible.reduce((sum, entry) => sum + entry.list.length, 0);
-  const recentCount = views.reduce((sum, view) => sum + visibleCoordinations(view, "recent", "", now).length, 0);
   const found = coordinationOf(views, selected);
   const node = found ? found.view.topology.nodes.get(selected!) ?? null : null;
   const mode = width ? layoutFor(width) : "intermediate";
@@ -130,8 +119,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   const flags = (item: TopologyNode): Array<{ text: string; tone: Tone }> => {
     const out: Array<{ text: string; tone: Tone }> = [];
     if (item.stalled) out.push({ text: t("agentScreen.flag.stalled"), tone: "waiting" });
-    if (item.attention) out.push({ text: t("agentScreen.flag.attention"), tone: "danger" });
-    if (item.past) out.push({ text: t("agentScreen.flag.past"), tone: "neutral" });
+    if (item.classification.attention) out.push({ text: t("agentScreen.flag.attention"), tone: "danger" });
     if (item.attempts > 1) out.push({ text: t("agentScreen.flag.retried"), tone: "neutral" });
     if (item.parentMissing) out.push({ text: t("agentScreen.parentUnavailable"), tone: "neutral" });
     return out;
@@ -237,7 +225,6 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
     const rank = new Map(list.slice(0, limit).map((item, index) => [item.root.id, index]));
     const rows = hidden ? [] : treeRows(view.topology, item => isExpanded(view.topology, item, chosen))
       .filter(row => rank.has(row.root)).sort((a, b) => rank.get(a.root)! - rank.get(b.root)!);
-    const live = list.filter(item => item.live).length;
     return (
       <View key={id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: "hidden", backgroundColor: colors.surface0 }}>
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: !hidden }} accessibilityLabel={t(hidden ? "agentScreen.expand" : "agentScreen.collapse", { name: projectName(view.key) })}
@@ -245,7 +232,7 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
           style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: colors.surface1, borderBottomWidth: hidden ? 0 : 1, borderColor: colors.border }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{hidden ? "▸" : "▾"}</Text>
           <Text accessibilityRole="header" numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flex: 1 }}>{projectName(view.key)}</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{[t("agentScreen.coordinations", { count: list.length }), t("agentScreen.liveCount", { count: live })].join(" · ")}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("agentScreen.coordinations", { count: list.length })}</Text>
         </Pressable>
         {!hidden ? <View style={{ paddingVertical: 2 }}>{rows.map(treeRow)}</View> : null}
         {!hidden && list.length > limit ? <View style={{ padding: 8, flexDirection: "row" }}>
@@ -259,17 +246,14 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
   // A selection outside the current filter does not narrow the summary to an empty project.
   const summaryEntry = visible.find(entry => entry.view === focusView && entry.list.length) ?? visible.find(entry => entry.list.length);
   const graphTopology = graphMode === "summary"
-    ? summaryTopology(runs, summaryEntry?.list ?? [], activity.data, now)
-    : focus ? focusTopology(runs, focus, activity.data, now) : null;
+    ? summaryTopology(runs, summaryEntry?.list ?? [], activity.data)
+    : focus ? focusTopology(runs, focus, activity.data) : null;
   const empty = shownCount === 0 ? (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderStyle: "dashed", borderRadius: 8, padding: 16, gap: 8 }}>
       <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
-        {search.trim() ? t("agentScreen.noMatch") : !runs.length ? t("agentScreen.empty") : filter === "active" ? t("agentScreen.noActive") : t("agentScreen.noMatch")}</Text>
+        {search.trim() ? t("agentScreen.noMatch") : !runs.length ? t("agentScreen.empty") : t(`runList.emptyView.${filter}`)}</Text>
       {!search.trim() && !runs.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("runs.empty")}</Text> : null}
-      {filter === "active" && !search.trim() && runs.length ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("agentScreen.noActiveHint", { count: recentCount })}</Text> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {filter !== "recent" && recentCount ? <Button colors={colors} label={t("agentScreen.showRecent")} onPress={() => setFilter("recent")} /> : null}
-        {filter !== "all" && runs.length ? <Button colors={colors} label={t("agentScreen.showAll")} onPress={() => setFilter("all")} /> : null}
         {search.trim() ? <Button colors={colors} label={t("agentScreen.clearSearch")} onPress={() => setSearch("")} /> : null}
       </View>
     </View>
@@ -294,8 +278,9 @@ export function AgentsScreen({ project, setProject, host, navigation, colors, op
     </View>
   );
   const filterTabs = (
-    <View accessibilityRole="tablist" style={{ flexDirection: "row" }}>
-      {agentFilters.map(item => tabButton(t(`agentScreen.filter.${item}`), filter === item, () => setFilter(item)))}
+    <View>
+      <Tabs<RunView> items={runViews} value={filter} colors={colors} label={item => `${t(`runList.view.${item}`)} (${counts[item]})`} onChange={view => setFilter(view)} />
+      <Line colors={colors} muted>{t("runList.countHint")}</Line>
     </View>
   );
   return (
@@ -405,7 +390,7 @@ function Graph({ topology, colors, selected, select, label }: {
             const node = topology.nodes.get(item.id)!;
             const active = selected === item.id;
             const tone = toneColor(colors, statusTone(node.status));
-            const warn = node.attention || node.stalled;
+            const warn = node.classification.attention;
             return (
               <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${label(node)}, ${t(`runs.status.${node.status}`)}`} accessibilityState={{ selected: active }}
                 onPress={() => select(item.id)} style={{

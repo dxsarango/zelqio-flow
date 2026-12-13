@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { attentionClass, needsAttention } from "../client/run-attention";
+import { classifyRun } from "../client/run-attention";
 import { AttemptJournal } from "../server/attempt-journal";
 import { deleteLocalState, purgeFinished } from "../server/retention";
 import { atRest, mergeReconciler, RunResolutions } from "../server/run-resolutions";
@@ -85,7 +85,7 @@ it("records nothing when the delivery changed while it was being read or the run
 
   const working = run("working", { current: { agentId: "agent-1", provider: "p", model: "m", startedAt: 1 } });
   const idle = { status: "idle", pendingPermissions: 0 };
-  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: string | null = null,
+  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: "unpublished_work" | null = null,
     queued: { depth: number } | null = { depth: 0 }) =>
     atRest(working, found, { snapshot: async () => agent, queue: async () => queued, openWork: async () => open });
   expect(await at(idle)).toBe(true);
@@ -103,18 +103,17 @@ it("shows the resolution beside the recorded delivery and no longer asks for att
   const entry = run("blocked", { reviews: [{ sha, reviewerRunId: "rev", verdict: "approved", independent: true, at: 1 }] });
   const resolutions = new Map([["blocked", { ...found, run: "blocked", at: 2 }]]);
   const before = buildRunPage([entry], {}, () => 3).items[0]!;
-  expect(needsAttention(before)).toBe(true);
+  expect(classifyRun(before).attention).toBe(true);
   const after = buildRunPage([entry], {}, () => 3, resolutions).items[0]!;
   expect(after.delivery).toMatchObject({ state: "blocked", reason: "pull_request_changed", sha });
   expect(after.resolution).toEqual({ ...found, at: 2, reviewedSha: sha });
-  expect(needsAttention(after)).toBe(false);
-  expect(attentionClass(after, 3)).toBeNull();
+  expect(classifyRun(after)).toEqual({ active: false, attention: false, history: true });
   expect((runsGetRpc.output.parse({ ok: true, data: buildRunDetail([entry], "blocked", () => 3, resolutions) }) as { data: { resolution?: MergedPull | null } }).data.resolution?.mergeSha).toBe(found.mergeSha);
   // Another candidate of the same run is another delivery, and other reasons for attention stay.
   const moved = run("blocked", { delivery: { state: "blocked", sha: "d".repeat(40), prUrl } });
   expect(buildRunPage([moved], {}, () => 3, resolutions).items[0]!.resolution).toBeUndefined();
   const review = run("blocked", { outcome: { state: "needs_review", notes: ["A delegated task failed."] } });
-  expect(needsAttention(buildRunPage([review], {}, () => 3, resolutions).items[0]!)).toBe(true);
+  expect(classifyRun(buildRunPage([review], {}, () => 3, resolutions).items[0]!).attention).toBe(true);
 });
 
 it("is forgotten with the retention of its run and with the local data", async () => {

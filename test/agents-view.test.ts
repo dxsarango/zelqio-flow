@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { treeRows } from "../client/agent-topology";
 import {
-  coordinationOf, displayName, focusTopology, isExpanded, projectViews, recentWindowMs, summaryLimit, summaryTopology, visibleCoordinations,
+  coordinationOf, displayName, focusTopology, isExpanded, projectViews, summaryLimit, summaryTopology, visibleCoordinations,
 } from "../client/agents-view";
 import type { ActivityData } from "../shared/activity";
 import type { RunSummary } from "../shared/run-views";
@@ -34,12 +34,6 @@ function large(): RunSummary[] {
 }
 
 describe("Agents v1.1 view", () => {
-  it("keeps an earlier unresolved failure in the default Active filter", () => {
-    const views = projectViews([run("old", { status: "failed", attention: true, updatedAt: now - 8 * day })], undefined, now);
-    expect(views[0]!.coordinations[0]!).toMatchObject({ attention: false, past: true });
-    expect(visibleCoordinations(views[0]!, "active", "", now)).toHaveLength(1);
-  });
-
   it("groups runs by project and coordination, most recent first, keeping every run once", () => {
     const views = projectViews(large(), undefined);
     expect(views.map(view => view.key)).toEqual(["/repo/a", "/repo/b"]);
@@ -48,15 +42,13 @@ describe("Agents v1.1 view", () => {
     expect(views[0].coordinations.find(item => item.root.id === "root-1")?.ids).toEqual(["root-1", "plan-1", "build-1", "review-1"]);
   });
 
-  it("filters by Active, Recent and All, and searches any run of a coordination", () => {
+  it("filters active work and searches any run of a history coordination", () => {
     const [a] = projectViews(large(), undefined);
-    expect(visibleCoordinations(a, "active", "", now).map(item => item.root.id)).toEqual(["live"]);
-    const recent = visibleCoordinations(a, "recent", "", now);
-    expect(recent.every(item => item.updatedAt >= now - recentWindowMs)).toBe(true);
-    expect(recent.length).toBeLessThan(a.coordinations.length);
-    expect(visibleCoordinations(a, "all", "", now)).toHaveLength(a.coordinations.length);
-    expect(visibleCoordinations(a, "all", "BUILD-77", now).map(item => item.root.id)).toEqual(["root-77"]);
-    expect(visibleCoordinations(a, "active", "build-77", now)).toEqual([]);
+    expect(visibleCoordinations(a, "active", "").map(item => item.root.id)).toEqual(["live"]);
+    expect(visibleCoordinations(a, "history", "")).toHaveLength(a.coordinations.length - 1);
+    expect(visibleCoordinations(a, "attention", "")).toEqual([]);
+    expect(visibleCoordinations(a, "history", "BUILD-77").map(item => item.root.id)).toEqual(["root-77"]);
+    expect(visibleCoordinations(a, "active", "build-77")).toEqual([]);
   });
 
   it("keeps history collapsed by default and opens live work; a toggle wins", () => {
