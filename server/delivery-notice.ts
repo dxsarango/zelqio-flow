@@ -3,28 +3,59 @@ import { z } from "zod";
 import type { RunRecord } from "../shared/runs";
 import { VersionedStore } from "./store";
 
-const toldState = z.strictObject({ keys: z.array(z.string().max(128)) });
+/** One thing to tell about a run's delivery: `fact` is what makes it new, `input` is what Paseo receives. */
+export interface DeliveryNotice {
+  run: string;
+  fact: string;
+  input: PluginNotificationSendInput;
+}
+
+const toldState = z.strictObject({ told: z.array(z.strictObject({ run: z.string().min(1), fact: z.string().max(300) })) });
+/** Bounds one run's memory. It never pushes out what was told about another run. */
+const PER_RUN = 50;
 
 /**
- * Sends each notice once, when a delivery goes back and forth or the plugin restarts. Remembered apart from the run
- * records: their bounded history is evidence for delivery decisions, and an older version ignores this file.
+ * Sends each notice once per run: when a delivery goes back and forth, after a restart or a plugin reload. Remembered
+ * apart from the run records, whose bounded history is evidence for delivery decisions; an older version ignores the
+ * file. It is forgotten with its run (retention) and with the local data.
  */
-export function notifyOnce(directory: string, send: (notice: PluginNotificationSendInput) => Promise<unknown>) {
-  const told = new VersionedStore({ dir: directory, name: "delivery-notices", version: 1, schema: toldState, defaults: () => ({ keys: [] }) });
-  return async (notice: PluginNotificationSendInput): Promise<void> => {
-    const key = notice.key!;
-    const first = await told.update(state => state.keys.includes(key) ? { result: false }
-      : { result: true, next: { keys: [...state.keys, key].slice(-1000) } });
+export class DeliveryNotices {
+  private readonly store;
+  constructor(directory: string, private readonly send: (notice: PluginNotificationSendInput) => Promise<unknown>) {
+    this.store = new VersionedStore({ dir: directory, name: "delivery-notices", version: 1, schema: toldState, defaults: () => ({ told: [] }) });
+  }
+
+  /** At most once: the fact is stored before sending, so a lost notification is not repeated. */
+  announce = async ({ run, fact, input }: DeliveryNotice): Promise<void> => {
+    const first = await this.store.update(state => {
+      if (state.told.some(entry => entry.run === run && entry.fact === fact)) return { result: false };
+      const mine = [...state.told.filter(entry => entry.run === run), { run, fact }].slice(-PER_RUN);
+      return { result: true, next: { told: [...state.told.filter(entry => entry.run !== run), ...mine] } };
+    });
     // Not awaited: the caller runs inside the manager's queue, and a notification with no answer must not stall it.
-    if (first) void send(notice).catch(() => undefined);
+    if (first) void this.send(input).catch(() => undefined);
   };
+
+  /** Drops what was told about runs that no longer exist, from the file and from its previous copy. */
+  async forget(alive: (run: string) => boolean): Promise<void> {
+    await this.store.update(state => {
+      const told = state.told.filter(entry => alive(entry.run));
+      return told.length === state.told.length ? { result: null } : { result: null, next: { told } };
+    });
+    await this.store.refreshBackup((backup, current) => {
+      const runs = new Set(current.told.map(entry => entry.run));
+      return backup.told.some(entry => !runs.has(entry.run));
+    });
+  }
 }
 
 /** The delivery fact worth telling a person about, if any. Moving between waiting states of one pull request is not news. */
 function deliveryFact(run: RunRecord): string | undefined {
   const delivery = run.delivery;
   switch (delivery?.state) {
-    case "review": case "checks": return delivery.prUrl ? "published" : undefined;
+    // Publication, and CI that failed on it. A later commit on the same pull request is a new publication.
+    case "review": case "checks":
+      return delivery.prUrl ? `${delivery.reason === "checks_failed" ? "checks_failed" : "published"}:${delivery.sha ?? ""}` : undefined;
     case "merged": case "direct": case "local": case "manual": case "remote_denied": return delivery.state;
     // A block that will be looked at again (a failed read, an unconfirmed outcome) is not yet news.
     case "blocked": return delivery.nextAt === undefined ? `blocked:${delivery.reason ?? ""}` : undefined;
@@ -34,7 +65,7 @@ function deliveryFact(run: RunRecord): string | undefined {
 
 // The daemon does not know the language of the device that receives this, so the title carries both.
 const TITLES: Record<string, [string, string]> = {
-  published: ["published", "publicada"], merged: ["merged", "fusionada"], direct: ["Delivered to the branch", "Entregado en la rama"],
+  published: ["published", "publicada"], checks_failed: ["checks failed", "checks fallidos"], merged: ["merged", "fusionada"], direct: ["Delivered to the branch", "Entregado en la rama"],
   local: ["Local commit ready", "Commit local listo"], manual: ["Delivery needs you", "La entrega te necesita"],
   remote_denied: ["Remote delivery not authorized", "Entrega remota no autorizada"], blocked: ["Delivery blocked", "Entrega bloqueada"],
 };
@@ -43,14 +74,14 @@ const TITLES: Record<string, [string, string]> = {
  * The notification for a delivery that just changed, built only from persisted delivery data. It carries no request text:
  * a push notification leaves the machine. Sending it never touches the delivery, and nothing is sent to the model.
  */
-export function deliveryNotice(before: RunRecord, run: RunRecord, tasks: readonly RunRecord[]): PluginNotificationSendInput | null {
+export function deliveryNotice(before: RunRecord, run: RunRecord, tasks: readonly RunRecord[]): DeliveryNotice | null {
   const now = deliveryFact(run);
   if (!now || now === deliveryFact(before) || !run.delivery) return null;
   const { sha, prUrl, reason } = run.delivery;
   const kind = now.split(":", 1)[0]!;
   const [en, es] = TITLES[kind]!;
   const pull = prUrl?.match(/\/pull\/(\d+)$/)?.[1];
-  const title = kind === "published" || kind === "merged" ? `PR${pull ? ` #${pull}` : ""} ${en} · ${es}` : `${en} · ${es}`;
+  const title = kind === "published" || kind === "merged" || kind === "checks_failed" ? `PR${pull ? ` #${pull}` : ""} ${en} · ${es}` : `${en} · ${es}`;
   const review = run.reviews?.filter(entry => entry.independent && entry.sha === sha).at(-1)?.verdict;
   const qa = tasks.filter(task => task.parentRunId === run.id && task.capability === "test");
   const body = [
@@ -58,11 +89,17 @@ export function deliveryNotice(before: RunRecord, run: RunRecord, tasks: readonl
     review === "approved" ? "review ✓" : review === "changes_requested" ? "review ✗" : undefined,
     // A finished test task is not a passed one: only its failure or completion is known here.
     qa.some(task => task.status === "failed") ? "QA ✗" : qa.some(task => task.status === "delivered") ? "QA finished · terminado" : undefined,
+    // Waiting for checks says nothing about their result, so only the waiting is stated.
+    run.delivery.state === "checks" ? "CI pending · pendiente" : undefined,
     reason,
   ].filter(Boolean).join(" · ");
   return {
-    title, body: body || "Zelqio Flow", // Paseo refuses keys over 128 characters; the fact goes first so that truncating never merges two of them.
-    key: `zelqio:${now}:${run.id}`.slice(0, 128),
-    open: run.current ? { type: "agent", agentId: run.current.agentId } : { type: "screen", screenId: "status" },
+    run: run.id, fact: now,
+    input: {
+      title, body: body || "Zelqio Flow",
+      // Paseo refuses keys over 128 characters; the fact goes first so that truncating never merges two of them.
+      key: `zelqio:${now}:${run.id}`.slice(0, 128),
+      open: run.current ? { type: "agent", agentId: run.current.agentId } : { type: "screen", screenId: "status" },
+    },
   };
 }
