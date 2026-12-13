@@ -108,5 +108,7 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 
 | F18 | La confirmación de una reanudación pendiente usa el `clientMessageId` de la línea de tiempo nativa en lugar de deducirlo del estado del agente. Validado en daemon 0.21.1 aislado | 2026-12-12 |
 | F31 | Una PR fusionada fuera de Zelqio se reconoce leyendo GitHub: su cabeza es el candidato publicado o lo contiene. Se guarda aparte del historial y deja de pedir atención. El estado de PR nativo de Paseo (`githubRuntime`) no lleva el SHA de cabeza ni el commit de fusión, por eso no basta como prueba | 2026-12-13 |
+| F11 | Paseo 0.21.1 no permite añadir denegaciones a un agente conservando las que configuró el propietario; queda como dependencia upstream, con [propuesta](upstream/paseo-additive-tool-refusals.md) sin publicar. Se mantienen `auto_accept: false` y las restricciones actuales | 2026-12-13 |
+| F15 | El informe de un hijo y la reanudación por cuota leen el estado del agente antes de enviar; enviar solo si está inactivo no está expuesto en el SDK (dependencia upstream). Los agentes nativos en segundo plano se descartan porque ocultan las solicitudes de permiso. Detalle en [identidad y segundo plano](evidence/S11-T10-identity-and-background-2026-12-13.md) | 2026-12-13 |
 
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).
