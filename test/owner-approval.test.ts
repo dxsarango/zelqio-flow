@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -639,6 +639,41 @@ describe("a pull request merged outside Zelqio Flow", () => {
     await git(s.source, "update-ref", "refs/remotes/origin/left", "HEAD");
     expect(await s.delivery.openWork(run)).toBeNull();
     expect(await s.delivery.openWork({ ...run, cwd: join(s.source, "gone") })).toBe("unpublished_work");
+  });
+
+  it("misses nothing staged or committed with an old date in an adopted checkout, and leaves no file in its repository", async () => {
+    const s = await published();
+    await writeFile(join(s.source, "kept.txt"), "as committed\n");
+    await git(s.source, "add", "--", "kept.txt");
+    await git(s.source, "commit", "-m", "docs: kept");
+    await git(s.source, "update-ref", "refs/remotes/origin/kept", "HEAD");
+    const adopted = (await s.delivery.baseline(s.source))!;
+    const run = { ...s.run, id: "run-adopted", cwd: s.source, adopted, gitPlan: undefined, delivery: { state: "manual" as const, reason: "main_checkout" } };
+
+    // Only the index differs: the file was put back without unstaging.
+    await writeFile(join(s.source, "kept.txt"), "staged\n");
+    await git(s.source, "add", "--", "kept.txt");
+    await writeFile(join(s.source, "kept.txt"), "as committed\n");
+    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    await git(s.source, "reset", "--", "kept.txt");
+    expect(await s.delivery.openWork(run)).toBeNull();
+
+    await git(s.source, "config", "core.splitIndex", "true");
+    await writeFile(join(s.source, "kept.txt"), "edited\n");
+    const shared = async () => (await readdir(join(s.source, ".git"))).filter(name => name.startsWith("sharedindex.")).sort();
+    const before = await shared();
+    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    expect(await shared()).toEqual(before);
+    await git(s.source, "checkout", "--", "kept.txt");
+
+    // A patch applied with its own date: the commit is new although it reads as older than the run.
+    process.env.GIT_COMMITTER_DATE = "2001-01-01T00:00:00Z";
+    try {
+      await git(s.source, "commit", "--allow-empty", "-m", "docs: applied patch");
+    } finally {
+      delete process.env.GIT_COMMITTER_DATE;
+    }
+    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
   });
 
   it("leaves the run as it is while its checkout or branch holds more work or an operation is pending", async () => {

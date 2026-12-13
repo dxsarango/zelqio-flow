@@ -311,7 +311,8 @@ export class GitDelivery {
   /** Runs Git with a private index so the checkout's own staging area is never touched. */
   private gitIndex(cwd: string, index: string, ...args: string[]) {
     return this.run("git", ["--no-replace-objects", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
-      "-c", "core.fsmonitor=false", ...args], cwd, { GIT_INDEX_FILE: index });
+      // A split index would leave a shared file in the repository after the private one is removed.
+      "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", ...args], cwd, { GIT_INDEX_FILE: index });
   }
 
   private async api<T>(cwd: string, schema: z.ZodType<T>, route: string, ...args: string[]): Promise<T> {
@@ -740,9 +741,10 @@ export class GitDelivery {
   }
 
   /**
-   * Whether the checkout of an adopted agent, which is not the one the delivery publishes from, holds changes that differ
-   * from the expected commit, or commits made since the run started that no remote branch has. What cannot be read counts.
-   * The comparison uses a private index and writes no object.
+   * Whether the checkout of an adopted agent, which is not the one the delivery publishes from, holds anything that neither
+   * the baseline, the expected commit nor a remote branch has: files that differ from the expected commit, entries staged
+   * with other content, or commits, however they are dated. What cannot be read counts. The working files are compared
+   * through a private index, and no object is written.
    */
   private async adoptedWork(run: RunRecord, expected: string): Promise<boolean> {
     const baseline = run.adopted!;
@@ -750,18 +752,22 @@ export class GitDelivery {
       const tree = await this.checkout(run.cwd, true);
       if (tree.repository !== baseline.repository || tree.operation) return true;
       if (tree.tracked.length || tree.untracked.length) {
+        // The real index can hold content that the files no longer show.
+        const staged = async (against: string) => nul(await this.gitLocal(tree.cwd, "diff-index", "--cached", "--no-renames",
+          "--ignore-submodules=none", "--name-only", "-z", against, "--"));
+        const unexpected = new Set(await staged(expected));
+        if ((await staged(tree.head)).some(path => unexpected.has(path))) return true;
         const index = join(tree.gitDir, "zelqio-" + run.id + ".open-index");
         try {
           await this.gitIndex(tree.cwd, index, "read-tree", expected);
           await this.gitIndex(tree.cwd, index, "update-index", "-q", "--refresh").catch(error => { if (!errorCode(error, 1)) throw error; });
-          if (nul(await this.gitIndex(tree.cwd, index, "diff-files", "--name-only", "-z")).length ||
+          if (nul(await this.gitIndex(tree.cwd, index, "diff-files", "--ignore-submodules=none", "--name-only", "-z")).length ||
               nul(await this.gitIndex(tree.cwd, index, "ls-files", "-z", "--others", "--exclude-standard")).length) return true;
         } finally {
           await rm(index, { force: true });
         }
       }
-      return !!(await this.gitLocal(tree.cwd, "rev-list", "-n", "1", "--max-age=" + Math.floor(run.createdAt / 1000), "HEAD",
-        "--not", "--remotes", baseline.head, expected)).trim();
+      return !!(await this.gitLocal(tree.cwd, "rev-list", "-n", "1", "HEAD", "--not", "--remotes", baseline.head, expected)).trim();
     } catch {
       return true;
     }
