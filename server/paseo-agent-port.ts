@@ -5,6 +5,8 @@ import { standInSession, type AgentPort, type AgentSnapshot } from "./run-manage
 
 type TimelineEntry = { item?: { type?: string; text?: string; name?: string } };
 
+const AGENT_OUTPUT = new Set(["assistant_message", "reasoning", "tool_call"]);
+
 function entriesOf(payload: unknown): TimelineEntry[] {
   const entries = (payload as { entries?: unknown } | null)?.entries;
   return Array.isArray(entries) ? (entries as TimelineEntry[]) : [];
@@ -36,6 +38,25 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         ? await api().workspaces.ref(input.workspaceId).agents.create(options)
         : await api().agents.create({ ...options, cwd: input.cwd });
       return { id: handle.id };
+    },
+
+    async messageEvidence(agentId, messageId) {
+      // The whole history (limit 0): a missing message only means something when nothing was left out of the read.
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 0 });
+      const entries = entriesOf(page) as { turnId?: string; item?: { type?: string; messageId?: string; clientMessageId?: string } }[];
+      const users = entries.filter(entry => entry.item?.type === "user_message");
+      const index = users.findIndex(({ item }) => item!.clientMessageId === messageId || item!.messageId === messageId);
+      if (index >= 0) {
+        if (index < users.length - 1) return "superseded";
+        // The prompt alone proves nothing: Paseo also records one whose turn was rejected or stopped while starting.
+        const { turnId } = users[index]!;
+        return turnId && entries.some(entry => entry.turnId === turnId && AGENT_OUTPUT.has(entry.item?.type ?? "")) ? "latest" : "unknown";
+      }
+      // Missing means never sent only when the read is whole and still carries the identifiers Zelqio gives: a
+      // reloaded history can restore a prompt under the provider's own identifier only.
+      const run = messageId.replace(/-[acr]\d+$/, "");
+      const last = users.at(-1)?.item?.clientMessageId;
+      return (page as { hasOlder?: boolean }).hasOlder === false && last?.startsWith(`${run}-`) ? "absent" : "unknown";
     },
 
     async createWorktree(input) {

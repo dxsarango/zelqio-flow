@@ -61,6 +61,7 @@ export interface AgentSnapshot {
 }
 
 const NO_TOOLS = "Paseo opened this coordinator without coordination tools";
+const RESUME_ABSENT = "The timeline does not hold the resume; it is not sent again until a person checks the agent.";
 const BUDGET_UNCONFIRMED = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
 
 /** What stands for the session of an agent whose provider has reported none. */
@@ -122,6 +123,13 @@ export interface CreateAgentInput {
   autoAccept?: false;
 }
 
+/**
+ * Whether a sent message is in the agent's timeline, by its own identifier. `latest`: it is the last user message and the
+ * agent produced output in its turn. `superseded`: it is, and a later user message exists. `absent`: the whole history
+ * does not hold it and the last user message still carries an identifier of the same run.
+ */
+export type MessageEvidence = "latest" | "superseded" | "absent" | "unknown";
+
 /** The part of Paseo the manager uses. The real implementation wraps the SDK; tests use a fake. */
 export interface AgentPort {
   create(input: CreateAgentInput): Promise<{ id: string }>;
@@ -132,6 +140,8 @@ export interface AgentPort {
   } | null>): Promise<{ id: string } | null>;
   snapshot(agentId: string): Promise<AgentSnapshot | null>;
   send(agentId: string, text: string, messageId: string): Promise<void>;
+  /** Absent or `unknown` keeps the judgement based on the agent's state. */
+  messageEvidence?(agentId: string, messageId: string): Promise<MessageEvidence>;
   stop(agentId: string): Promise<void>;
   /** The final answer of the latest turn, if any. */
   lastReply(agentId: string): Promise<string | null>;
@@ -201,6 +211,20 @@ const LOCAL_RESTRICTED = "The task is restricted to local inference and no autho
 const TERMINAL = new Set<RunRecord["status"]>(["delivered", "failed", "cancelled"]);
 const MAX_CHILDREN = 8;
 const MAX_HISTORY = 200;
+
+/** Whether the pending resume was once found missing from the timeline. */
+function resumeHeld(run: RunRecord): boolean {
+  if (run.pending?.kind !== "resume") return false;
+  const last = run.history.map(entry => entry.kind).lastIndexOf("resumed");
+  return run.history.slice(last + 1).some(entry => entry.note === RESUME_ABSENT);
+}
+
+/** The newest entries, never losing the note that holds a pending resume: that would release it with no evidence. */
+export function trimHistory(run: RunRecord): RunRecord["history"] {
+  const kept = run.history.slice(-MAX_HISTORY);
+  if (!resumeHeld(run) || resumeHeld({ ...run, history: kept })) return kept;
+  return [[...run.history].reverse().find(entry => entry.note === RESUME_ABSENT)!, ...kept.slice(1)];
+}
 const DEFAULT_STALL_MS = 45 * 60_000;
 const DEFAULT_LEASE_MS = 15 * 60_000;
 /** A closed session is reopened once per attempt; a reopen has this long to show before the agent is replaced. */
@@ -800,7 +824,7 @@ export class RunManager {
         note: latest.current.provider !== binding.provider || latest.current.model !== binding.model
           ? `provider changed from ${latest.current.provider}/${latest.current.model}` : "session bound",
       });
-      const updated = { ...next, updatedAt: now, history: next.history.slice(-MAX_HISTORY) };
+      const updated = { ...next, updatedAt: now, history: trimHistory(next) };
       rebound = updated;
       const runs = state.runs.map(entry => (entry.id === run.id ? updated : entry));
       return { result: undefined, next: runsState.parse({ runs }) };
@@ -1034,7 +1058,7 @@ export class RunManager {
 
   private async save(run: RunRecord, isNew = false): Promise<void> {
     const settled = TERMINAL.has(run.status) ? { ...run, lease: undefined } : run;
-    const updated = { ...settled, updatedAt: this.clock(), history: settled.history.slice(-MAX_HISTORY) };
+    const updated = { ...settled, updatedAt: this.clock(), history: trimHistory(settled) };
     await this.deps.store.update(state => {
       const exists = state.runs.some(entry => entry.id === updated.id);
       if (isNew && exists) return { result: undefined };
@@ -1051,7 +1075,7 @@ export class RunManager {
   private saveChildIfAuthoritative(child: RunRecord, parent: RunRecord): Promise<boolean> {
     const current = parent.current;
     if (!current?.sessionId) return Promise.resolve(false);
-    const updated = { ...child, updatedAt: this.clock(), history: child.history.slice(-MAX_HISTORY) };
+    const updated = { ...child, updatedAt: this.clock(), history: trimHistory(child) };
     return this.deps.store.update(state => {
       const live = state.runs.find(entry => entry.id === parent.id);
       if (!live || live.status !== "running" || live.parentRunId !== null || live.local || !live.current
@@ -1500,7 +1524,10 @@ export class RunManager {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
       // A closed session that can be restored is reopened first, a bounded number of times.
       if (await this.reopenClosed(run, snapshot)) return;
-      if (!snapshot?.archived && await this.reassignLost(run, children)) return;
+      // As in recover(): a held resume may have run, so nothing takes its work over.
+      const held = resumeHeld(run);
+      if (held && snapshot && !snapshot.archived) return;
+      if (!held && !snapshot?.archived && await this.reassignLost(run, children)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
     }
@@ -1524,11 +1551,17 @@ export class RunManager {
         await this.save({ ...run, status: "waiting_quota", resumeAt: this.clock() });
         return;
       }
-      const confirmed = run.pending?.kind === "resume" && !pendingReport ? this.confirmResume(run) : run;
+      // A turn that started after the resume was marked proves nothing on its own: a history without the message says it
+      // never arrived. That is written down, so that no later look takes activity or a failed read as proof. The run stays
+      // running: its agent is working, and cancelling or the time budget must still stop it.
+      const resuming = run.pending?.kind === "resume" && !pendingReport;
+      const absent = resuming && await this.resumeEvidence(run) === "absent";
+      const confirmed = !resuming ? run : !absent ? this.confirmResume(run)
+        : resumeHeld(run) ? run : this.note(run, "waiting", { agentId: run.current.agentId, note: RESUME_ABSENT });
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
       const missing = run.parentRunId === null && run.capability === "coordinate" ? this.toolsMissing.get(run.current.agentId) : undefined;
-      const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined || missing !== undefined;
+      const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined || missing !== undefined || absent;
       const stallChanged = (lastProgressAt !== undefined) !== (run.stall !== undefined);
       // Said once, as soon as the run is watched: waiting for the answer to find out costs the whole coordination.
       const toldMissing = missing && !run.history.some(entry => entry.note?.startsWith(NO_TOOLS));
@@ -1617,7 +1650,7 @@ export class RunManager {
         || latest.attempts !== run.attempts || latest.handoff || latest.pending?.kind === "create") return { result: undefined };
       const next = change(latest as RunRecord & { current: NonNullable<RunRecord["current"]> });
       if (!next) return { result: undefined };
-      applied = { ...next, updatedAt: this.clock(), history: next.history.slice(-MAX_HISTORY) };
+      applied = { ...next, updatedAt: this.clock(), history: trimHistory(next) };
       return { result: undefined, next: runsState.parse({ runs: state.runs.map(entry => (entry.id === run.id ? applied! : entry)) }) };
     });
     return applied;
@@ -2044,6 +2077,17 @@ ${childReport(children)}` : "");
     if (settled.status === "blocked" && resolvesAmbiguity) await this.deps.attempts.resolveAmbiguous({ key, outcome, evidenceRef }).catch(() => undefined);
   }
 
+  private async evidence(run: RunRecord): Promise<MessageEvidence> {
+    if (!run.current || run.pending?.kind !== "resume" || !this.deps.port.messageEvidence) return "unknown";
+    return this.deps.port.messageEvidence(run.current.agentId, run.pending.key).catch(() => "unknown" as const);
+  }
+
+  /** Once found missing, only the message itself releases the resume: not a later failed read, and not activity. */
+  private async resumeEvidence(run: RunRecord): Promise<MessageEvidence> {
+    const evidence = await this.evidence(run);
+    return evidence !== "latest" && resumeHeld(run) ? "absent" : evidence;
+  }
+
   private confirmResume(run: RunRecord): RunRecord {
     const current = run.current!;
     const { [current.provider]: _removed, ...remaining } = run.suspended;
@@ -2063,7 +2107,13 @@ ${childReport(children)}` : "");
     const now = this.clock();
     const snapshot = await this.deps.port.snapshot(current.agentId);
     if (!snapshot || snapshot.archived || (snapshot.status === "closed" && !snapshot.restorable)) {
-      if (!snapshot?.archived && await this.reassignLost(run, run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [], true)) return;
+      // A held resume may have run: nothing takes the work over, and a session that only reads closed is kept.
+      const held = resumeHeld(run);
+      if (held && snapshot && !snapshot.archived) {
+        await this.save({ ...run, resumeAt: now + this.recheckMs });
+        return;
+      }
+      if (!held && !snapshot?.archived && await this.reassignLost(run, run.parentRunId === null ? (await this.list()).filter(entry => entry.parentRunId === run.id) : [], true)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", resumeAt: null }, "failed", { agentId: current.agentId }));
       return;
     }
@@ -2072,12 +2122,17 @@ ${childReport(children)}` : "");
       // An earlier resume may or may not have reached the agent. A running agent with no newer user message shows it did.
       // Anything else cannot tell (a newer user message may be the resume itself or a person taking over): it is never sent
       // again, handed over or cancelled until a person checks it.
-      if ((snapshot.status === "running" || snapshot.status === "initializing") && !this.newerUserMessage(run, snapshot)) {
+      const evidence = await this.resumeEvidence(run);
+      const active = snapshot.status === "running" || snapshot.status === "initializing";
+      // The message itself, as the last thing written to the agent, proves the delivery whatever the agent is doing now.
+      const proven = evidence === "latest" && (active || snapshot.status === "idle" && !snapshot.lastError);
+      if (proven || evidence !== "absent" && active && !this.newerUserMessage(run, snapshot)) {
         await this.save(this.confirmResume({ ...run, status: "running", resumeAt: null, unverifiedChecks: 0, verifyAfter: undefined, attention: snapshot.pendingPermissions > 0 }));
         return;
       }
-      const note = "The resume could not be confirmed as delivered; it is not sent again until a person checks the agent.";
-      await this.save(run.attention && run.history.at(-1)?.note === note
+      const note = evidence === "absent" ? RESUME_ABSENT
+        : "The resume could not be confirmed as delivered; it is not sent again until a person checks the agent.";
+      await this.save(run.attention && (run.history.at(-1)?.note === note || note === RESUME_ABSENT && resumeHeld(run))
         ? { ...run, resumeAt: now + this.recheckMs }
         : this.note({ ...run, resumeAt: now + this.recheckMs, attention: true }, "waiting", { note }));
       return;
