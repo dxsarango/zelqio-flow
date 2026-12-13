@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, opendir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
+import type { MergedPull } from "../shared/run-resolution";
 import type { CoordinationBase } from "../shared/coordination";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
@@ -99,6 +100,7 @@ const checkPage = z.object({
     conclusion: z.string().nullable(), app: z.object({ id: z.int() }).nullable(),
   })),
 });
+const comparison = z.object({ status: z.enum(["ahead", "behind", "identical", "diverged"]) });
 const queueStatus = z.object({ data: z.object({
   repository: z.object({ pullRequest: z.object({ isMergeQueueEnabled: z.boolean() }) }),
 }) });
@@ -325,23 +327,25 @@ export class GitDelivery {
     return sha.parse((await this.gitLocal(cwd, "show-ref", "--verify", "--hash", "--", ref)).trim());
   }
 
-  private async checkout(path: string): Promise<Checkout> {
-    const root = (await this.git(path, "rev-parse", "--show-toplevel")).trim();
+  /** `local`: no transport at all, so looking at a partial clone downloads and writes nothing. */
+  private async checkout(path: string, local = false): Promise<Checkout> {
+    const git = (cwd: string, ...args: string[]) => local ? this.gitLocal(cwd, ...args) : this.git(cwd, ...args);
+    const root = (await git(path, "rev-parse", "--show-toplevel")).trim();
     const cwd = await realpath(root);
     // Before any command that can run a configured filter, driver or transport (status, add, merge, push...).
     // The listing is read as the daemon sees it, so the `-c` overrides of git() are deliberately absent.
     if (unsafeRepositoryConfig(await this.run("git", ["config", "--show-scope", "--show-origin", "--null", "--list"], cwd))) block("unsafe_git_config");
     const [common, dir, ref, head, tracked, untracked] = await Promise.all([
-      this.git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-      this.git(cwd, "rev-parse", "--absolute-git-dir"),
-      this.git(cwd, "symbolic-ref", "-q", "HEAD").catch(error => {
+      git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+      git(cwd, "rev-parse", "--absolute-git-dir"),
+      git(cwd, "symbolic-ref", "-q", "HEAD").catch(error => {
         if (errorCode(error, 1)) return "";
         throw error;
       }),
-      this.revision(cwd, "HEAD"),
+      git(cwd, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").then(out => sha.parse(out.trim())),
       // Status can refresh the index under an optional lock. Concurrent snapshots must stay read-only.
-      this.git(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
-      this.git(cwd, "ls-files", "-z", "--others", "--exclude-standard"),
+      git(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
+      git(cwd, "ls-files", "-z", "--others", "--exclude-standard"),
     ]);
     const [commonDir, gitDir] = await Promise.all([realpath(common.trim()), realpath(dir.trim())]);
     const operations = await Promise.all(["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
@@ -603,15 +607,15 @@ export class GitDelivery {
     return { ...plan, cwd: tree.cwd, workspaceId };
   }
 
-  private async managed(plan: RunGitPlan): Promise<Checkout> {
+  private async managed(plan: RunGitPlan, local = false): Promise<Checkout> {
     if (!plan.cwd || !plan.workspaceId) return block("isolation_unverified");
-    const tree = await this.checkout(plan.cwd);
+    const tree = await this.checkout(plan.cwd, local);
     if (tree.repository !== plan.repository || tree.ref !== branchRef(plan.branch) ||
         !samePath(tree.cwd, plan.cwd) || samePath(tree.cwd, plan.source) || samePath(tree.gitDir, tree.commonDir)) {
       return block("isolation_unverified");
     }
-    const [behind, ahead] = (await this.git(tree.cwd, "rev-list", "--left-right", "--count", plan.baseSha + "..." + tree.head))
-      .trim().split(/\s+/).map(Number);
+    const range = ["rev-list", "--left-right", "--count", plan.baseSha + "..." + tree.head];
+    const [behind, ahead] = (await (local ? this.gitLocal(tree.cwd, ...range) : this.git(tree.cwd, ...range))).trim().split(/\s+/).map(Number);
     if (behind !== 0 || !Number.isSafeInteger(ahead) || ahead < 0) block("base_diverged");
     return tree;
   }
@@ -733,6 +737,78 @@ export class GitDelivery {
       });
     if (await this.revision(tree.cwd, tree.ref) !== intent.expectedSha) block("worktree_changed");
     return intent.expectedSha;
+  }
+
+  /**
+   * Read-only and without any transport: what of the run is still open in Git. A pending operation, or work beyond
+   * `expected` that exists only in its checkout or branch.
+   */
+  async openWork(run: RunRecord, expected: string): Promise<"operation_pending" | "unpublished_work" | null> {
+    if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) {
+      return "operation_pending";
+    }
+    const plan = run.gitPlan;
+    if (!plan) return null;
+    // Only the planned checkout may hold the branch: any other holds it because it was moved, or is another copy, and what
+    // is in it cannot be told from the branch. A retired checkout leaves no registration.
+    const real = (path: string) => realpath(path).catch(() => path);
+    const planned = plan.cwd ? await real(plan.cwd) : undefined;
+    let listed = "", held = false;
+    for (const line of nul(await this.gitLocal(plan.source, "worktree", "list", "--porcelain", "-z"))) {
+      if (line.startsWith("worktree ")) listed = line.slice(9);
+      else if (line === "branch " + branchRef(plan.branch)) {
+        if (!planned || !samePath((await real(listed)).replaceAll("\\", "/"), planned.replaceAll("\\", "/"))) return "unpublished_work";
+        held = true;
+      }
+    }
+    if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
+      // A directory that cannot be proven to be the clean checkout counts as open.
+      const work = await this.managed(plan, true).catch(() => null);
+      return !work || work.head !== expected || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
+    }
+    if (held) return "unpublished_work";
+    const tip = (await this.gitLocal(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
+    return tip && tip !== expected ? "unpublished_work" : null;
+  }
+
+  /**
+   * Read-only: whether the pull request this run published was merged, and how the merged head relates to the published
+   * commit. Null when nothing is provable or when something of the run is still open: the project no longer authorizes that
+   * publication; the publication was not recorded to this destination and base; an operation of the run is pending; its
+   * checkout or branch holds work beyond the commit; not merged; another repository, base or branch; or a head that no
+   * longer holds the commit (rewritten or rebased before the merge).
+   */
+  async observeMerged(run: RunRecord, settings: GitSettings): Promise<MergedPull | null> {
+    const plan = run.gitPlan, candidate = run.delivery?.sha, prUrl = run.delivery?.prUrl;
+    const number = prUrl?.match(/\/pull\/([1-9]\d*)$/)?.[1];
+    if (!plan || !candidate || !prUrl || !number || run.local || run.parentRunId) return null;
+    // Only where delivery itself would follow a pull request, and never once a person took the checkout over.
+    if (settings.git.workflow !== "pull_request" && settings.git.workflow !== "fork") return null;
+    if (run.delivery!.reason === "checkout_taken_over") return null;
+    const tree = await this.checkout(plan.source, true);
+    if (tree.repository !== plan.repository) return null;
+    const target = await this.destination(tree, settings);
+    if (!target || prUrl.toLowerCase() !== "https://github.com/" + target.repository + "/pull/" + number) return null;
+    // Reading needs what publishing needed, and an explicit refusal to fetch is honoured.
+    const fetch = evaluate(target.grant.policy, { action: "git.fetch", resource: this.resource(target, "git.fetch", target.base) });
+    if (!this.allowed(target, "git.push", plan.branch) || !this.allowed(target, "pr.create", target.base) ||
+        fetch.reason.startsWith("denied_by_")) return null;
+    // The base is the one the commit was published to, not whatever the grant names now.
+    const identity = remoteIdentity(plan.repository, target);
+    const { plans } = await this.plans.snapshot();
+    if (!Object.values(plans).some(entry => entry.id.startsWith(run.id + "-push") && entry.repository === identity &&
+        entry.targetRef === branchRef(plan.branch) && entry.expectedSha === candidate)) return null;
+    if (await this.openWork(run, candidate)) return null;
+    const pr = await this.api(tree.cwd, pull, "repos/" + target.repository + "/pulls/" + number);
+    if (!pr.merged_at || !pr.merge_commit_sha || pr.head.ref !== plan.branch || pr.head.repo?.full_name.toLowerCase() !== target.origin ||
+        pr.base.repo.full_name.toLowerCase() !== target.repository || pr.base.ref !== target.base) return null;
+    if (pr.head.sha !== candidate) {
+      const { status } = await this.api(tree.cwd, comparison, "repos/" + target.repository + "/compare/" + candidate + "..." + pr.head.sha);
+      if (status !== "ahead") return null;
+    }
+    // Looked at again after the remote reads: the checkout may have changed while they ran.
+    if (await this.openWork(run, candidate)) return null;
+    return { prUrl, publishedSha: candidate, mergedHeadSha: pr.head.sha, mergeSha: pr.merge_commit_sha, relation: pr.head.sha === candidate ? "same" : "contained" };
   }
 
   private async destination(tree: Checkout, settings: GitSettings): Promise<Destination | null> {

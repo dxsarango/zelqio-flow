@@ -1,3 +1,4 @@
+import type { Resolution } from "./run-resolutions";
 import { ZelqioError } from "../shared/errors";
 import { runViewLimits, type RunDetailData, type RunPageData, type RunSummary } from "../shared/run-views";
 import type { RunRecord } from "../shared/runs";
@@ -29,7 +30,16 @@ function keyOf(run: RunRecord): string | null {
   return projectKey.safeParse(key).success ? key : null;
 }
 
-export function summarizeRun(run: RunRecord): RunSummary {
+/** The resolution of exactly this delivery, with the commit of the last independent approval, if there was one. */
+function resolutionOf(run: RunRecord, found: Resolution | undefined): Pick<RunSummary, "resolution"> {
+  // The key is absent, not null, on every run that has none.
+  if (!found || found.publishedSha !== run.delivery?.sha || found.prUrl !== run.delivery.prUrl) return {};
+  const reviewedSha = run.reviews?.filter(entry => entry.independent && entry.verdict === "approved").at(-1)?.sha ?? null;
+  return { resolution: { prUrl: found.prUrl, publishedSha: found.publishedSha, mergedHeadSha: found.mergedHeadSha, mergeSha: found.mergeSha,
+    relation: found.relation, at: found.at, reviewedSha } };
+}
+
+export function summarizeRun(run: RunRecord, found?: Resolution): RunSummary {
   const history: Record<string, number> = {};
   for (const item of run.history) history[item.kind] = (history[item.kind] ?? 0) + 1;
   const delivery = run.delivery;
@@ -58,6 +68,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
         approval: delivery.approval ? { expiresAt: delivery.approval.expiresAt } : null,
       }
       : null,
+    ...resolutionOf(run, found),
     current: run.current ? { provider: run.current.provider, model: run.current.model, agentId: run.current.agentId } : null,
     local: run.local
       ? { id: run.local.id, state: run.local.state, target: run.local.target, operations: run.local.operations,
@@ -104,7 +115,9 @@ export interface RunPageQuery {
   parentRunId?: string | null;
 }
 
-export function buildRunPage(runs: RunRecord[], query: RunPageQuery, clock: () => number): RunPageData {
+type Resolutions = ReadonlyMap<string, Resolution>;
+
+export function buildRunPage(runs: RunRecord[], query: RunPageQuery, clock: () => number, resolutions?: Resolutions): RunPageData {
   const after = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
   const limit = Math.min(query.limit ?? runViewLimits.page.default, runViewLimits.page.max);
   const matching = runs
@@ -117,18 +130,18 @@ export function buildRunPage(runs: RunRecord[], query: RunPageQuery, clock: () =
   const rest = after ? matching.filter(run => run.updatedAt < after.updatedAt || (run.updatedAt === after.updatedAt && run.id > after.id)) : matching;
   const page = rest.slice(0, limit);
   return {
-    items: page.map(summarizeRun),
+    items: page.map(run => summarizeRun(run, resolutions?.get(run.id))),
     nextCursor: rest.length > limit ? encodeCursor(page[page.length - 1]!) : null,
     total: matching.length,
     generatedAt: clock(),
   };
 }
 
-export function buildRunDetail(runs: RunRecord[], id: string, clock: () => number): RunDetailData {
+export function buildRunDetail(runs: RunRecord[], id: string, clock: () => number, resolutions?: Resolutions): RunDetailData {
   const run = runs.find(item => item.id === id);
   if (!run) throw new ZelqioError("not_found", "The run does not exist.");
   const optional = (value: string | null, size: number) => (value ? bounded(value, size) : null);
-  const summary = summarizeRun(run);
+  const summary = summarizeRun(run, resolutions?.get(run.id));
   return {
     ...summary,
     ...(run.overrides ? { requested: run.overrides } : {}),

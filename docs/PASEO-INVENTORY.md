@@ -107,5 +107,6 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 | F40 | La entrega de una coordinación que cambia (PR publicada o fusionada, bloqueo, commit local) envía una notificación nativa de Paseo, sin texto del encargo y sin despertar al modelo. La fila en la conversación del coordinador requiere validación visual | 2026-12-12 |
 
 | F18 | La confirmación de una reanudación pendiente usa el `clientMessageId` de la línea de tiempo nativa en lugar de deducirlo del estado del agente. Validado en daemon 0.21.1 aislado | 2026-12-12 |
+| F31 | Una PR fusionada fuera de Zelqio se reconoce leyendo GitHub: su cabeza es el candidato publicado o lo contiene. Se guarda aparte del historial y deja de pedir atención. El estado de PR nativo de Paseo (`githubRuntime`) no lleva el SHA de cabeza ni el commit de fusión, por eso no basta como prueba | 2026-12-13 |
 
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { capability } from "./roles";
+import { mergedPull } from "./run-resolution";
 import { defineZelqioRpc } from "./rpc";
 import { runLocalAuthorization, runStatus } from "./runs";
 import { effectiveValues } from "./scoped-settings";
@@ -66,6 +67,8 @@ export const runSummary = z.strictObject({
   createdAt: epoch,
   updatedAt: epoch,
   resumeAt: epoch.nullable(),
+  /** Found after the run ended: its pull request was merged outside Zelqio Flow. The delivery above stays as it was. */
+  resolution: mergedPull.extend({ at: epoch, reviewedSha: sha.nullable() }).optional(),
   /** How many times each history kind occurred in the run's record. */
   history: z.record(z.string(), z.int().positive()),
 });

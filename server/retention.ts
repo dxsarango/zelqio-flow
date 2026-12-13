@@ -86,6 +86,8 @@ export interface PurgeDeps {
   approvals?: ApprovalRequests;
   /** When given, what was told about removed runs is forgotten with them. */
   notices?: { forget(alive: (run: string) => boolean): Promise<void> };
+  /** When given, what was found out about removed runs is forgotten with them. */
+  resolutions?: { forget(alive: (run: string) => boolean): Promise<void> };
   policy: RetentionPolicy;
   now: number;
 }
@@ -121,6 +123,7 @@ export async function purgeFinished(deps: PurgeDeps): Promise<PurgeResult> {
   await deps.gitJournal?.forgetResolved(age);
   await deps.approvals?.forgetSettled(age);
   await deps.notices?.forget(run => outcome.live.has(run));
+  await deps.resolutions?.forget(run => outcome.live.has(run));
   return { removedRuns: outcome.removed, clearedResults: outcome.cleared, removedAttempts };
 }
 
@@ -137,6 +140,7 @@ export function exportRuns(runs: readonly RunRecord[]): ExportResult {
 const STATE_STEMS = [
   "runs", "attempts", "git-operation-intents", "git-delivery-plans", "routing-decisions", "approval-requests", "coordination-lease", "provider-exhaustion",
   "delivery-notices",
+  "run-resolutions",
 ] as const;
 const VARIANT = /^(?:|\.bak|\.restore|\.tmp-.*|\.bak\.tmp-.*|\.corrupt-.*)$/;
 
