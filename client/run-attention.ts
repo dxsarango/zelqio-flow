@@ -50,7 +50,7 @@ export function classifyRun(run: RunSummary): RunClassification {
   // The agent can have finished while the coordination still has delivery work in progress.
   const active = run.status === "running" || run.status === "queued" || run.status === "waiting_quota" ||
     pendingDelivery(run) !== undefined;
-  const attention = needsAttention(run);
+  const attention = !run.acknowledgement && needsAttention(run);
   return { active, attention, history: !active && !attention };
 }
 

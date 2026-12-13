@@ -69,6 +69,10 @@ export const runSummary = z.strictObject({
   resumeAt: epoch.nullable(),
   /** Found after the run ended: its pull request was merged outside Zelqio Flow. The delivery above stays as it was. */
   resolution: mergedPull.extend({ at: epoch, reviewedSha: sha.nullable() }).optional(),
+  /** Present while a person may mark what needs attention as seen; it is the incident they would be acknowledging. */
+  acknowledgeable: z.string().max(64).optional(),
+  /** A person marked the current incident as seen. It resolves and authorizes nothing. */
+  acknowledgement: z.strictObject({ at: epoch }).optional(),
   /** How many times each history kind occurred in the run's record. */
   history: z.record(z.string(), z.int().positive()),
 });

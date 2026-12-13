@@ -738,6 +738,25 @@ export class GitDelivery {
   }
 
   /**
+   * Read-only: what of the run is still open in Git. A pending operation, or work beyond `expected` that exists only in its
+   * checkout or branch. A published or merged run expects its commit; any other, the base it started from.
+   */
+  async openWork(run: RunRecord, expected?: string): Promise<"operation_pending" | "unpublished_work" | null> {
+    if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) {
+      return "operation_pending";
+    }
+    const plan = run.gitPlan, delivery = run.delivery;
+    if (!plan) return null;
+    const head = expected ?? (delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state)) ? delivery.sha : plan.baseSha);
+    if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
+      const work = await this.managed(plan);
+      return work.head !== head || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
+    }
+    const tip = (await this.git(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
+    return tip && tip !== head ? "unpublished_work" : null;
+  }
+
+  /**
    * Read-only: whether the pull request this run published was merged, and how the merged head relates to the published
    * commit. Null when nothing is provable or when something of the run is still open: the project no longer authorizes that
    * publication; the publication was not recorded to this destination and base; an operation of the run is pending; its
@@ -761,14 +780,7 @@ export class GitDelivery {
     const { plans } = await this.plans.snapshot();
     if (!Object.values(plans).some(entry => entry.id.startsWith(run.id + "-push") && entry.repository === identity &&
         entry.targetRef === branchRef(plan.branch) && entry.expectedSha === candidate)) return null;
-    if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) return null;
-    if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
-      const work = await this.managed(plan);
-      if (work.head !== candidate || work.operation || work.tracked.length || work.untracked.length) return null;
-    } else {
-      const tip = (await this.git(tree.cwd, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
-      if (tip && tip !== candidate) return null;
-    }
+    if (await this.openWork(run, candidate)) return null;
     const pr = await this.api(tree.cwd, pull, "repos/" + target.repository + "/pulls/" + number);
     if (!pr.merged_at || !pr.merge_commit_sha || pr.head.ref !== plan.branch || pr.head.repo?.full_name.toLowerCase() !== target.origin ||
         pr.base.repo.full_name.toLowerCase() !== target.repository || pr.base.ref !== target.base) return null;
