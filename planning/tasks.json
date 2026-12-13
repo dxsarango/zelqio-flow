@@ -4026,6 +4026,32 @@
           "date": "2026-12-11",
           "notes": "Investigacion de ToolPolicy y reglas de sesion: un allow de sesion anula un deny del propietario; ToolPolicy preaprobar bash aprueba todo el shell preguntado; un deny de sesion responde al instante. Propuesta al propietario en docs/evidence/S11-T10-permissions-0.21.1.md. Sin cambios de permisos.",
           "limitations": "Solo OpenCode; Claude, Codex y Junie no se comprobaron. Propuesta pendiente de aprobacion."
+        },
+        {
+          "kind": "review",
+          "command": "revisión independiente del SHA exacto y CI de la PR #239",
+          "result": "PASS",
+          "sha": "7c7df7a52e9f8971ea498e159700facf122c3edc",
+          "date": "2026-12-13",
+          "notes": "Notificación nativa de Paseo cuando cambia la entrega de una coordinación; integrada como 3a6a047.",
+          "limitations": "Solo pruebas unitarias: ningún dispositivo real la ha recibido. La fila en la conversación del coordinador requiere validación visual."
+        },
+        {
+          "kind": "review",
+          "command": "npm test, comprobación de tipos, lint, revisión independiente del SHA exacto y CI de la PR #240",
+          "result": "PASS",
+          "sha": "30cdc6c44b0bbcb01d3537e2872befc62495a6b4",
+          "date": "2026-12-13",
+          "notes": "Una PR publicada y fusionada fuera de Zelqio Flow se reconoce en solo lectura y se guarda aparte del historial; integrada como fe06a86, con CI de main en verde. 1402 pruebas, 7 omitidas.",
+          "limitations": "Los e2e aislados de delegación y coordinación se ejecutaron sobre 7c9ed48, antes de las últimas correcciones. Sin validación con proveedores reales."
+        },
+        {
+          "kind": "analysis",
+          "command": "lectura de las fuentes de Paseo 0.21.0 sobre permisos por agente, identidad y agentes en segundo plano",
+          "result": "BLOCKED",
+          "date": "2026-12-13",
+          "notes": "No hay contrato nativo para añadir denegaciones por agente ni para enviar solo si el agente está inactivo. La PR #234 sigue en borrador sin fusionar. Propuesta de recuperación de entregas en docs/ux/S11-T10-delivery-recovery-proposal.md, pendiente de aprobación.",
+          "limitations": "Análisis de código; la propuesta upstream no se ha publicado."
         }
       ]
     },
