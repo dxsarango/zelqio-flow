@@ -31,6 +31,9 @@ export const resources = {
       deliveryState: "Delivery state",
       approvalExpires: "Approval expires {{at}}",
       awaitingManualMerge: "Pull request published, waiting for your merge",
+      acknowledge: "Mark as seen",
+      acknowledgeHint: "Moves it to History. It resolves and authorizes nothing, and a new problem brings it back.",
+      acknowledged: "You marked this as seen on {{at}}. Nothing was resolved by it.",
       iteration: "Iteration {{count}}",
       checks: "Checks: {{checks}}",
       health: {
@@ -856,6 +859,9 @@ export const resources = {
       deliveryState: "Estado de entrega",
       approvalExpires: "La aprobación caduca {{at}}",
       awaitingManualMerge: "PR publicada, pendiente de que la fusiones",
+      acknowledge: "Marcar como vista",
+      acknowledgeHint: "Pasa a Historial. No resuelve ni autoriza nada, y un problema nuevo la devuelve a Atención.",
+      acknowledged: "La marcaste como vista el {{at}}. Con ello no se resolvió nada.",
       iteration: "Iteración {{count}}",
       checks: "Comprobaciones: {{checks}}",
       health: {

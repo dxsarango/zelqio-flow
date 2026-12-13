@@ -327,23 +327,25 @@ export class GitDelivery {
     return sha.parse((await this.gitLocal(cwd, "show-ref", "--verify", "--hash", "--", ref)).trim());
   }
 
-  private async checkout(path: string): Promise<Checkout> {
-    const root = (await this.git(path, "rev-parse", "--show-toplevel")).trim();
+  /** `local`: no transport at all, so looking at a partial clone downloads and writes nothing. */
+  private async checkout(path: string, local = false): Promise<Checkout> {
+    const git = (cwd: string, ...args: string[]) => local ? this.gitLocal(cwd, ...args) : this.git(cwd, ...args);
+    const root = (await git(path, "rev-parse", "--show-toplevel")).trim();
     const cwd = await realpath(root);
     // Before any command that can run a configured filter, driver or transport (status, add, merge, push...).
     // The listing is read as the daemon sees it, so the `-c` overrides of git() are deliberately absent.
     if (unsafeRepositoryConfig(await this.run("git", ["config", "--show-scope", "--show-origin", "--null", "--list"], cwd))) block("unsafe_git_config");
     const [common, dir, ref, head, tracked, untracked] = await Promise.all([
-      this.git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-      this.git(cwd, "rev-parse", "--absolute-git-dir"),
-      this.git(cwd, "symbolic-ref", "-q", "HEAD").catch(error => {
+      git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+      git(cwd, "rev-parse", "--absolute-git-dir"),
+      git(cwd, "symbolic-ref", "-q", "HEAD").catch(error => {
         if (errorCode(error, 1)) return "";
         throw error;
       }),
-      this.revision(cwd, "HEAD"),
+      git(cwd, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").then(out => sha.parse(out.trim())),
       // Status can refresh the index under an optional lock. Concurrent snapshots must stay read-only.
-      this.git(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
-      this.git(cwd, "ls-files", "-z", "--others", "--exclude-standard"),
+      git(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"),
+      git(cwd, "ls-files", "-z", "--others", "--exclude-standard"),
     ]);
     const [commonDir, gitDir] = await Promise.all([realpath(common.trim()), realpath(dir.trim())]);
     const operations = await Promise.all(["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
@@ -605,15 +607,15 @@ export class GitDelivery {
     return { ...plan, cwd: tree.cwd, workspaceId };
   }
 
-  private async managed(plan: RunGitPlan): Promise<Checkout> {
+  private async managed(plan: RunGitPlan, local = false): Promise<Checkout> {
     if (!plan.cwd || !plan.workspaceId) return block("isolation_unverified");
-    const tree = await this.checkout(plan.cwd);
+    const tree = await this.checkout(plan.cwd, local);
     if (tree.repository !== plan.repository || tree.ref !== branchRef(plan.branch) ||
         !samePath(tree.cwd, plan.cwd) || samePath(tree.cwd, plan.source) || samePath(tree.gitDir, tree.commonDir)) {
       return block("isolation_unverified");
     }
-    const [behind, ahead] = (await this.git(tree.cwd, "rev-list", "--left-right", "--count", plan.baseSha + "..." + tree.head))
-      .trim().split(/\s+/).map(Number);
+    const range = ["rev-list", "--left-right", "--count", plan.baseSha + "..." + tree.head];
+    const [behind, ahead] = (await (local ? this.gitLocal(tree.cwd, ...range) : this.git(tree.cwd, ...range))).trim().split(/\s+/).map(Number);
     if (behind !== 0 || !Number.isSafeInteger(ahead) || ahead < 0) block("base_diverged");
     return tree;
   }
@@ -738,8 +740,9 @@ export class GitDelivery {
   }
 
   /**
-   * Read-only: what of the run is still open in Git. A pending operation, or work beyond `expected` that exists only in its
-   * checkout or branch. A published or merged run expects its commit; any other, the base it started from.
+   * Read-only and without any transport: what of the run is still open in Git. A pending operation, or work beyond the
+   * expected commit that exists only in its checkout or branch. A published or merged run expects its commit; any other,
+   * the base it started from.
    */
   async openWork(run: RunRecord, expected?: string): Promise<"operation_pending" | "unpublished_work" | null> {
     if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) {
@@ -749,10 +752,10 @@ export class GitDelivery {
     if (!plan) return null;
     const head = expected ?? (delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state)) ? delivery.sha : plan.baseSha);
     if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
-      const work = await this.managed(plan);
+      const work = await this.managed(plan, true);
       return work.head !== head || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
     }
-    const tip = (await this.git(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
+    const tip = (await this.gitLocal(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
     return tip && tip !== head ? "unpublished_work" : null;
   }
 
@@ -767,7 +770,10 @@ export class GitDelivery {
     const plan = run.gitPlan, candidate = run.delivery?.sha, prUrl = run.delivery?.prUrl;
     const number = prUrl?.match(/\/pull\/([1-9]\d*)$/)?.[1];
     if (!plan || !candidate || !prUrl || !number || run.local || run.parentRunId) return null;
-    const tree = await this.checkout(plan.source);
+    // Only where delivery itself would follow a pull request, and never once a person took the checkout over.
+    if (settings.git.workflow !== "pull_request" && settings.git.workflow !== "fork") return null;
+    if (run.delivery!.reason === "checkout_taken_over") return null;
+    const tree = await this.checkout(plan.source, true);
     if (tree.repository !== plan.repository) return null;
     const target = await this.destination(tree, settings);
     if (!target || prUrl.toLowerCase() !== "https://github.com/" + target.repository + "/pull/" + number) return null;
@@ -788,6 +794,8 @@ export class GitDelivery {
       const { status } = await this.api(tree.cwd, comparison, "repos/" + target.repository + "/compare/" + candidate + "..." + pr.head.sha);
       if (status !== "ahead") return null;
     }
+    // Looked at again after the remote reads: the checkout may have changed while they ran.
+    if (await this.openWork(run, candidate)) return null;
     return { prUrl, publishedSha: candidate, mergedHeadSha: pr.head.sha, mergeSha: pr.merge_commit_sha, relation: pr.head.sha === candidate ? "same" : "contained" };
   }
 

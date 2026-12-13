@@ -58,14 +58,16 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
     second: { login: "second", id: 22, type: "User" },
   };
   const permissions: Record<string, string> = Object.fromEntries(Object.values(people).map(({ login }) => [login, "write"]));
-  const hooks: { onReviews?: (calls: number) => object[][] | void; reviewCalls: number; mergeable: string; compare: string } =
+  const hooks: { onReviews?: (calls: number) => object[][] | void; onPull?: () => Promise<void>; reviewCalls: number; mergeable: string; compare: string } =
     { reviewCalls: 0, mergeable: "clean", compare: "ahead" };
   /** Every forge call, to show what a read-only look sends. */
   const forge: (readonly string[])[] = [];
+  const commands: (readonly string[])[] = [];
   let branch = "";
   let base = "";
   const adapter: GitRunner = async (command, args, cwd) => {
     if (command === "git") {
+      commands.push(args);
       const remap = args.includes("push") || args.includes("ls-remote") && !args.includes("--get-url");
       return runner(command, remap ? [...args].map(arg => arg === url ? remote : arg) : args, cwd);
     }
@@ -113,7 +115,10 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
       return JSON.stringify(pr);
     }
     if (route.startsWith("repos/" + repository + "/pulls?")) return JSON.stringify([pr ? [pr] : []]);
-    if (route === "repos/" + repository + "/pulls/7") return JSON.stringify(pr && { ...pr, mergeable_state: hooks.mergeable });
+    if (route === "repos/" + repository + "/pulls/7") {
+      await hooks.onPull?.();
+      return JSON.stringify(pr && { ...pr, mergeable_state: hooks.mergeable });
+    }
     throw new Error("Unexpected forge operation " + route);
   };
   let candidate = "";
@@ -153,7 +158,7 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
     return result;
   };
   return {
-    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people, source, remote, forge,
+    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people, source, remote, forge, commands,
     /** A person merges the pull request on the forge, optionally after other commits moved its head. */
     mergeOutside: (head?: string) => { pr = { ...pr!, state: "closed", merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: "a".repeat(40),
       head: { ...pr!.head, sha: head ?? pr!.head.sha } }; },
@@ -588,6 +593,36 @@ describe("a pull request merged outside Zelqio Flow", () => {
       expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
     }
     expect(s.forge).toHaveLength(sent);
+  });
+
+  it("reads nothing for a project that is now local only, or once a person took the checkout over", async () => {
+    const s = await published();
+    const sent = s.forge.length;
+    for (const workflow of ["local_only", "direct"] as const) {
+      expect(await s.delivery.observeMerged(s.run, { ...settings, git: { workflow } })).toBeNull();
+    }
+    expect(await s.delivery.observeMerged({ ...s.run, delivery: { ...s.run.delivery!, reason: "checkout_taken_over" } }, settings)).toBeNull();
+    expect(s.forge).toHaveLength(sent);
+    expect(await s.delivery.observeMerged(s.run, { ...settings, git: { workflow: "fork" } }).catch(() => null)).toBeNull();
+  });
+
+  it("inspects the checkout without any transport, and again after the remote reads", async () => {
+    const s = await published();
+    const from = s.commands.length;
+    await s.delivery.observeMerged(s.run, settings);
+    const reading = s.commands.slice(from).filter(args => ["status", "ls-files", "rev-parse", "rev-list", "for-each-ref"].some(verb => args.includes(verb)));
+    expect(reading.length).toBeGreaterThan(0);
+    expect(reading.filter(args => args.some(arg => arg.startsWith("protocol.") && arg.endsWith("=always")))).toEqual([]);
+    s.hooks.onPull = () => writeFile(join(s.state, "..", "approval", "notes.txt"), "written while reading\n");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+  });
+
+  it("reports open work against the published commit, or against the base when nothing was published", async () => {
+    const s = await published();
+    expect(await s.delivery.openWork(s.run)).toBeNull();
+    expect(await s.delivery.openWork({ ...s.run, delivery: undefined })).toBe("unpublished_work");
+    await writeFile(join(s.state, "..", "approval", "notes.txt"), "not published\n");
+    expect(await s.delivery.openWork(s.run)).toBe("unpublished_work");
   });
 
   it("leaves the run as it is while its checkout or branch holds more work or an operation is pending", async () => {

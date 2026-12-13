@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { classifyRun } from "../client/run-attention";
 import { AttemptJournal } from "../server/attempt-journal";
 import { deleteLocalState, purgeFinished } from "../server/retention";
-import { mergeReconciler, RunResolutions } from "../server/run-resolutions";
+import { atRest, mergeReconciler, RunResolutions } from "../server/run-resolutions";
 import { buildRunDetail, buildRunPage } from "../server/run-views";
 import { VersionedStore } from "../server/store";
 import type { MergedPull } from "../shared/run-resolution";
@@ -40,7 +40,7 @@ it("looks only at finished runs whose pull request the delivery stopped followin
   ];
   const resolutions = new RunResolutions(directory);
   const observe = vi.fn(async (entry: RunRecord) => entry.id === "blocked" ? found : null);
-  const sweep = mergeReconciler({ runs: async () => runs, resolutions, observe, exclusive: work => work(), clock: () => now });
+  const sweep = mergeReconciler({ runs: async () => runs, resolutions, observe, exclusive: work => work(), quiet: async () => true, clock: () => now });
   const looked = () => observe.mock.calls.map(call => call[0].id);
   await sweep();
   await sweep();
@@ -66,9 +66,32 @@ it("records nothing for a run removed while it was being read, and survives a re
   const resolutions = new RunResolutions(directory);
   const sweep = mergeReconciler({ runs: async () => [...runs], resolutions, clock: () => 1,
     observe: async entry => { if (entry.id === "broken") throw new Error("HTTP 500"); runs.splice(0); return found; },
-    exclusive: work => work() });
+    exclusive: work => work(), quiet: async () => true });
   await sweep();
   expect((await resolutions.read()).size).toBe(0);
+});
+
+it("records nothing when the delivery changed while it was being read or the run is not at rest", async () => {
+  const runs = [run("taken"), run("busy"), run("unknown")];
+  const resolutions = new RunResolutions(directory);
+  const sweep = mergeReconciler({ runs: async () => [...runs], resolutions, clock: () => 1, exclusive: work => work(),
+    observe: async entry => {
+      if (entry.id === "taken") runs[0] = run("taken", { delivery: { state: "blocked", sha, prUrl, reason: "checkout_taken_over" } });
+      return found;
+    },
+    quiet: async entry => { if (entry.id === "unknown") throw new Error("Paseo cannot be read"); return entry.id !== "busy"; } });
+  await sweep();
+  expect((await resolutions.read()).size).toBe(0);
+
+  const working = run("working", { current: { agentId: "agent-1", provider: "p", model: "m", startedAt: 1 } });
+  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: string | null = null) =>
+    atRest(working, found, { snapshot: async () => agent, openWork: async () => open });
+  expect(await at({ status: "idle", pendingPermissions: 0 })).toBe(true);
+  expect(await at(null)).toBe(true);
+  expect(await at({ status: "running", pendingPermissions: 0 })).toBe(false);
+  expect(await at({ status: "idle", pendingPermissions: 0, waiting: true })).toBe(false);
+  expect(await at({ status: "idle", pendingPermissions: 1 })).toBe(false);
+  expect(await at({ status: "idle", pendingPermissions: 0 }, "unpublished_work")).toBe(false);
 });
 
 it("shows the resolution beside the recorded delivery and no longer asks for attention", () => {
@@ -106,7 +129,7 @@ it("looks at an older run even when newer ones keep arriving", async () => {
   let now = 1_000_000;
   const runs = [run("old", { updatedAt: 10 })];
   const observe = vi.fn(async () => null);
-  const sweep = mergeReconciler({ runs: async () => runs, resolutions: new RunResolutions(directory), observe, exclusive: work => work(), clock: () => now });
+  const sweep = mergeReconciler({ runs: async () => runs, resolutions: new RunResolutions(directory), observe, exclusive: work => work(), quiet: async () => true, clock: () => now });
   for (let round = 0; round < 3; round++) {
     for (let index = 0; index < 3; index++) runs.push(run(`new-${round}-${index}`, { updatedAt: now }));
     await sweep();

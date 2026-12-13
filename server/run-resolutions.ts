@@ -48,11 +48,23 @@ function unsettled(run: RunRecord, known: ReadonlyMap<string, Resolution>): bool
     delivery.nextAt === undefined && known.get(run.id)?.publishedSha !== delivery.sha;
 }
 
+/** An agent that works, waits or asks for permission may still change the run's checkout; so does work left open in it. */
+export async function atRest(run: RunRecord, found: MergedPull, deps: {
+  snapshot(agentId: string): Promise<{ status: string; waiting?: boolean; pendingPermissions: number } | null>;
+  openWork(run: RunRecord, expected: string): Promise<unknown>;
+}): Promise<boolean> {
+  const agent = run.current ? await deps.snapshot(run.current.agentId) : null;
+  if (agent && (agent.status === "running" || agent.status === "initializing" || agent.waiting || agent.pendingPermissions)) return false;
+  return !await deps.openWork(run, found.publishedSha);
+}
+
 export interface ReconcileDeps {
   runs(): Promise<readonly RunRecord[]>;
   resolutions: RunResolutions;
   /** Read-only. Null when nothing is provable. */
   observe(run: RunRecord): Promise<MergedPull | null>;
+  /** Asked right before writing: the run's agent is at rest and nothing of the run is open. */
+  quiet(run: RunRecord, found: MergedPull): Promise<boolean>;
   /** Runs the write between the manager's own mutations, so a removed run is never written about. */
   exclusive<T>(work: () => Promise<T>): Promise<T>;
   clock(): number;
@@ -85,7 +97,10 @@ export function mergeReconciler(deps: ReconcileDeps): () => Promise<void> {
         const found = await deps.observe(run).catch(() => null);
         if (!found) continue;
         await deps.exclusive(async () => {
-          if ((await deps.runs()).some(entry => entry.id === run.id)) await deps.resolutions.record({ ...found, run: run.id, at: deps.clock() });
+          // What was proven is of the delivery as it was read: a run that was removed or changed since is left alone.
+          const current = (await deps.runs()).find(entry => entry.id === run.id);
+          if (!current || JSON.stringify(current.delivery) !== JSON.stringify(run.delivery)) return;
+          if (await deps.quiet(current, found).catch(() => false)) await deps.resolutions.record({ ...found, run: run.id, at: deps.clock() });
         });
       }
     } finally {

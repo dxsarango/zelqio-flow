@@ -51,7 +51,7 @@ import { LocalPolicyUsage, PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { sessionStateRpc } from "./shared/session-state";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
-import { mergeReconciler, RunResolutions } from "./server/run-resolutions";
+import { atRest, mergeReconciler, RunResolutions } from "./server/run-resolutions";
 import { acknowledgeRun, RunAcknowledgements } from "./server/run-acknowledgements";
 import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
@@ -527,6 +527,7 @@ export default function contribute(server: PluginServerContext) {
       const saved = await readSettings();
       return saved ? git.observeMerged(run, settingsForRun(saved, run)) : null;
     },
+    quiet: (run, found) => atRest(run, found, { snapshot: agentId => port.snapshot(agentId), openWork: (entry, sha) => git.openWork(entry, sha) }),
   });
   const timer = setInterval(() => {
     void reconcileMerges().catch(() => undefined);

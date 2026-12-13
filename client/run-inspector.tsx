@@ -1,8 +1,8 @@
-import { flowEvidenceRpc as evidencePreviewRpc, flowRunsGetRpc as runsGetRpc } from "../shared/flow-snapshots";
+import { flowEvidenceRpc as evidencePreviewRpc, flowRunsAcknowledgeRpc, flowRunsGetRpc as runsGetRpc } from "../shared/flow-snapshots";
 
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Linking, Text, View } from "react-native";
 import { unwrapResult } from "../shared/rpc";
@@ -129,6 +129,13 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
   // A reading that failed to refresh, or of another attempt than the one shown, says nothing about its authority.
   const authority = session.isError || !session.data || session.data.epoch !== run?.attempts ? null : session.data.authority;
   const dates = dateFormatter(locale, "short");
+  const client = useQueryClient();
+  const mark = useRpc(flowRunsAcknowledgeRpc);
+  const acknowledge = useMutation({
+    mutationFn: async (incident: string) => unwrapResult(await mark({ id, incident })),
+    // Also after a refusal: the run may have changed since it was read.
+    onSettled: () => Promise.all([query.refetch(), client.invalidateQueries({ queryKey: ["zelqio.flow.run-activity"] })]),
+  });
   const aside = close ? <Button colors={colors} label={t("runList.back")} onPress={close} /> : null;
   if (query.isPending) return <Panel colors={colors} title={id} aside={aside}><Line colors={colors}>{t("runs.loading")}</Line></Panel>;
   if (!run) return <Panel colors={colors} title={id} aside={aside}>
@@ -177,6 +184,12 @@ export function RunInspector({ id, close, navigation, host, colors, openRun, tit
         <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t(open && !attention ? "runList.why.waiting" : "runList.why.title")}</Text>
         {why.map((line, index) => <Text key={index} selectable style={{ color: colors.foreground, fontSize: 12 }}>{line}</Text>)}
       </View> : null}
+      {attention && run.acknowledgeable ? <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
+        <Button colors={colors} label={t("runInspector.acknowledge")} disabled={acknowledge.isPending} onPress={() => acknowledge.mutate(run.acknowledgeable!)} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("runInspector.acknowledgeHint")}</Text>
+        {acknowledge.error ? <Text accessibilityLiveRegion="polite" selectable style={{ color: colors.statusWarning, fontSize: 12 }}>{acknowledge.error.message}</Text> : null}
+      </View> : null}
+      {run.acknowledgement ? <Line colors={colors} muted>{t("runInspector.acknowledged", { at: dates.format(new Date(run.acknowledgement.at)) })}</Line> : null}
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingTop: 8 }}>{t("runList.request")}</Text>
       <Text selectable style={{ color: colors.foreground, fontSize: 12, paddingHorizontal: 12, paddingBottom: 6 }}>{run.prompt.text}{run.prompt.truncated ? " …" : ""}</Text>
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", paddingHorizontal: 12, paddingTop: 6 }}>{t("runInspector.result")}</Text>
