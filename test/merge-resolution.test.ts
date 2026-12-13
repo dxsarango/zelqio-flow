@@ -163,4 +163,8 @@ it("withdraws a recorded merge once the run is not at rest or cannot be read, al
   await resolutions.record({ ...found, run: "other", at: 2 });
   await writeFile(join(directory, "run-resolutions.json"), "{");
   expect((await resolutions.read()).size).toBe(0);
+  // Nor when the file is gone and only the copy is left.
+  await rm(join(directory, "run-resolutions.json"));
+  expect(await readdir(directory)).toContain("run-resolutions.json.bak");
+  expect((await resolutions.read()).size).toBe(0);
 });
