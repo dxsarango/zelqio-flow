@@ -84,14 +84,19 @@ it("records nothing when the delivery changed while it was being read or the run
   expect((await resolutions.read()).size).toBe(0);
 
   const working = run("working", { current: { agentId: "agent-1", provider: "p", model: "m", startedAt: 1 } });
-  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: string | null = null) =>
-    atRest(working, found, { snapshot: async () => agent, openWork: async () => open });
-  expect(await at({ status: "idle", pendingPermissions: 0 })).toBe(true);
-  expect(await at(null)).toBe(true);
+  const idle = { status: "idle", pendingPermissions: 0 };
+  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: string | null = null,
+    queued: { depth: number } | null = { depth: 0 }) =>
+    atRest(working, found, { snapshot: async () => agent, queue: async () => queued, openWork: async () => open });
+  expect(await at(idle)).toBe(true);
+  expect(await at(null, null, null)).toBe(true);
   expect(await at({ status: "running", pendingPermissions: 0 })).toBe(false);
-  expect(await at({ status: "idle", pendingPermissions: 0, waiting: true })).toBe(false);
-  expect(await at({ status: "idle", pendingPermissions: 1 })).toBe(false);
-  expect(await at({ status: "idle", pendingPermissions: 0 }, "unpublished_work")).toBe(false);
+  expect(await at({ ...idle, waiting: true })).toBe(false);
+  expect(await at({ ...idle, pendingPermissions: 1 })).toBe(false);
+  expect(await at(idle, "unpublished_work")).toBe(false);
+  // A stopped turn keeps its messages held while the agent reads idle.
+  expect(await at(idle, null, { depth: 1 })).toBe(false);
+  expect(await at(idle, null, null)).toBeNull();
 });
 
 it("shows the resolution beside the recorded delivery and no longer asks for attention", () => {
@@ -137,3 +142,21 @@ it("looks at an older run even when newer ones keep arriving", async () => {
   }
   expect(observe.mock.calls.map(call => (call as unknown as [RunRecord])[0].id)).toContain("old");
 });
+
+it("withdraws a recorded merge once the run is no longer at rest, and keeps it while that cannot be told", async () => {
+  let now = 1_000_000;
+  const resolutions = new RunResolutions(directory);
+  await resolutions.record({ ...found, run: "blocked", at: 1 });
+  let quiet: boolean | null = true;
+  const observe = vi.fn(async () => null);
+  const sweep = mergeReconciler({ runs: async () => [run("blocked")], resolutions, observe, exclusive: work => work(), quiet: async () => quiet, clock: () => now });
+  for (const [state, size] of [[true, 1], [null, 1], [false, 0]] as const) {
+    quiet = state;
+    await sweep();
+    expect((await resolutions.read()).size).toBe(size);
+    now += 5 * 60_000;
+  }
+  await sweep();
+  expect(observe).toHaveBeenCalled();
+});
+

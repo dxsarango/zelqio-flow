@@ -527,7 +527,8 @@ export default function contribute(server: PluginServerContext) {
       const saved = await readSettings();
       return saved ? git.observeMerged(run, settingsForRun(saved, run)) : null;
     },
-    quiet: (run, found) => atRest(run, found, { snapshot: agentId => port.snapshot(agentId), openWork: (entry, sha) => git.openWork(entry, sha) }),
+    quiet: (run, found) => atRest(run, found, { snapshot: agentId => port.snapshot(agentId),
+      queue: async agentId => await port.queue?.(agentId) ?? null, openWork: (entry, sha) => git.openWork(entry, sha) }),
   });
   const timer = setInterval(() => {
     void reconcileMerges().catch(() => undefined);
