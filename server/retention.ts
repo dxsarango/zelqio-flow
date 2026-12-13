@@ -84,6 +84,8 @@ export interface PurgeDeps {
   gitJournal?: GitOperationJournal;
   /** When given, settled approvals older than the finished-run limit are dropped. */
   approvals?: ApprovalRequests;
+  /** When given, what was told about removed runs is forgotten with them. */
+  notices?: { forget(alive: (run: string) => boolean): Promise<void> };
   /** When given, what was found out about removed runs is forgotten with them. */
   resolutions?: { forget(alive: (run: string) => boolean): Promise<void> };
   policy: RetentionPolicy;
@@ -120,6 +122,7 @@ export async function purgeFinished(deps: PurgeDeps): Promise<PurgeResult> {
   const age = deps.policy.finishedDays * DAY;
   await deps.gitJournal?.forgetResolved(age);
   await deps.approvals?.forgetSettled(age);
+  await deps.notices?.forget(run => outcome.live.has(run));
   await deps.resolutions?.forget(run => outcome.live.has(run));
   return { removedRuns: outcome.removed, clearedResults: outcome.cleared, removedAttempts };
 }
@@ -136,6 +139,7 @@ export function exportRuns(runs: readonly RunRecord[]): ExportResult {
 /** The plugin's own state files. Settings live in Paseo; the Git project authorizations are the user's own and stay. */
 const STATE_STEMS = [
   "runs", "attempts", "git-operation-intents", "git-delivery-plans", "routing-decisions", "approval-requests", "coordination-lease", "provider-exhaustion",
+  "delivery-notices",
   "run-resolutions",
 ] as const;
 const VARIANT = /^(?:|\.bak|\.restore|\.tmp-.*|\.bak\.tmp-.*|\.corrupt-.*)$/;
