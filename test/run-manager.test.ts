@@ -474,6 +474,38 @@ describe("run manager: real orchestration loop over native agents", () => {
       delete (paseo as { messageEvidence?: unknown }).messageEvidence;
     });
 
+    it("keeps a resume that was once absent through failed reads, activity and a session that reads closed", async () => {
+      use("alpha", "primary");
+      let evidence: "absent" | "unknown" | "latest" = "absent";
+      Object.assign(paseo, { messageEvidence: vi.fn(async () => evidence) });
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        Object.assign(paseo.agents.get(id)!, { status: "running", lastError: undefined });
+        throw new Error("connection reset");
+      });
+      const look = async () => {
+        now = (await manager.list())[0]!.resumeAt! + 1;
+        await manager.tick();
+        return (await manager.list())[0]!;
+      };
+      await manager.tick();
+      expect(await look()).toMatchObject({ status: "waiting_quota", attention: true });
+      evidence = "unknown";
+      expect(await look()).toMatchObject({ status: "waiting_quota", pending: { kind: "resume" }, attention: true });
+      use("beta", "auxiliary"); // A target that could take the work over.
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
+      expect(await look()).toMatchObject({ status: "waiting_quota", pending: { kind: "resume" } });
+      expect(paseo.created).toHaveLength(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      Object.assign(paseo.agents.get("agent-1")!, { status: "running" });
+      evidence = "latest";
+      expect(await look()).toMatchObject({ status: "running", pending: null });
+      delete (paseo as { messageEvidence?: unknown }).messageEvidence;
+    });
+
     it("does not take an agent that is only waiting on its own work as proof that a resume arrived", async () => {
       use("alpha", "primary");
       const manager = build({ recheckMs: 500 });
