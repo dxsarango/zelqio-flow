@@ -7,7 +7,7 @@ import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
 import { coordinationProjects, coordinationWorkspace } from "./server/coordination-projects";
 import { coordinationOptionsRpc } from "./shared/coordination";
-import { childSummary, delegationTools } from "./server/delegation-tools";
+import { childSummary, delegationTools, missingCoordinationTools } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
@@ -485,7 +485,12 @@ export default function contribute(server: PluginServerContext) {
     const delegated = Object.hasOwn(request.metadata, "zelqio.parent") || Object.hasOwn(request.metadata, "zelqio.local");
     const coordinator = !delegated && (Object.hasOwn(request.metadata, "zelqio.run") || draftOrchestration(request.metadata) === "automatic");
     if (!coordinator) return request;
-    return { ...request, tools: [...request.tools, ...delegation], appendSystemPrompt: [...(request.appendSystemPrompt ?? []), DELEGATION_GUIDANCE] };
+    // A history open is not a turn: its capabilities say nothing about what the agent will have.
+    const missing = request.purpose === "history" ? undefined : missingCoordinationTools(request.capabilities);
+    if (missing) runs.sessionTools(request.agentId, missing);
+    // Guidance about tools the session will not have would only mislead the model.
+    return { ...request, tools: [...request.tools, ...delegation],
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...(missing?.length ? [] : [DELEGATION_GUIDANCE])] };
   });
 
   // A finished or failed turn is the moment a limit shows up, so react to it right away.
