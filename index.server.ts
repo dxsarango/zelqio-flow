@@ -50,6 +50,7 @@ import { LocalPolicyUsage, PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { sessionStateRpc } from "./shared/session-state";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
+import { mergeReconciler, RunResolutions } from "./server/run-resolutions";
 import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
@@ -93,6 +94,7 @@ export default function contribute(server: PluginServerContext) {
   const directory = stateDirectory();
   const runStore = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
   const attempts = new AttemptJournal(directory);
+  const resolutions = new RunResolutions(directory);
   const localPolicyUsage = new LocalPolicyUsage(directory);
   // The SDK adapter has no verified standing-policy sandbox. Leave that execution capability unavailable.
   const port = paseoAgentPort(api);
@@ -181,7 +183,7 @@ export default function contribute(server: PluginServerContext) {
   const purgeNow = async () => {
     const saved = await readSettings();
     if (!saved) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, policy: saved.retention, now: Date.now() }));
+    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, resolutions, policy: saved.retention, now: Date.now() }));
   };
   let lastPurge = 0;
   const purgeWhenDue = async () => {
@@ -307,11 +309,11 @@ export default function contribute(server: PluginServerContext) {
   };
   handleZelqio(server, runsPageRpc, async (input, { paseo }) => {
     await fresh(paseo);
-    return buildRunPage(await runs.list(), input, Date.now);
+    return buildRunPage(await runs.list(), input, Date.now, await resolutions.read());
   });
   handleZelqio(server, runsGetRpc, async (input, { paseo }) => {
     await fresh(paseo);
-    return buildRunDetail(await runs.list(), input.id, Date.now);
+    return buildRunDetail(await runs.list(), input.id, Date.now, await resolutions.read());
   });
   // Read-only and side-effect free: the composer indicator must not tick, reconcile or advance a lease just by being open.
   handleZelqio(server, sessionStateRpc, input => runs.sessionState(input.runId));
@@ -349,8 +351,8 @@ export default function contribute(server: PluginServerContext) {
     await fresh(paseo);
     return { connected: true as const };
   });
-  handleZelqio(server, flowRunsPageRpc, async input => buildRunPage(await readFlowRuns(), input, Date.now));
-  handleZelqio(server, flowRunsGetRpc, async input => buildRunDetail(await readFlowRuns(), input.id, Date.now));
+  handleZelqio(server, flowRunsPageRpc, async input => buildRunPage(await readFlowRuns(), input, Date.now, await resolutions.read()));
+  handleZelqio(server, flowRunsGetRpc, async input => buildRunDetail(await readFlowRuns(), input.id, Date.now, await resolutions.read()));
   handleZelqio(server, powerStateRpc, async (_input, { paseo }) => {
     await ready(paseo);
     return powerView();
@@ -507,7 +509,17 @@ export default function contribute(server: PluginServerContext) {
     await ready(paseo);
     await runs.permissionResolved(agent.id, requestId, resolution.behavior);
   });
+  // Merges made outside Zelqio Flow are looked for apart from the manager's queue: a slow GitHub read holds nothing back.
+  const reconcileMerges = mergeReconciler({
+    runs: readFlowRuns, resolutions, clock: Date.now,
+    exclusive: work => runs.maintain(work),
+    observe: async run => {
+      const saved = await readSettings();
+      return saved ? git.observeMerged(run, settingsForRun(saved, run)) : null;
+    },
+  });
   const timer = setInterval(() => {
+    void reconcileMerges().catch(() => undefined);
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
   }, TICK_MS);
   timer.unref?.();
