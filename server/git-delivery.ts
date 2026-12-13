@@ -739,8 +739,10 @@ export class GitDelivery {
 
   /**
    * Read-only: whether the pull request this run published was merged, and how the merged head relates to the published
-   * commit. Null when nothing is provable: remote access not authorized for the project, not merged, another repository,
-   * base or branch, or a head that no longer holds the commit (rewritten or rebased before the merge).
+   * commit. Null when nothing is provable or when something of the run is still open: the project no longer authorizes that
+   * publication; the publication was not recorded to this destination and base; an operation of the run is pending; its
+   * checkout or branch holds work beyond the commit; not merged; another repository, base or branch; or a head that no
+   * longer holds the commit (rewritten or rebased before the merge).
    */
   async observeMerged(run: RunRecord, settings: GitSettings): Promise<MergedPull | null> {
     const plan = run.gitPlan, candidate = run.delivery?.sha, prUrl = run.delivery?.prUrl;
@@ -750,6 +752,23 @@ export class GitDelivery {
     if (tree.repository !== plan.repository) return null;
     const target = await this.destination(tree, settings);
     if (!target || prUrl.toLowerCase() !== "https://github.com/" + target.repository + "/pull/" + number) return null;
+    // Reading needs what publishing needed, and an explicit refusal to fetch is honoured.
+    const fetch = evaluate(target.grant.policy, { action: "git.fetch", resource: this.resource(target, "git.fetch", target.base) });
+    if (!this.allowed(target, "git.push", plan.branch) || !this.allowed(target, "pr.create", target.base) ||
+        fetch.reason.startsWith("denied_by_")) return null;
+    // The base is the one the commit was published to, not whatever the grant names now.
+    const identity = remoteIdentity(plan.repository, target);
+    const { plans } = await this.plans.snapshot();
+    if (!Object.values(plans).some(entry => entry.id.startsWith(run.id + "-push") && entry.repository === identity &&
+        entry.targetRef === branchRef(plan.branch) && entry.expectedSha === candidate)) return null;
+    if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) return null;
+    if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
+      const work = await this.managed(plan);
+      if (work.head !== candidate || work.operation || work.tracked.length || work.untracked.length) return null;
+    } else {
+      const tip = (await this.git(tree.cwd, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
+      if (tip && tip !== candidate) return null;
+    }
     const pr = await this.api(tree.cwd, pull, "repos/" + target.repository + "/pulls/" + number);
     if (!pr.merged_at || !pr.merge_commit_sha || pr.head.ref !== plan.branch || pr.head.repo?.full_name.toLowerCase() !== target.origin ||
         pr.base.repo.full_name.toLowerCase() !== target.repository || pr.base.ref !== target.base) return null;

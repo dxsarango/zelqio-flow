@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApprovalRequests } from "../server/approval-requests";
 import { GitDelivery } from "../server/git-delivery";
+import { GitOperationJournal } from "../server/git-operation-journal";
 import { runGitCommand, type GitRunner } from "../server/git-runner";
 import { deliveriesDecideRpc, runRecord, type RunDelivery } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
@@ -157,6 +158,7 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
     mergeOutside: (head?: string) => { pr = { ...pr!, state: "closed", merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: "a".repeat(40),
       head: { ...pr!.head, sha: head ?? pr!.head.sha } }; },
     renameHead: (ref: string) => { pr!.head.ref = ref; },
+    retarget: (ref: string) => { pr!.base.ref = ref; },
     /** The fake forge opens its pull request for this candidate on this base from now on. */
     follow: (head: string, onto: string) => { candidate = head; base = onto; },
     get run() { return run; },
@@ -557,5 +559,59 @@ describe("a pull request merged outside Zelqio Flow", () => {
     s.renameHead("docs/another");
     expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
   });
-});
 
+  const published = async () => {
+    const s = await scenario(false);
+    await s.cycle();
+    s.mergeOutside(moved);
+    expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
+    return s;
+  };
+
+  it("keeps to the base the commit was published to, when the pull request and the grant are moved to another", async () => {
+    const s = await published();
+    s.retarget("release");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    const file = join(s.state, "git-projects.json");
+    const grants = JSON.parse(await readFile(file, "utf8"));
+    grants[0].base = "release";
+    grants[0].policy.project.push({ effect: "allow", action: "pr.create", resource: repository + ":refs/heads/release" });
+    await writeFile(file, JSON.stringify(grants));
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+  });
+
+  it("reads nothing once the project no longer authorizes that publication or refuses fetching", async () => {
+    const s = await published();
+    const sent = s.forge.length;
+    for (const action of ["git.fetch", "pr.create"]) {
+      await s.grant([{ effect: "deny", action, resource: repository + ":refs/heads/main" }]);
+      expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    }
+    expect(s.forge).toHaveLength(sent);
+  });
+
+  it("leaves the run as it is while its checkout or branch holds more work or an operation is pending", async () => {
+    const s = await published();
+    const cwd = join(s.state, "..", "approval");
+    await writeFile(join(cwd, "notes.txt"), "not published\n");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(cwd, "add", "--", "notes.txt");
+    await git(cwd, "commit", "-m", "docs: more work");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(cwd, "reset", "--hard", s.candidate);
+    expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
+
+    // A retired checkout leaves the branch, which must not hold more than the commit either.
+    await git(s.source, "worktree", "remove", "--", cwd);
+    expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
+    const branch = s.run.gitPlan!.branch;
+    const ahead = await git(s.source, "commit-tree", s.candidate + "^{tree}", "-p", s.candidate, "-m", "docs: later");
+    await git(s.source, "update-ref", "refs/heads/" + branch, ahead);
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(s.source, "update-ref", "refs/heads/" + branch, s.candidate);
+
+    expect(await new GitOperationJournal(s.state).recordIntent({ id: "approval-merge", repository: "r", targetRef: "refs/zelqio/merge/approval",
+      previousSha: s.candidate, expectedSha: moved })).toBe("recorded");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+  });
+});

@@ -75,8 +75,10 @@ export function mergeReconciler(deps: ReconcileDeps): () => Promise<void> {
     try {
       const known = await deps.resolutions.read();
       const now = deps.clock();
+      // Longest waiting first: a run never looked at has waited since it last changed, so newer ones cannot starve it.
+      const since = (run: RunRecord) => next.get(run.id)?.at ?? run.updatedAt;
       const due = (await deps.runs()).filter(run => unsettled(run, known) && (next.get(run.id)?.at ?? 0) <= now)
-        .sort((a, b) => (next.get(a.id)?.at ?? 0) - (next.get(b.id)?.at ?? 0) || b.updatedAt - a.updatedAt).slice(0, PER_SWEEP);
+        .sort((a, b) => since(a) - since(b)).slice(0, PER_SWEEP);
       for (const run of due) {
         const wait = Math.min((next.get(run.id)?.wait ?? FIRST_WAIT / 2) * 2, LONGEST_WAIT);
         next.set(run.id, { at: now + wait, wait });

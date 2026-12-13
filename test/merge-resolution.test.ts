@@ -102,3 +102,16 @@ it("is forgotten with the retention of its run and with the local data", async (
   await deleteLocalState({ directory, store, attempts });
   expect((await readdir(directory)).filter(name => name.startsWith("run-resolutions"))).toEqual([]);
 });
+
+it("looks at an older run even when newer ones keep arriving", async () => {
+  let now = 1_000_000;
+  const runs = [run("old", { updatedAt: 10 })];
+  const observe = vi.fn(async () => null);
+  const sweep = mergeReconciler({ runs: async () => runs, resolutions: new RunResolutions(directory), observe, exclusive: work => work(), clock: () => now });
+  for (let round = 0; round < 3; round++) {
+    for (let index = 0; index < 3; index++) runs.push(run(`new-${round}-${index}`, { updatedAt: now }));
+    await sweep();
+    now += 1_000;
+  }
+  expect(observe.mock.calls.map(call => (call as unknown as [RunRecord])[0].id)).toContain("old");
+});
