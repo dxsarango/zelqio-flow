@@ -106,4 +106,6 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 | F13 | La apertura de un coordinador lee `request.capabilities` de `agent.open.before`: sin herramientas de coordinación no se añade su guía y la ejecución pide atención. La autoridad se sigue confirmando al invocar las herramientas | 2026-12-12 |
 | F40 | La entrega de una coordinación que cambia (PR publicada o fusionada, bloqueo, commit local) envía una notificación nativa de Paseo, sin texto del encargo y sin despertar al modelo. La fila en la conversación del coordinador requiere validación visual | 2026-12-12 |
 
+| F18 | La confirmación de una reanudación pendiente usa el `clientMessageId` de la línea de tiempo nativa en lugar de deducirlo del estado del agente. Validado en daemon 0.21.1 aislado | 2026-12-12 |
+
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).

@@ -101,6 +101,34 @@ it("sends Auto Accept only to switch it off", async () => {
   expect(configs).toEqual([{ provider: "opencode/m", options: { auto_accept: false } }, { provider: "opencode/m" }]);
 });
 
+it("tells whether a sent message is in the whole timeline, by its identifier", async () => {
+  let page: unknown;
+  const refetch = vi.fn(async () => page);
+  const port = paseoAgentPort(() => ({ agents: { ref: () => ({ timeline: { refetch } }) } }) as unknown as PaseoApi);
+  const user = (clientMessageId: string | undefined, turnId?: string) => ({ turnId, item: { type: "user_message", text: "x", clientMessageId } });
+  const reply = (turnId: string, type = "assistant_message") => ({ turnId, item: { type, text: "y" } });
+  const evidence = (id: string) => port.messageEvidence!("a", id);
+  page = { entries: [user("run-a1", "t1"), reply("t1"), user("run-r1", "t2"), reply("t2", "tool_call")], hasOlder: false };
+  expect(await evidence("run-r1")).toBe("latest");
+  expect(await evidence("run-a1")).toBe("superseded");
+  expect(await evidence("run-r2")).toBe("absent");
+  // Recorded without a turn (rejected), or with a turn the agent never wrote in (stopped while starting).
+  page = { entries: [user("run-a1", "t1"), reply("t1"), user("run-r1")], hasOlder: false };
+  expect(await evidence("run-r1")).toBe("unknown");
+  page = { entries: [user("run-a1", "t1"), reply("t1"), user("run-r1", "t2"), { turnId: "t2", item: { type: "error" } }], hasOlder: false };
+  expect(await evidence("run-r1")).toBe("unknown");
+  // A reloaded history that restored the prompt under the provider's identifier only, or another run's message.
+  page = { entries: [user("run-a1", "t1"), user(undefined)], hasOlder: false };
+  expect(await evidence("run-r1")).toBe("unknown");
+  page = { entries: [user("run-a1", "t1"), user("other-a1", "t2")], hasOlder: false };
+  expect(await evidence("run-r1")).toBe("unknown");
+  page = { entries: [user("run-a1")], hasOlder: true };
+  expect(await evidence("run-r1")).toBe("unknown");
+  page = { entries: [], hasOlder: false };
+  expect(await evidence("run-r1")).toBe("unknown");
+  expect(refetch).toHaveBeenCalledWith({ direction: "tail", limit: 0 });
+});
+
 it("reads the agent's native queue from the 0.19 handle", async () => {
   const list = vi.fn(async () => ({ held: true, items: [{ id: "m1" }, { id: "m2" }] }));
   const api = { agents: { ref: () => ({ queue: { list } }) } } as unknown as PaseoApi;
