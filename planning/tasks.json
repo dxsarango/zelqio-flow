@@ -4052,6 +4052,23 @@
           "date": "2026-12-13",
           "notes": "No hay contrato nativo para añadir denegaciones por agente ni para enviar solo si el agente está inactivo. La PR #234 sigue en borrador sin fusionar. Propuesta de recuperación de entregas en docs/ux/S11-T10-delivery-recovery-proposal.md, pendiente de aprobación.",
           "limitations": "Análisis de código; la propuesta upstream no se ha publicado."
+        },
+        {
+          "kind": "review",
+          "command": "npm test, comprobación de tipos, lint y revisión independiente del SHA exacto de la PR #220 (Active, Attention, History y marcar como vista)",
+          "result": "PASS",
+          "sha": "46968936929202b7807b261fefb60ebcad7a277a",
+          "date": "2026-12-13",
+          "notes": "Aprobada tras cuatro rondas. La marca exige agente en reposo y nada sin publicar, y se retira con nueva actividad o al detectar trabajo abierto. La PR sigue en borrador a la espera de la validación visual del propietario.",
+          "limitations": "Capturas con ejecuciones sintéticas en un daemon aislado; sin proveedores reales. En una copia adoptada solo se miran la rama actual y su índice, y un commit propio impide marcar aunque se haya subido."
+        },
+        {
+          "kind": "e2e",
+          "command": "node poc/e2e/coordination.mjs y node poc/e2e/delegation.mjs sobre main c9cc088 (Paseo 0.21.1 aislado, proveedores sintéticos)",
+          "result": "PASS",
+          "date": "2026-12-13",
+          "notes": "Coordinación gestionada y D1-D7 en PASS con las correcciones finales de #239 y #240.",
+          "limitations": "No cubre los avisos de entrega en un dispositivo ni una fusión externa real."
         }
       ]
     },
