@@ -103,5 +103,6 @@ Resultados con Paseo 0.21.1 después de la migración. No sustituyen la auditor�
 | F13 | Coordinación gestionada validada con proveedores reales en 0.21.1 (autoridad, delegación, integración, revisión independiente). Falta aprovechar `request.capabilities` | 2026-12-11 |
 | F15 | Informes e integración de hijos validados en el ciclo real. Limitación 2 de la migración sigue abierta | 2026-12-11 |
 | F18 | Sin reanudaciones por cuota en el ciclo real. Limitaciones 1 y 3 de la migración siguen abiertas | 2026-12-11 |
+| F13 | La apertura de un coordinador lee `request.capabilities` de `agent.open.before`: sin herramientas de coordinación no se añade su guía y la ejecución pide atención. La autoridad se sigue confirmando al invocar las herramientas | 2026-12-12 |
 
 Evidencia: [segundo ciclo real](evidence/S11-T10-second-real-cycle-2026-12-11.md).
