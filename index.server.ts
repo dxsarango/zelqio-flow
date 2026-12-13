@@ -355,7 +355,7 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, flowConnectionRpc, async () => ({ connected: runtimeConnected }));
   const rest: RestDeps = { snapshot: agentId => port.snapshot(agentId), queue: async agentId => await port.queue?.(agentId) ?? null,
     openWork: (run, expected) => git.openWork(run, expected) };
-  const openOf = (run: RunRecord) => unrest(run, undefined, rest);
+  const openOf = (run: RunRecord) => unrest(run, undefined, { ...rest, openWork: entry => git.heldWork(entry) });
   // Not awaited by the hooks: it takes its turn between the manager's mutations.
   const seenNoLonger = (agentId: string) =>
     void runs.maintain(() => withdrawForAgent({ runs: readFlowRuns, acknowledgements }, agentId)).catch(() => undefined);

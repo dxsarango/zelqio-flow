@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile, readdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -630,15 +630,20 @@ describe("a pull request merged outside Zelqio Flow", () => {
     // An adopted run that stopped on the main checkout: nothing was planned for it.
     const adopted = (await s.delivery.baseline(s.source))!;
     const run = { ...s.run, id: "run-adopted", cwd: s.source, adopted, gitPlan: undefined, delivery: { state: "manual" as const, reason: "main_checkout" } };
-    expect(await s.delivery.openWork(run)).toBeNull();
+    expect(await s.delivery.heldWork(run)).toBeNull();
     await writeFile(join(s.source, "left.txt"), "not committed\n");
-    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
     await git(s.source, "add", "--", "left.txt");
     await git(s.source, "commit", "-m", "docs: left here");
-    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
+    // The branch may be gone from the remote since it was last fetched.
     await git(s.source, "update-ref", "refs/remotes/origin/left", "HEAD");
-    expect(await s.delivery.openWork(run)).toBeNull();
-    expect(await s.delivery.openWork({ ...run, cwd: join(s.source, "gone") })).toBe("unpublished_work");
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
+    await git(s.source, "reset", "--hard", adopted.head);
+    expect(await s.delivery.heldWork(run)).toBeNull();
+    // Following a merge does not depend on the adopted agent's own checkout.
+    expect(await s.delivery.openWork({ ...run, cwd: join(s.source, "gone") })).toBeNull();
+    expect(await s.delivery.heldWork({ ...run, cwd: join(s.source, "gone") })).toBe("unpublished_work");
   });
 
   it("misses nothing staged or committed with an old date in an adopted checkout, and leaves no file in its repository", async () => {
@@ -654,15 +659,15 @@ describe("a pull request merged outside Zelqio Flow", () => {
     await writeFile(join(s.source, "kept.txt"), "staged\n");
     await git(s.source, "add", "--", "kept.txt");
     await writeFile(join(s.source, "kept.txt"), "as committed\n");
-    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
     await git(s.source, "reset", "--", "kept.txt");
-    expect(await s.delivery.openWork(run)).toBeNull();
+    expect(await s.delivery.heldWork(run)).toBeNull();
 
     await git(s.source, "config", "core.splitIndex", "true");
     await writeFile(join(s.source, "kept.txt"), "edited\n");
     const shared = async () => (await readdir(join(s.source, ".git"))).filter(name => name.startsWith("sharedindex.")).sort();
     const before = await shared();
-    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
     expect(await shared()).toEqual(before);
     await git(s.source, "checkout", "--", "kept.txt");
 
@@ -673,7 +678,30 @@ describe("a pull request merged outside Zelqio Flow", () => {
     } finally {
       delete process.env.GIT_COMMITTER_DATE;
     }
-    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
+  });
+
+  it("inspects a submodule of an adopted checkout without rewriting its index", async () => {
+    const s = await published();
+    const library = join(s.state, "..", "library");
+    await mkdir(library);
+    await git(library, "init", "--quiet");
+    await writeFile(join(library, "lib.txt"), "library\n");
+    await git(library, "add", "--", "lib.txt");
+    await git(library, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "docs: library");
+    await git(s.source, "-c", "protocol.file.allow=always", "submodule", "add", "--", library, "vendored");
+    await git(s.source, "config", "submodule.vendored.ignore", "all");
+    await git(s.source, "commit", "-m", "chore: vendored library");
+    const adopted = (await s.delivery.baseline(s.source))!;
+    const run = { ...s.run, id: "run-adopted", cwd: s.source, adopted, gitPlan: undefined, delivery: { state: "manual" as const, reason: "main_checkout" } };
+    await writeFile(join(s.source, "left.txt"), "not committed\n");
+    // Same content with another time: a status that may take locks would refresh the submodule's index.
+    const later = new Date(Date.now() + 60_000);
+    await utimes(join(s.source, "vendored", "lib.txt"), later, later);
+    const index = join(s.source, ".git", "modules", "vendored", "index");
+    const before = await readFile(index);
+    expect(await s.delivery.heldWork(run)).toBe("unpublished_work");
+    expect((await readFile(index)).equals(before)).toBe(true);
   });
 
   it("leaves the run as it is while its checkout or branch holds more work or an operation is pending", async () => {

@@ -742,9 +742,9 @@ export class GitDelivery {
 
   /**
    * Whether the checkout of an adopted agent, which is not the one the delivery publishes from, holds anything that neither
-   * the baseline, the expected commit nor a remote branch has: files that differ from the expected commit, entries staged
-   * with other content, or commits, however they are dated. What cannot be read counts. The working files are compared
-   * through a private index, and no object is written.
+   * the baseline nor the expected commit has: files that differ from the expected commit, entries staged with other content,
+   * or commits, however they are dated. A fetched remote ref proves nothing here: its branch may be gone from the remote.
+   * What cannot be read counts. The working files are compared through a private index; no object is written.
    */
   private async adoptedWork(run: RunRecord, expected: string): Promise<boolean> {
     const baseline = run.adopted!;
@@ -761,32 +761,44 @@ export class GitDelivery {
         try {
           await this.gitIndex(tree.cwd, index, "read-tree", expected);
           await this.gitIndex(tree.cwd, index, "update-index", "-q", "--refresh").catch(error => { if (!errorCode(error, 1)) throw error; });
-          if (nul(await this.gitIndex(tree.cwd, index, "diff-files", "--ignore-submodules=none", "--name-only", "-z")).length ||
+          if (nul(await this.gitIndex(tree.cwd, index, "--no-optional-locks", "diff-files", "--ignore-submodules=none",
+              "--name-only", "-z")).length ||
               nul(await this.gitIndex(tree.cwd, index, "ls-files", "-z", "--others", "--exclude-standard")).length) return true;
         } finally {
           await rm(index, { force: true });
         }
       }
-      return !!(await this.gitLocal(tree.cwd, "rev-list", "-n", "1", "HEAD", "--not", "--remotes", baseline.head, expected)).trim();
+      return !!(await this.gitLocal(tree.cwd, "rev-list", "-n", "1", "HEAD", "--not", baseline.head, expected)).trim();
     } catch {
       return true;
     }
   }
 
+  /** A published or merged run expects its commit; any other, the one it started from. */
+  private expectedCommit(run: RunRecord): string | undefined {
+    const delivery = run.delivery;
+    return delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state))
+      ? delivery.sha : run.gitPlan?.baseSha ?? run.adopted?.head;
+  }
+
+  /** openWork, and also the checkout of an adopted agent: what a person asks to stop seeing must hold nothing in either. */
+  async heldWork(run: RunRecord): Promise<"operation_pending" | "unpublished_work" | null> {
+    const open = await this.openWork(run);
+    if (open || !run.adopted) return open;
+    return await this.adoptedWork(run, this.expectedCommit(run)!) ? "unpublished_work" : null;
+  }
+
   /**
    * Without any transport and changing nothing of the run: what of it is still open in Git. A pending operation, or work
-   * beyond the expected commit that exists only in its checkout or branch. A published or merged run expects its commit;
-   * any other, the base it started from.
+   * beyond the expected commit that exists only in its delivery checkout or branch.
    */
   async openWork(run: RunRecord, expected?: string): Promise<"operation_pending" | "unpublished_work" | null> {
     if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) {
       return "operation_pending";
     }
-    const plan = run.gitPlan, delivery = run.delivery;
-    const head = expected ?? (delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state))
-      ? delivery.sha : plan?.baseSha ?? run.adopted?.head);
-    if (run.adopted && await this.adoptedWork(run, head!)) return "unpublished_work";
+    const plan = run.gitPlan;
     if (!plan) return null;
+    const head = expected ?? this.expectedCommit(run)!;
     // Only the planned checkout may hold the branch: any other holds it because it was moved, or is another copy, and what
     // is in it cannot be told from the branch. A retired checkout leaves no registration.
     const real = (path: string) => realpath(path).catch(() => path);
