@@ -9,7 +9,7 @@ import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
 import { AttemptJournal } from "../server/attempt-journal";
 import { ProviderExhaustion } from "../server/provider-exhaustion";
-import { classifyCreateFailure, RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
+import { classifyCreateFailure, RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput, trimHistory } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 
 const HOUR = 3_600_000;
@@ -1700,4 +1700,16 @@ describe("run manager: real orchestration loop over native agents", () => {
     });
   });
 
+});
+
+it("never trims away the note that holds a pending resume", () => {
+  const mark = { at: 1, kind: "waiting" as const, note: "The timeline does not hold the resume; it is not sent again until a person checks the agent." };
+  const later = Array.from({ length: 250 }, (_, at) => ({ at: at + 2, kind: "progress" as const }));
+  const run = (history: unknown[], pending: unknown = { kind: "resume", key: "run-r1" }) => ({ history, pending }) as never;
+  const kept = trimHistory(run([mark, ...later]));
+  expect(kept).toHaveLength(200);
+  expect(kept[0]).toEqual(mark);
+  // Released resumes and runs with nothing pending keep only the newest entries.
+  expect(trimHistory(run([mark, ...later], null))).not.toContainEqual(mark);
+  expect(trimHistory(run([mark, { at: 1, kind: "resumed" }, ...later]))).not.toContainEqual(mark);
 });
