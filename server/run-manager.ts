@@ -122,8 +122,9 @@ export interface CreateAgentInput {
 }
 
 /**
- * Whether a sent message is in the agent's timeline, by its own identifier. `latest`: it is, and nothing was written to the
- * agent after it. `superseded`: it is, and a later user message exists. `absent`: the whole history does not hold it.
+ * Whether a sent message is in the agent's timeline, by its own identifier. `latest`: it is the last user message and the
+ * agent produced output in its turn. `superseded`: it is, and a later user message exists. `absent`: the whole history
+ * does not hold it and the last user message still carries an identifier of the same run.
  */
 export type MessageEvidence = "latest" | "superseded" | "absent" | "unknown";
 
