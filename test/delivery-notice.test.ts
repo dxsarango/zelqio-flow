@@ -67,7 +67,7 @@ it("never claims a publication, a review or CI it cannot show, and identifies no
   }
   expect(deliveryNotice(before, run({ state: "review", sha, prUrl: pr, reason: "awaiting_pull_request_head" }), [])).toBeNull();
   const tasks = [{ parentRunId: "run", capability: "test", status: "delivered" }] as RunRecord[];
-  for (const delivery of [{ state: "local" as const }, { state: "manual" as const, reason: "dirty" }, { state: "remote_denied" as const },
+  for (const delivery of [{ state: "local" as const }, { state: "direct" as const }, { state: "manual" as const, reason: "dirty" }, { state: "remote_denied" as const },
     { state: "blocked" as const, reason: "remote_ref_changed", prUrl: pr }]) {
     const told = deliveryNotice(before, run({ ...delivery, sha }, { reviews: [review("approved", 1)] }), tasks)!;
     expect(JSON.stringify(told.input)).not.toContain("aaaaaaa");

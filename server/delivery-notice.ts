@@ -51,8 +51,11 @@ export class DeliveryNotices {
 }
 
 const NEEDS_PERSON = new Set(["remote_access_denied", "delivery_settings_changed", "approval_invalidated"]);
-/** The facts that prove the commit left the machine: only their notices identify it or what was found about it. */
-const PUBLISHED = new Set(["published", "checks_failed", "merged", "direct"]);
+/**
+ * The facts that prove the commit left the machine, all backed by a pull request: only their notices identify it or what
+ * was found about it. A direct delivery can target a repository on this machine, so it proves nothing of the sort.
+ */
+const PUBLISHED = new Set(["published", "checks_failed", "merged"]);
 
 /** The delivery fact worth telling a person about, if any. Moving between waiting states of one pull request is not news. */
 function deliveryFact(run: RunRecord): string | undefined {
