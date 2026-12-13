@@ -1510,7 +1510,10 @@ export class RunManager {
       // A person who archived the agent ended it on purpose: only an agent that vanished or closed is replaced.
       // A closed session that can be restored is reopened first, a bounded number of times.
       if (await this.reopenClosed(run, snapshot)) return;
-      if (!snapshot?.archived && await this.reassignLost(run, children)) return;
+      // As in recover(): a held resume may have run, so nothing takes its work over.
+      const held = this.resumeHeld(run);
+      if (held && snapshot && !snapshot.archived) return;
+      if (!held && !snapshot?.archived && await this.reassignLost(run, children)) return;
       await this.save(this.note({ ...run, status: "failed", error: "The agent is no longer available.", attention: false, stall: undefined }, "failed", { agentId: run.current.agentId }));
       return;
     }
@@ -1535,17 +1538,16 @@ export class RunManager {
         return;
       }
       // A turn that started after the resume was marked proves nothing on its own: a history without the message says it
-      // never arrived. That is written down, so that no later look takes activity or a failed read as proof.
+      // never arrived. That is written down, so that no later look takes activity or a failed read as proof. The run stays
+      // running: its agent is working, and cancelling or the time budget must still stop it.
       const resuming = run.pending?.kind === "resume" && !pendingReport;
-      if (resuming && await this.resumeEvidence(run) === "absent") {
-        await this.save(this.note({ ...run, status: "waiting_quota", resumeAt: this.clock() + this.recheckMs, attention: true }, "waiting", { note: RESUME_ABSENT }));
-        return;
-      }
-      const confirmed = resuming ? this.confirmResume(run) : run;
+      const absent = resuming && await this.resumeEvidence(run) === "absent";
+      const confirmed = !resuming ? run : !absent ? this.confirmResume(run)
+        : this.resumeHeld(run) ? run : this.note(run, "waiting", { agentId: run.current.agentId, note: RESUME_ABSENT });
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
       const missing = run.parentRunId === null && run.capability === "coordinate" ? this.toolsMissing.get(run.current.agentId) : undefined;
-      const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined || missing !== undefined;
+      const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined || missing !== undefined || absent;
       const stallChanged = (lastProgressAt !== undefined) !== (run.stall !== undefined);
       // Said once, as soon as the run is watched: waiting for the answer to find out costs the whole coordination.
       const toldMissing = missing && !run.history.some(entry => entry.note?.startsWith(NO_TOOLS));
