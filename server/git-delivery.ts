@@ -750,9 +750,13 @@ export class GitDelivery {
     const plan = run.gitPlan;
     if (!plan) return null;
     if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
-      const work = await this.managed(plan, true);
-      return work.head !== expected || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
+      const work = await this.managed(plan, true).catch(error => { if (error instanceof DeliveryBlocked) return null; throw error; });
+      return !work || work.head !== expected || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
     }
+    // A retired checkout leaves no registration. One that still holds the branch was moved or removed by hand, or is
+    // another checkout of it: what it holds cannot be told from the branch.
+    const worktrees = nul(await this.gitLocal(plan.source, "worktree", "list", "--porcelain", "-z"));
+    if (worktrees.includes("branch " + branchRef(plan.branch))) return "unpublished_work";
     const tip = (await this.gitLocal(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
     return tip && tip !== expected ? "unpublished_work" : null;
   }

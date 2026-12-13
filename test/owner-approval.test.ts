@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -632,6 +632,15 @@ describe("a pull request merged outside Zelqio Flow", () => {
     await git(s.source, "worktree", "remove", "--", cwd);
     expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
     const branch = s.run.gitPlan!.branch;
+    // Moved elsewhere with a change in it, the branch alone says nothing about what it holds.
+    const moved_to = join(s.state, "..", "moved");
+    await git(s.source, "worktree", "add", "--", cwd, branch);
+    await git(s.source, "worktree", "move", "--", cwd, moved_to);
+    await writeFile(join(moved_to, "notes.txt"), "not published\n");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await rename(moved_to, moved_to + "-by-hand");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(s.source, "worktree", "prune");
     const ahead = await git(s.source, "commit-tree", s.candidate + "^{tree}", "-p", s.candidate, "-m", "docs: later");
     await git(s.source, "update-ref", "refs/heads/" + branch, ahead);
     expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
