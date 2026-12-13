@@ -749,14 +749,24 @@ export class GitDelivery {
     }
     const plan = run.gitPlan;
     if (!plan) return null;
+    // Only the planned checkout may hold the branch: any other holds it because it was moved, or is another copy, and what
+    // is in it cannot be told from the branch. A retired checkout leaves no registration.
+    const real = (path: string) => realpath(path).catch(() => path);
+    const planned = plan.cwd ? await real(plan.cwd) : undefined;
+    let listed = "", held = false;
+    for (const line of nul(await this.gitLocal(plan.source, "worktree", "list", "--porcelain", "-z"))) {
+      if (line.startsWith("worktree ")) listed = line.slice(9);
+      else if (line === "branch " + branchRef(plan.branch)) {
+        if (!planned || !samePath((await real(listed)).replaceAll("\\", "/"), planned.replaceAll("\\", "/"))) return "unpublished_work";
+        held = true;
+      }
+    }
     if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
-      const work = await this.managed(plan, true).catch(error => { if (error instanceof DeliveryBlocked) return null; throw error; });
+      // A directory that cannot be proven to be the clean checkout counts as open.
+      const work = await this.managed(plan, true).catch(() => null);
       return !work || work.head !== expected || work.operation || work.tracked.length || work.untracked.length ? "unpublished_work" : null;
     }
-    // A retired checkout leaves no registration. One that still holds the branch was moved or removed by hand, or is
-    // another checkout of it: what it holds cannot be told from the branch.
-    const worktrees = nul(await this.gitLocal(plan.source, "worktree", "list", "--porcelain", "-z"));
-    if (worktrees.includes("branch " + branchRef(plan.branch))) return "unpublished_work";
+    if (held) return "unpublished_work";
     const tip = (await this.gitLocal(plan.source, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
     return tip && tip !== expected ? "unpublished_work" : null;
   }

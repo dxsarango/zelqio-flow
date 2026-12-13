@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -638,6 +638,10 @@ describe("a pull request merged outside Zelqio Flow", () => {
     await git(s.source, "worktree", "move", "--", cwd, moved_to);
     await writeFile(join(moved_to, "notes.txt"), "not published\n");
     expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    // The old path made again as an empty folder proves nothing about the moved one.
+    await mkdir(cwd);
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await rm(cwd, { recursive: true });
     await rename(moved_to, moved_to + "-by-hand");
     expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
     await git(s.source, "worktree", "prune");

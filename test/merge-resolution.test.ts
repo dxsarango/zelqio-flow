@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -96,7 +96,7 @@ it("records nothing when the delivery changed while it was being read or the run
   expect(await at(idle, "unpublished_work")).toBe(false);
   // A stopped turn keeps its messages held while the agent reads idle.
   expect(await at(idle, null, { depth: 1 })).toBe(false);
-  expect(await at(idle, null, null)).toBeNull();
+  expect(await at(idle, null, null)).toBe(false);
 });
 
 it("shows the resolution beside the recorded delivery and no longer asks for attention", () => {
@@ -144,14 +144,14 @@ it("looks at an older run even when newer ones keep arriving", async () => {
   expect(observe.mock.calls.map(call => (call as unknown as [RunRecord])[0].id)).toContain("old");
 });
 
-it("withdraws a recorded merge once the run is no longer at rest, and keeps it while that cannot be told", async () => {
+it("withdraws a recorded merge once the run is not at rest or cannot be read, also from the backup", async () => {
   let now = 1_000_000;
   const resolutions = new RunResolutions(directory);
   await resolutions.record({ ...found, run: "blocked", at: 1 });
-  let quiet: boolean | null = true;
+  let quiet = () => Promise.resolve(true);
   const observe = vi.fn(async () => null);
-  const sweep = mergeReconciler({ runs: async () => [run("blocked")], resolutions, observe, exclusive: work => work(), quiet: async () => quiet, clock: () => now });
-  for (const [state, size] of [[true, 1], [null, 1], [false, 0]] as const) {
+  const sweep = mergeReconciler({ runs: async () => [run("blocked")], resolutions, observe, exclusive: work => work(), quiet: () => quiet(), clock: () => now });
+  for (const [state, size] of [[() => Promise.resolve(true), 1], [() => Promise.reject(new Error("Paseo cannot be read")), 0]] as const) {
     quiet = state;
     await sweep();
     expect((await resolutions.read()).size).toBe(size);
@@ -159,5 +159,8 @@ it("withdraws a recorded merge once the run is no longer at rest, and keeps it w
   }
   await sweep();
   expect(observe).toHaveBeenCalled();
+  // A damaged file is not repaired from an older copy: nothing is taken as resolved.
+  await resolutions.record({ ...found, run: "other", at: 2 });
+  await writeFile(join(directory, "run-resolutions.json"), "{");
+  expect((await resolutions.read()).size).toBe(0);
 });
-

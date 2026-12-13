@@ -524,7 +524,8 @@ export default function contribute(server: PluginServerContext) {
       queue: async agentId => await port.queue?.(agentId) ?? null, openWork: (entry, sha) => git.openWork(entry, sha) }),
   });
   const timer = setInterval(() => {
-    void reconcileMerges().catch(() => undefined);
+    // Without a connection no agent can be read, and every recorded merge would be withdrawn for nothing.
+    if (latest) void reconcileMerges().catch(() => undefined);
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
   }, TICK_MS);
   timer.unref?.();
