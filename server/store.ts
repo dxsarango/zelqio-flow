@@ -211,7 +211,10 @@ export class VersionedStore<T> {
       const main = this.decode(mainText);
       if (main === "newer") throw new ZelqioError("disabled", "Stored data was written by a newer version.");
       if (main) return main.data;
-      if (options?.primaryOnly && mainText !== null) throw new ZelqioError("disabled", "Stored state requires reconciliation.");
+      if (options?.primaryOnly) {
+        if (mainText !== null) throw new ZelqioError("disabled", "Stored state requires reconciliation.");
+        return this.options.defaults();
+      }
 
       const backupText = await this.fs.readFile(this.path(".bak"));
       const backup = this.decode(backupText);
