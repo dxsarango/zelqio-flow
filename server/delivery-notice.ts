@@ -1,6 +1,7 @@
 import type { PluginNotificationSendInput } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { RunRecord } from "../shared/runs";
+import { reviewEvidence } from "./independent-review";
 import { VersionedStore } from "./store";
 
 /** One thing to tell about a run's delivery: `fact` is what makes it new, `input` is what Paseo receives. */
@@ -49,13 +50,20 @@ export class DeliveryNotices {
   }
 }
 
+const NEEDS_PERSON = new Set(["remote_access_denied", "delivery_settings_changed", "approval_invalidated"]);
+/** The facts that prove the commit left the machine: only their notices identify it or what was found about it. */
+const PUBLISHED = new Set(["published", "checks_failed", "merged", "direct"]);
+
 /** The delivery fact worth telling a person about, if any. Moving between waiting states of one pull request is not news. */
 function deliveryFact(run: RunRecord): string | undefined {
   const delivery = run.delivery;
   switch (delivery?.state) {
     // Publication, and CI that failed on it. A later commit on the same pull request is a new publication.
     case "review": case "checks":
-      return delivery.prUrl ? `${delivery.reason === "checks_failed" ? "checks_failed" : "published"}:${delivery.sha ?? ""}` : undefined;
+      // These reasons leave open whether the pull request holds this commit, so no publication is claimed.
+      if (!delivery.prUrl || delivery.reason === "awaiting_pull_request_head") return undefined;
+      if (NEEDS_PERSON.has(delivery.reason ?? "")) return `manual:${delivery.reason}`;
+      return `${delivery.reason === "checks_failed" ? "checks_failed" : "published"}:${delivery.sha ?? ""}`;
     case "merged": case "direct": case "local": case "manual": case "remote_denied": return delivery.state;
     // A block that will be looked at again (a failed read, an unconfirmed outcome) is not yet news.
     case "blocked": return delivery.nextAt === undefined ? `blocked:${delivery.reason ?? ""}` : undefined;
@@ -82,15 +90,16 @@ export function deliveryNotice(before: RunRecord, run: RunRecord, tasks: readonl
   const [en, es] = TITLES[kind]!;
   const pull = prUrl?.match(/\/pull\/(\d+)$/)?.[1];
   const title = kind === "published" || kind === "merged" || kind === "checks_failed" ? `PR${pull ? ` #${pull}` : ""} ${en} · ${es}` : `${en} · ${es}`;
-  const review = run.reviews?.filter(entry => entry.independent && entry.sha === sha).at(-1)?.verdict;
-  const qa = tasks.filter(task => task.parentRunId === run.id && task.capability === "test");
+  // A push notification leaves the machine: nothing about a commit that stayed on it goes along.
+  const published = PUBLISHED.has(kind);
+  const review = published && sha ? reviewEvidence(run.reviews, sha) : "unknown";
+  const qa = published ? tasks.filter(task => task.parentRunId === run.id && task.capability === "test") : [];
   const body = [
-    sha?.slice(0, 7),
-    review === "approved" ? "review ✓" : review === "changes_requested" ? "review ✗" : undefined,
+    published ? sha?.slice(0, 7) : undefined,
+    review === "passed" ? "review ✓" : review === "failed" ? "review ✗" : undefined,
     // A finished test task is not a passed one: only its failure or completion is known here.
     qa.some(task => task.status === "failed") ? "QA ✗" : qa.some(task => task.status === "delivered") ? "QA finished · terminado" : undefined,
-    // Waiting for checks says nothing about their result, so only the waiting is stated.
-    run.delivery.state === "checks" ? "CI pending · pendiente" : undefined,
+    // CI is not summarized: a delivery waiting for checks may already have them and be waiting for something else.
     reason,
   ].filter(Boolean).join(" · ");
   return {

@@ -31,7 +31,7 @@ it("announces a published pull request with its commit, review and test evidence
   const tasks = [{ parentRunId: "run", capability: "test", status: "delivered" }] as RunRecord[];
   const told = deliveryNotice(run({ state: "pending" }), published, tasks)!;
   expect(told).toEqual({ run: "run", fact: `published:${sha}`, input: { title: "PR #12 published · publicada",
-    body: "aaaaaaa · review ✓ · QA finished · terminado · CI pending · pendiente",
+    body: "aaaaaaa · review ✓ · QA finished · terminado",
     key: `zelqio:published:${sha}:run`, open: { type: "agent", agentId: "agent-1" } } });
   expect(JSON.stringify(told)).not.toContain("private");
 });
@@ -46,11 +46,33 @@ it("says nothing while a delivery only waits, and tells a failed check, a block,
   // A corrected commit on the same pull request is published again.
   expect(deliveryNotice(waiting, run({ state: "checks", sha: "b".repeat(40), prUrl: pr }), [])?.fact).toBe(`published:${"b".repeat(40)}`);
   expect(deliveryNotice(waiting, run({ state: "merged", sha, prUrl: pr }), [])?.input.title).toBe("PR #12 merged · fusionada");
-  expect(deliveryNotice(waiting, run({ state: "blocked", reason: "checks_failed", sha }), [])?.input.body).toBe("aaaaaaa · checks_failed");
+  expect(deliveryNotice(waiting, run({ state: "blocked", reason: "base_diverged", sha }), [])?.input.body).toBe("base_diverged");
   expect(deliveryNotice(run({ state: "pending" }), run({ state: "local", sha }), [])?.input.title).toBe("Local commit ready · Commit local listo");
   // A block that will be retried is not announced, and the key stays within what Paseo accepts.
   expect(deliveryNotice(waiting, run({ state: "blocked", reason: "git_evidence_unavailable", sha, prUrl: pr, nextAt: 1 }), [])).toBeNull();
   expect(deliveryNotice(waiting, run({ state: "merged", sha, prUrl: pr }, { id: "r".repeat(200) }), [])!.input.key!.length).toBe(128);
+});
+
+it("never claims a publication, a review or CI it cannot show, and identifies no unpublished commit", () => {
+  const before = run({ state: "pending" });
+  const review = (verdict: "approved" | "changes_requested", at: number) => ({ sha, reviewerRunId: "rev", verdict, independent: true, at });
+  // An approval after an unresolved change request on the same commit is still failed evidence.
+  const contested = run({ state: "checks", sha, prUrl: pr }, { reviews: [review("changes_requested", 1), review("approved", 2)] });
+  expect(deliveryNotice(before, contested, [])!.input.body).toBe("aaaaaaa · review ✗");
+  expect(deliveryNotice(before, run({ state: "checks", sha, prUrl: pr }), [])!.input.body).not.toContain("CI");
+  // The pull request may not hold this commit: a person is needed, and nothing is published.
+  for (const reason of ["remote_access_denied", "delivery_settings_changed", "approval_invalidated"]) {
+    const held = deliveryNotice(before, run({ state: "review", sha, prUrl: pr, reason }, { reviews: [review("approved", 1)] }), [])!;
+    expect(held.input).toMatchObject({ title: "Delivery needs you · La entrega te necesita", body: reason });
+  }
+  expect(deliveryNotice(before, run({ state: "review", sha, prUrl: pr, reason: "awaiting_pull_request_head" }), [])).toBeNull();
+  const tasks = [{ parentRunId: "run", capability: "test", status: "delivered" }] as RunRecord[];
+  for (const delivery of [{ state: "local" as const }, { state: "manual" as const, reason: "dirty" }, { state: "remote_denied" as const },
+    { state: "blocked" as const, reason: "remote_ref_changed", prUrl: pr }]) {
+    const told = deliveryNotice(before, run({ ...delivery, sha }, { reviews: [review("approved", 1)] }), tasks)!;
+    expect(JSON.stringify(told.input)).not.toContain("aaaaaaa");
+    expect(told.input.body).not.toMatch(/review|QA/);
+  }
 });
 
 it("remembers per run across instances, never lets other runs push a run out, and forgets with the run", async () => {

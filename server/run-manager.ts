@@ -1890,7 +1890,8 @@ export class RunManager {
     try {
       const tasks = await this.list();
       const run = tasks.find(entry => entry.id === before.id);
-      const notice = run && deliveryNotice(before, run, tasks);
+      // The same re-derived review independence the delivery decision uses, not the stored flag.
+      const notice = run && deliveryNotice(before, await this.withVerifiedReviews(run), tasks);
       if (notice) await this.deps.announce(notice);
     } catch { /* the run records already hold the outcome */ }
   }
