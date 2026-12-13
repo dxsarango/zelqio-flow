@@ -6,7 +6,7 @@ import { isolate } from "./isolation.mjs";
 // Which commit Paseo cuts a "branch-off" worktree from when the local branch and its remote branch differ, and
 // whether a plan's exact base commit survives the local branch moving after planning. Zelqio passes baseSha.
 // Every Git call uses the daemon's isolated profile (probe.git), never the user's configuration.
-const [, , sandbox, runId, git, version = "0.20.3"] = process.argv;
+const [, , sandbox, runId, git, version = "0.21.0"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/worktree-base.mjs <sandbox> <run-id> <git.exe> [version]");
 const probe = isolate(sandbox, runId, git, version);
 const run = probe.git;

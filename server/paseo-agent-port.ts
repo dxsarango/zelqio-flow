@@ -5,6 +5,8 @@ import { standInSession, type AgentPort, type AgentSnapshot } from "./run-manage
 
 type TimelineEntry = { item?: { type?: string; text?: string; name?: string } };
 
+const AGENT_OUTPUT = new Set(["assistant_message", "reasoning", "tool_call"]);
+
 function entriesOf(payload: unknown): TimelineEntry[] {
   const entries = (payload as { entries?: unknown } | null)?.entries;
   return Array.isArray(entries) ? (entries as TimelineEntry[]) : [];
@@ -38,6 +40,25 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       return { id: handle.id };
     },
 
+    async messageEvidence(agentId, messageId) {
+      // The whole history (limit 0): a missing message only means something when nothing was left out of the read.
+      const page = await api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 0 });
+      const entries = entriesOf(page) as { turnId?: string; item?: { type?: string; messageId?: string; clientMessageId?: string } }[];
+      const users = entries.filter(entry => entry.item?.type === "user_message");
+      const index = users.findIndex(({ item }) => item!.clientMessageId === messageId || item!.messageId === messageId);
+      if (index >= 0) {
+        if (index < users.length - 1) return "superseded";
+        // The prompt alone proves nothing: Paseo also records one whose turn was rejected or stopped while starting.
+        const { turnId } = users[index]!;
+        return turnId && entries.some(entry => entry.turnId === turnId && AGENT_OUTPUT.has(entry.item?.type ?? "")) ? "latest" : "unknown";
+      }
+      // Missing means never sent only when the read is whole and still carries the identifiers Zelqio gives: a
+      // reloaded history can restore a prompt under the provider's own identifier only.
+      const run = messageId.replace(/-[acr]\d+$/, "");
+      const last = users.at(-1)?.item?.clientMessageId;
+      return (page as { hasOlder?: boolean }).hasOlder === false && last?.startsWith(`${run}-`) ? "absent" : "unknown";
+    },
+
     async createWorktree(input) {
       const workspace = await api().workspaces.create({
         idempotencyKey: input.key,
@@ -68,7 +89,7 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
           const sameWorktree = agent.workspaceId === workspaceId ||
             (!isAbsolute(location) && location !== ".." && !location.startsWith(".." + sep));
           if (!sameWorktree) continue;
-          if (agent.activeTurn || agent.pendingPermissions?.length || agent.status === "running" || agent.status === "initializing" ||
+          if (agent.activeTurn || agent.waitingOn || agent.pendingPermissions?.length || agent.status === "running" || agent.status === "initializing" ||
               (!owners.includes(agent.id) && agent.status !== "closed")) return false;
         }
         if (!result.pageInfo.hasMore) return true;
@@ -90,6 +111,8 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
         // A provider without persistence has no session id: the agent id stands in, so only a provider change is detectable.
         sessionId: typeof agent.persistence?.sessionId === "string" && agent.persistence.sessionId ? agent.persistence.sessionId : standInSession(agentId),
         status: agent.status,
+        // Paseo waits on work the agent started, which wakes it again: without a turn it has still not finished.
+        ...(agent.waitingOn ? { waiting: true } : {}),
         lastError: typeof agent.lastError === "string" && agent.lastError ? agent.lastError : null,
         pendingPermissions: agent.pendingPermissions?.length ?? 0,
         archived: Boolean(agent.archivedAt),
@@ -125,12 +148,31 @@ export function paseoAgentPort(api: () => PaseoApi): AgentPort {
       const observe = async () => {
         const agent = (await handle.refresh())?.agent;
         if (!agent) throw new ZelqioError("unavailable", "Paseo could not confirm the state of the native agent.");
-        return Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing";
+        const background = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
+        return { turn: Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing", background: background > 0, waiting: Boolean(agent.waitingOn) };
       };
-      if (await observe()) {
+      let state = await observe();
+      if (!state.turn && !state.background && !state.waiting) return;
+      if (state.turn || state.background) {
         await handle.reload();
-        if (await observe()) throw new ZelqioError("unavailable", "Paseo still reports an active turn.");
+        state = await observe();
       }
+      const refused: string[] = [];
+      if (state.background) {
+        // Work the daemon owns, such as a pull request watch, survives a reload and is stopped item by item.
+        // Heartbeats are left alone: they do not count as running work, and stopping one deletes the person's schedule.
+        for (const item of (await handle.backgroundWork.list()).filter(item => item.kind !== "heartbeat")) {
+          if (!item.canStop) refused.push(item.kind);
+          else await handle.backgroundWork.stop(item).catch(() => { refused.push(item.kind); });
+        }
+        state = await observe();
+      }
+      if (state.turn) throw new ZelqioError("unavailable", "Paseo still reports an active turn.");
+      if (state.background) {
+        throw new ZelqioError("unavailable", `Paseo still reports background work of the agent${refused.length ? ` (${[...new Set(refused)].join(", ")})` : ""}.`);
+      }
+      // The agents it awaits are separate sessions that cannot be withdrawn here, and their notice would start it again.
+      if (state.waiting) throw new ZelqioError("unavailable", "The agent still awaits other agents. Stop them or archive it in Paseo.");
     },
 
     async lastReply(agentId) {

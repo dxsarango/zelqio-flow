@@ -40,7 +40,9 @@ La integración es ahora la primera opción y la predeterminada del selector (#2
 - `b6c71d44` es un único commit sobre `2f9dfd13`; sus ramas se conservan sin cambios. `npm run check` en un worktree aislado: 1299 correctas, 7 omitidas.
 - Revisión independiente (Codex, sesión nativa de Paseo): **cambios solicitados**. Una raíz adoptada por Automatic que delega queda registrada como `implement` y el inspector decía que no tenía coordinadora.
 - Corrección encima, en la rama `fix/identify-root-coordinator`: `b93365f9d80f4a604baab37e3d52e45a11cfb9a1`, **aprobada** sobre ese SHA. `npm run check`: 1299 correctas, 7 omitidas.
-- Esta revisión no convierte en revisada la coordinación original. El candidato **no está publicado**: espera la autorización del propietario, y `main` ha avanzado desde su base.
+- Esta revisión no convierte en revisada la coordinación original.
+- **Publicado con autorización del propietario en el PR #224, sin fusionar.** La rama incorpora `main` (`45254fd`) mediante una fusión, así que `b6c71d44` (trabajo del worker `opencode/deepseek-v4.1-flash-free` de `run-e4abedf9`) conserva su hash. Cabeza publicada y revisada: `7a45a0a6a6437f19d8f2504ea5f27954ca40d865`. Comprobaciones: tipos, lint, 1320 pruebas correctas y 7 omitidas, CI. Revisión independiente (Codex) sobre ese SHA: aprobada; sugiere, sin bloquear, una prueba del inspector para la raíz adoptada en ambos idiomas.
+- Una fusión *squash* colapsaría el commit original en `main`; la rama y las ramas de la corrida lo conservan.
 
 ## 5. Observaciones pendientes
 
@@ -48,6 +50,15 @@ La integración es ahora la primera opción y la predeterminada del selector (#2
 - El resultado del agente aparece bajo «Local checks» (nunca como `PASS`).
 - La cancelación local pendiente de la [conciliación](S11-T10-reconciliation-run-25efc3ef.md) sigue sin recuperar.
 - Indicador nativo que distinga coordinadora y workers, Markdown en «Result», etiqueta «Authorizations» cortada, diferencias de marcas de tiempo y workers en segundo plano.
+
+## Propuesta C (PR #220, borrador): revisión
+
+Revisión cruzada del diff completo, sin defectos de corrección confirmados. Puntos para decidir en la validación visual:
+
+- La propuesta aprobada dice que C va junto con D: sin reconocer ni resolver, **Atención acumula para siempre** los fallos antiguos. Se recomienda no fusionar C sin D.
+- En Runs y Agents, una coordinación en curso también figura en Historial si tiene alguna tarea terminada (coherente con los contadores por ejecución, discutible frente a «terminadas sin pendientes»).
+- Una ejecución cancelada con una entrega detenida pasa a figurar en Atención.
+- Las tres pantallas cargan todas las páginas de ejecuciones y las releen cada 15 s.
 
 ## 6. Límites de estas correcciones
 

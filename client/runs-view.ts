@@ -16,6 +16,14 @@ export interface RunGroup {
   views: Record<RunView, boolean>;
 }
 
+/**
+ * A root run is the root coordinator when its capability is to coordinate or it has delegated runs (an adopted Automatic
+ * agent delegates while recorded as a writer), whatever its state. Delegated runs never are.
+ */
+export function isRootCoordinator(run: Pick<RunSummary, "parentRunId" | "capability"> & { childRunIds?: readonly string[] }): boolean {
+  return run.parentRunId === null && (run.capability === "coordinate" || !!run.childRunIds?.length);
+}
+
 const newest = (a: RunSummary, b: RunSummary) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1);
 
 /** Groups delegated runs under their coordinator. A run whose parent is not loaded stands as its own root: nothing is invented. */

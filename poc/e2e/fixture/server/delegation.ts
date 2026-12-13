@@ -13,7 +13,8 @@ function connection(config: ProviderSessionConfig, signal: AbortSignal): Request
     throw new Error("Expected an isolated Paseo MCP server");
   }
   const url = new URL(server.url);
-  if (url.origin !== `http://${endpoint}` || url.pathname !== "/mcp/agents" || !url.searchParams.get("callerAgentId")) {
+  // Paseo identifies the calling agent by the bearer token it injects for this session; the token is never logged.
+  if (url.origin !== `http://${endpoint}` || url.pathname !== "/mcp/agents" || !server.headers?.Authorization?.startsWith("Bearer ")) {
     throw new Error("Refusing to call MCP outside the isolated session");
   }
   return async (method, params) => {

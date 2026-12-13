@@ -7,7 +7,7 @@ import { isolate } from "./isolation.mjs";
 
 // The managed coordination the New coordination panel starts, on an isolated daemon with synthetic providers: the preview,
 // an idempotent runs.submit, authority at the coordinator's first call, two independent readers at once and one report.
-const [, , sandbox, runId, git, version = "0.20.3"] = process.argv;
+const [, , sandbox, runId, git, version = "0.21.0"] = process.argv;
 assert(sandbox && runId && git, "Usage: node poc/e2e/coordination.mjs <sandbox> <run-id> <git.exe> [version]");
 // No tick during the run: the first authority check must not depend on the periodic reconciliation.
 process.env.ZELQIO_PREVIEW_TICK_MS ??= "600000";

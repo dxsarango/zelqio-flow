@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import { AttemptJournal } from "../server/attempt-journal";
-import { childSummary, delegationTools } from "../server/delegation-tools";
+import { childSummary, delegationTools, missingCoordinationTools } from "../server/delegation-tools";
 import { RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 import { runsState, type RunRecord } from "../shared/runs";
@@ -446,6 +446,24 @@ describe("delegation to native agents", () => {
     expect((await manager.list()).find(entry => entry.id === run.id)).toMatchObject({ status: "delivered", result: "All integrated." });
   });
 
+  it("reports to a coordinator that only waits on its own native work, and delivers it once that work ends", async () => {
+    const { run, agentId } = await root();
+    const child = await manager.delegate(agentId, { title: "Review", prompt: "Review it", role: "reviewer", capability: "review" });
+    paseo.finish(agentId, "I delegated the review.");
+    paseo.agents.get(agentId)!.waiting = true;
+    paseo.finish(child.current!.agentId, "Looks good");
+    await manager.tick();
+    await manager.tick();
+    expect(paseo.agents.get(agentId)!.sent).toHaveLength(1);
+
+    paseo.finish(agentId, "All integrated.");
+    await manager.tick();
+    expect(await status(run.id)).toBe("running");
+    paseo.agents.get(agentId)!.waiting = false;
+    await manager.tick();
+    expect(await status(run.id)).toBe("delivered");
+  });
+
   it("asks only an OpenCode agent to search with its own tools, without choosing any permission mode", async () => {
     const providers = ["alpha", "opencode"];
     for (const id of providers) {
@@ -653,7 +671,7 @@ describe("delegation to native agents", () => {
 
   describe("coordinator tools", () => {
     const summary = (run: RunRecord) => childSummary(run);
-    const context = (agentId: string): AgentToolContext => ({ agent: { id: agentId } as never, paseo: {} as never, signal: new AbortController().signal });
+    const context = (agentId: string): AgentToolContext => ({ agent: { id: agentId } as never, paseo: {} as never, notifications: {} as never, signal: new AbortController().signal });
     const tool = (tools: AgentToolDefinition[], name: string) => tools.find(entry => entry.name === name)!;
 
     it("delegates, lists and stops through the same limits and never accepts a provider", async () => {
@@ -868,5 +886,14 @@ describe("delegation to native agents", () => {
       expect((await guarded.authority(agentId)).environment).toEqual({ status: "ready", recoverable: 3 });
       await expect(guarded.delegate(agentId, task)).resolves.toMatchObject({ status: "running" });
     });
+  });
+});
+
+describe("missing coordination tools", () => {
+  it("reads the effective capabilities of an open without assuming more than they say", () => {
+    expect(missingCoordinationTools(undefined)).toEqual([]);
+    expect(missingCoordinationTools({ tools: true, disabledTools: [] })).toEqual([]);
+    expect(missingCoordinationTools({ tools: false, disabledTools: [] })).toContain("zelqio_delegate");
+    expect(missingCoordinationTools({ tools: true, disabledTools: ["zelqio_authority", "create_agent"] })).toEqual(["zelqio_authority"]);
   });
 });

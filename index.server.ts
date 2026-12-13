@@ -7,15 +7,16 @@ import { AttemptJournal } from "./server/attempt-journal";
 import { automaticRouting } from "./server/automatic-routing";
 import { coordinationProjects, coordinationWorkspace } from "./server/coordination-projects";
 import { coordinationOptionsRpc } from "./shared/coordination";
-import { childSummary, delegationTools } from "./server/delegation-tools";
+import { childSummary, delegationTools, missingCoordinationTools } from "./server/delegation-tools";
 import { draftOrchestration } from "./shared/orchestration";
+import { DeliveryNotices } from "./server/delivery-notice";
 import { normalizeProjectKey, settingsForRun } from "./shared/scoped-settings";
 import { GitDelivery } from "./server/git-delivery";
 import { GitOperationJournal } from "./server/git-operation-journal";
 import { paseoAgentPort } from "./server/paseo-agent-port";
 import { platformPowerAdapter, PowerManager } from "./server/power-manager";
 import { runsActivity, suspendAdapterFor, SuspendPlanner } from "./server/power-suspend";
-import { agentsSignal } from "./server/power-signals";
+import { readAgentsSignal } from "./server/power-signals";
 import { paseoSnapshotSource, readCatalog } from "./server/providers";
 import { handleZelqio } from "./server/rpc";
 import { RunManager } from "./server/run-manager";
@@ -104,6 +105,7 @@ export default function contribute(server: PluginServerContext) {
     const saved = await readSettings();
     return saved ? settingsForRun(saved, run) : null;
   }, approvals);
+  const notices = new DeliveryNotices(directory, async notice => server.notifications.send(notice));
   const runs = new RunManager({
     port,
     localPolicyUsage,
@@ -112,6 +114,7 @@ export default function contribute(server: PluginServerContext) {
     exhaustion,
     availability,
     git,
+    announce: notices.announce,
     verifyCoordinationContext: true,
     readRoles,
     // Test-only overrides; production keeps the defaults.
@@ -145,14 +148,20 @@ export default function contribute(server: PluginServerContext) {
   const suspendAdapter = suspendAdapterFor();
   const suspendPlanner = new SuspendPlanner({
     adapter: suspendAdapter,
-    observe: async () => ({
-      optionEnabled: (await readSettings())?.power.suspendOnFinish === true,
-      runs: runsActivity((await runs.list()).map(run => run.status)),
-      holdActive: power.holding,
-      // Native agents of any source are read from Paseo; the user's own processes still need a platform adapter, and unknown never allows a suspension.
-      agents: agentsSignal(await api().agents.list({ filter: { statuses: ["running", "initializing"], includeInternal: true, includeBackground: true } }).catch(() => null)),
-      userProcesses: "unknown",
-    }),
+    observe: async () => {
+      const optionEnabled = (await readSettings())?.power.suspendOnFinish === true;
+      return {
+        optionEnabled,
+        runs: runsActivity((await runs.list()).map(run => run.status)),
+        holdActive: power.holding,
+        // Native agents of any source are read from Paseo; the user's own processes still need a platform adapter, and unknown never allows a suspension.
+        // Every lifecycle is read, since an idle or failed agent can still wait on work, and only while the option is on.
+        agents: optionEnabled
+          ? await readAgentsSignal(cursor => api().agents.list({ filter: { includeInternal: true, includeBackground: true }, page: { limit: 100, cursor } }))
+          : "unknown" as const,
+        userProcesses: "unknown" as const,
+      };
+    },
   });
   const syncPower = async () => {
     await power.sync(await runs.hasWork());
@@ -175,7 +184,7 @@ export default function contribute(server: PluginServerContext) {
   const purgeNow = async () => {
     const saved = await readSettings();
     if (!saved) throw new ZelqioError("unavailable", "Zelqio settings are unavailable.");
-    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, policy: saved.retention, now: Date.now() }));
+    return runs.maintain(() => purgeFinished({ store: runStore, attempts, gitJournal, approvals, notices, policy: saved.retention, now: Date.now() }));
   };
   let lastPurge = 0;
   const purgeWhenDue = async () => {
@@ -479,13 +488,27 @@ export default function contribute(server: PluginServerContext) {
     const delegated = Object.hasOwn(request.metadata, "zelqio.parent") || Object.hasOwn(request.metadata, "zelqio.local");
     const coordinator = !delegated && (Object.hasOwn(request.metadata, "zelqio.run") || draftOrchestration(request.metadata) === "automatic");
     if (!coordinator) return request;
-    return { ...request, tools: [...request.tools, ...delegation], appendSystemPrompt: [...(request.appendSystemPrompt ?? []), DELEGATION_GUIDANCE] };
+    // A history open is not a turn: its capabilities say nothing about what the agent will have.
+    const missing = request.purpose === "history" ? undefined : missingCoordinationTools(request.capabilities);
+    if (missing) runs.sessionTools(request.agentId, missing);
+    // Guidance about tools the session will not have would only mislead the model.
+    return { ...request, tools: [...request.tools, ...delegation],
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...(missing?.length ? [] : [DELEGATION_GUIDANCE])] };
   });
 
   // A finished or failed turn is the moment a limit shows up, so react to it right away.
   const removeHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
     await ready(paseo);
     await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined);
+  });
+  // The time a request waits for a person is recorded so it can be told apart from the time the agent worked.
+  const removePermissionBefore = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    await ready(paseo);
+    runs.permissionRequested(agent.id, request.id, request.name);
+  });
+  const removePermissionAfter = server.addHook("agent.permission.after", async ({ agent, requestId, resolution }, { paseo }) => {
+    await ready(paseo);
+    await runs.permissionResolved(agent.id, requestId, resolution.behavior);
   });
   const timer = setInterval(() => {
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
@@ -496,6 +519,8 @@ export default function contribute(server: PluginServerContext) {
     clearInterval(timer);
     void power.release();
     removeHook();
+    removePermissionBefore();
+    removePermissionAfter();
     removeCreateBefore();
     removeCreateAfter();
     removeOpen();

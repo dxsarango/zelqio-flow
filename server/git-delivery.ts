@@ -142,12 +142,68 @@ function unsafeRepositoryConfig(listing: string) {
   return false;
 }
 
+const conventionalHeader = /^(fix|feat|docs|refactor|test|chore|perf|build|ci|style|revert)(?:\(([^()\r\n]+)\))?(!)?:[ \t]+(\S.*)$/i;
+const safeScope = /^[\p{L}\p{N}][\p{L}\p{N} ._/-]{0,50}$/u;
+const safeSubject = (value: string) =>
+  !!value && !privateText.test(value) && !secretText(value) && /^[\p{L}\p{N}][\p{L}\p{N} .,_()'-]{0,90}$/u.test(value);
+
 function gitLabel(title: string | null, capability: RunRecord["capability"]) {
   const type = capability === "docs" ? "docs" : capability === "test" ? "test" : "feat";
   const first = (title ?? "").split(/\r?\n/, 1)[0].trim().replace(/^[a-z]+(?:\([^)]*\))?!?:\s+/i, "");
-  const safe = first && !privateText.test(first) && !secretText(first) &&
-    /^[\p{L}\p{N}][\p{L}\p{N} .,_()'-]{0,90}$/u.test(first);
-  return { type, subject: safe ? first : "deliver task changes" };
+  return { type, subject: safeSubject(first) ? first : "deliver task changes" };
+}
+
+/**
+ * The pull request title keeps an explicit leading Conventional Commit type instead of replacing it with the
+ * capability default. Branch names and commit subjects keep using `gitLabel`.
+ */
+export function pullRequestTitle(title: string | null, capability: RunRecord["capability"]) {
+  const first = (title ?? "").split(/\r?\n/, 1)[0].trim();
+  const match = conventionalHeader.exec(first);
+  if (!match) {
+    const { type, subject } = gitLabel(title, capability);
+    return type + ": " + subject;
+  }
+  const type = match[1]!.toLowerCase();
+  const breaking = match[3] ? "!" : "";
+  // A scope is newly public text: only emit it when it is plain and free of private or secret content.
+  const scope = match[2] && safeScope.test(match[2]) &&
+    !privateText.test(match[2]) && !secretText(match[2]) ? "(" + match[2] + ")" : "";
+  const subject = match[4]!.trim();
+  return type + scope + breaking + ": " + (safeSubject(subject) ? subject : "deliver task changes");
+}
+
+/** What Zelqio Flow itself recorded about the delegated tasks of a coordination. Structured facts only, never their text. */
+export type TaskEvidence = { capability: RunRecord["capability"]; status: RunRecord["status"]; delivery: RunDelivery["state"] | null };
+
+const taskNames: Record<string, string> = { implement: "Implementation", test: "QA", review: "Review", docs: "Documentation", coordinate: "Coordination" };
+
+/**
+ * The pull request description, composed only from structured facts Zelqio Flow recorded and the scanned file list. It never
+ * copies the objective or any agent text, so nothing private or unverified is published, and it never claims a check result
+ * that does not exist yet. No model writes it. The title already carries the objective.
+ */
+export function pullRequestBody(input: { files: string[]; candidate: string; reviews: RunRecord["reviews"]; tasks: TaskEvidence[] }) {
+  const sections: string[] = [];
+  // Bounded: the body travels on the command line, and a very long path or list must not stop the request after the push.
+  const shown = input.files.filter(file => file.length <= 120 && !privateText.test(file) && !secretText(file));
+  const list = shown.slice(0, 20).map(file => "- `" + file.replace(/`/g, "") + "`");
+  if (shown.length > 20) list.push("- and " + (shown.length - 20) + " more");
+  sections.push("## Changes\n\n" + (list.length ? input.files.length + (input.files.length === 1 ? " file changed:" : " files changed:") + "\n\n" + list.join("\n") : "No file list is available."));
+  const reviews = (input.reviews ?? []).filter(entry => entry.sha === input.candidate);
+  const approved = reviews.some(entry => entry.verdict === "approved" && entry.independent) ? "An independent review approved this exact commit."
+    : reviews.some(entry => entry.verdict === "approved") ? "A review approved this commit, but Zelqio Flow could not confirm that it was independent."
+    : "";
+  const review = [approved, reviews.some(entry => entry.verdict === "changes_requested") ? "A review requested changes to this commit." : ""]
+    .filter(Boolean).join(" ") || "No review is recorded for this commit.";
+  const tasks = input.tasks.map(task => (taskNames[task.capability] ?? "Task") + ": " + task.status.replace(/_/g, " ") +
+    (task.delivery ? " (" + task.delivery.replace(/_/g, " ") + ")" : ""));
+  sections.push("## Verification\n\nVerified by Zelqio Flow:\n\n- " + review + "\n- Published commit: `" + input.candidate + "`" +
+    (tasks.length ? "\n\nRecorded by Zelqio Flow for the delegated tasks (their own reports are not repeated here):\n\n" + tasks.map(line => "- " + line).join("\n") : "") +
+    "\n\nThe required checks run on this pull request; no result is recorded at publication time.");
+  // Only printable text reaches the command line: a control character would stop the request after the push.
+  const text = sections.join("\n\n").split("").filter(character => { const code = character.charCodeAt(0); return code === 10 || code === 13 || (code > 31 && code !== 127); }).join("");
+  return text.length > 6000 ? text.slice(0, 6000) : text;
 }
 
 function githubRemote(url: string) {
@@ -949,14 +1005,14 @@ export class GitDelivery {
     return { state: "pending", sha: expected, iteration: iteration + 1 };
   }
 
-  async deliver(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
-    const result = await this.attempt(run, run.local ? { ...settings, git: { workflow: "local_only" } } : settings);
+  async deliver(run: RunRecord, settings: GitSettings, tasks?: TaskEvidence[]): Promise<RunDelivery> {
+    const result = await this.attempt(run, run.local ? { ...settings, git: { workflow: "local_only" } } : settings, tasks);
     const { iteration, fix } = run.delivery ?? {};
     return { ...result, ...(iteration !== undefined && result.iteration === undefined ? { iteration } : {}),
       ...(fix && !result.fix ? { fix } : {}) };
   }
 
-  private async attempt(run: RunRecord, settings: GitSettings): Promise<RunDelivery> {
+  private async attempt(run: RunRecord, settings: GitSettings, tasks?: TaskEvidence[]): Promise<RunDelivery> {
     if (run.delivery?.state === "blocked" && run.delivery.reason === "rejected_by_owner") return run.delivery;
     const plan = run.gitPlan!;
     let candidate = run.delivery?.sha;
@@ -1095,11 +1151,11 @@ export class GitDelivery {
             await this.revalidate(run, plan, candidate!, settings, target);
             if (!this.allowed(target, "pr.create", target.base) ||
                 await this.remoteSha(cwd, target.url, branchRef(plan.branch)) !== candidate) block("remote_changed");
-            const { type, subject } = gitLabel(run.title, run.capability);
+            const label = pullRequestTitle(run.title, run.capability);
             await this.api(cwd, pull, "repos/" + target.repository + "/pulls", "--method", "POST",
               "-f", "head=" + target.origin.split("/")[0] + ":" + plan.branch,
               "-f", "head_repo=" + target.origin.split("/")[1], "-f", "base=" + target.base,
-              "-f", "title=" + type + ": " + subject, "-f", "body=Changes for the requested task.");
+              "-f", "title=" + label, "-f", "body=" + pullRequestBody({ files, candidate: candidate!, reviews: run.reviews, tasks: tasks ?? [] }));
           });
         pr = await this.exactPull(cwd, target, plan.branch, candidate);
       }

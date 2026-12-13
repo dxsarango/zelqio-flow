@@ -9,7 +9,7 @@ import { defaultSettings, type ZelqioSettings } from "../shared/settings";
 import type { UsageSnapshot } from "../shared/usage";
 import { AttemptJournal } from "../server/attempt-journal";
 import { ProviderExhaustion } from "../server/provider-exhaustion";
-import { classifyCreateFailure, RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput } from "../server/run-manager";
+import { classifyCreateFailure, RunManager, type AgentPort, type AgentSnapshot, type CreateAgentInput, trimHistory } from "../server/run-manager";
 import { VersionedStore } from "../server/store";
 
 const HOUR = 3_600_000;
@@ -131,6 +131,124 @@ describe("run manager: real orchestration loop over native agents", () => {
     paseo.finish("agent-1", "Done: /health returns 200.");
     await manager.tick();
     expect((await manager.list())[0]).toMatchObject({ status: "delivered", result: "Done: /health returns 200." });
+  });
+
+  it("records how long a worker waited for a person to answer a permission, without touching the run", async () => {
+    use("alpha", "primary");
+    const manager = build();
+    const run = await submit(manager);
+    manager.permissionRequested("agent-1", "p1", "bash");
+    now = START + 5_000;
+    manager.permissionRequested("agent-1", "p2", "read");
+    await manager.permissionResolved("agent-1", "p2", "allow");
+    now = START + 99 * 60_000;
+    await manager.permissionResolved("agent-1", "p1", "allow");
+    await manager.permissionResolved("agent-1", "unknown", "allow");
+    const [stored] = await manager.list();
+    const notes = stored.history.filter(entry => entry.note?.startsWith("waited"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0].note).toBe("waited 99 min for a person to answer a bash request (allowed)");
+    expect(stored).toMatchObject({ id: run.id, status: "running", attention: false });
+  });
+
+  it("keeps an agent that waits on its own work open, and flags it for a person when it stays quiet", async () => {
+    use("alpha", "primary");
+    const manager = build({ stallMs: 60_000 });
+    await submit(manager);
+    paseo.finish("agent-1", "Started a long command.");
+    Object.assign(paseo.agents.get("agent-1")!, { waiting: true, updatedAt: START });
+    await manager.tick();
+    expect((await manager.list())[0]).toMatchObject({ status: "running", attention: false });
+
+    now = START + 120_000;
+    await manager.tick();
+    await manager.tick();
+    const [held] = await manager.list();
+    expect(held).toMatchObject({ status: "running", attention: true, stall: { lastProgressAt: START } });
+    expect(held.history.filter(entry => entry.kind === "stalled")).toHaveLength(1);
+
+    paseo.agents.get("agent-1")!.waiting = false;
+    await manager.tick();
+    expect((await manager.list())[0]).toMatchObject({ status: "delivered", attention: false });
+  });
+
+  it("replaces a limited agent only once it no longer waits on its own work, without ever interrupting it", async () => {
+    use("alpha", "primary");
+    use("beta", "auxiliary");
+    const manager = build();
+    await submit(manager);
+    const stop = vi.spyOn(paseo, "stop");
+    paseo.agents.get("agent-1")!.waiting = true;
+    paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
+    await manager.tick();
+    let [run] = await manager.list();
+    expect(run).toMatchObject({ status: "waiting_quota" });
+    now = run.resumeAt! + 1;
+    await manager.tick();
+    [run] = await manager.list();
+    expect(paseo.created).toHaveLength(1);
+
+    paseo.agents.get("agent-1")!.waiting = false;
+    now = run.resumeAt! + 1;
+    await manager.tick();
+    expect(paseo.created.map(item => item.provider)).toEqual(["alpha", "beta"]);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("does not replace an agent that woke up while the replacement was being chosen", async () => {
+    use("alpha", "primary");
+    use("beta", "auxiliary");
+    const manager = build();
+    await submit(manager);
+    paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
+    const read = paseo.snapshot.bind(paseo);
+    let reads = 0;
+    vi.spyOn(paseo, "snapshot").mockImplementation(async id => {
+      const snapshot = await read(id);
+      return snapshot && ++reads > 1 ? { ...snapshot, status: "running" as const, lastError: null } : snapshot;
+    });
+    await manager.tick();
+    expect(paseo.created).toHaveLength(1);
+    expect((await manager.list())[0]).toMatchObject({ status: "waiting_quota" });
+  });
+
+  it("does not send a resume to an agent that woke up while the reset was being verified", async () => {
+    use("alpha", "primary");
+    const manager = build({ recheckMs: 500 });
+    await submit(manager);
+    paseo.fail("agent-1", "You've hit your usage limit. Try again in 2 hours.");
+    await manager.tick();
+    let [run] = await manager.list();
+    now = run.resumeAt! + 1;
+    usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+    const read = paseo.snapshot.bind(paseo);
+    let reads = 0;
+    vi.spyOn(paseo, "snapshot").mockImplementation(async id => {
+      const snapshot = await read(id);
+      return snapshot && ++reads > 1 ? { ...snapshot, status: "running" as const, lastError: null } : snapshot;
+    });
+    await manager.tick();
+    [run] = await manager.list();
+    expect(run).toMatchObject({ status: "waiting_quota", pending: null });
+    expect(paseo.agents.get("agent-1")!.sent).toHaveLength(0);
+  });
+
+  it("says at once that a coordinator was opened without coordination tools, and only once", async () => {
+    use("alpha", "primary");
+    const manager = build();
+    const run = await manager.submit({ prompt: "Coordinate", cwd: "/work/repo", role: "orchestrator", capability: "coordinate" });
+    manager.sessionTools("agent-1", ["zelqio_delegate"]);
+    await manager.tick();
+    await manager.tick();
+    let [stored] = await manager.list();
+    expect(stored).toMatchObject({ id: run.id, status: "running", attention: true });
+    expect(stored.history.filter(entry => entry.note?.startsWith("Paseo opened this coordinator without"))).toHaveLength(1);
+
+    // A later open that has them clears the flag; the history keeps what happened.
+    manager.sessionTools("agent-1", []);
+    await manager.tick();
+    [stored] = await manager.list();
+    expect(stored.attention).toBe(false);
   });
 
   it("never uses a provider the user switched off", async () => {
@@ -324,6 +442,110 @@ describe("run manager: real orchestration loop over native agents", () => {
       expect(run).toMatchObject({ status: "running", pending: null, attention: false });
       expect(run.suspended).not.toHaveProperty("alpha");
       expect(run.history.filter(entry => entry.kind === "resumed")).toHaveLength(1);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["absent", "running", { status: "waiting_quota", pending: { kind: "resume" } }],
+      ["latest", "running", { status: "running", pending: null }],
+      ["latest", "idle", { status: "running", pending: null }],
+      ["superseded", "idle", { status: "waiting_quota", pending: { kind: "resume" } }],
+      ["unknown", "running", { status: "running", pending: null }],
+    ] as const)("judges a resume whose send failed by the message itself (%s, %s)", async (evidence, status, expected) => {
+      use("alpha", "primary");
+      const read = vi.fn(async () => evidence);
+      Object.assign(paseo, { messageEvidence: read });
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        Object.assign(paseo.agents.get(id)!, { status, lastError: undefined }); // The turn that took it cleared the limit error.
+        throw new Error("connection reset");
+      });
+      await manager.tick();
+      let [run] = await manager.list();
+      now = run.resumeAt! + 1;
+      await manager.tick();
+      [run] = await manager.list();
+      expect(run).toMatchObject(expected);
+      expect(read).toHaveBeenCalledWith("agent-1", `${run.id}-r1`);
+      expect(send).toHaveBeenCalledTimes(1);
+      delete (paseo as { messageEvidence?: unknown }).messageEvidence;
+    });
+
+    it("keeps a running agent's resume held, stoppable and never replaced once it reads absent", async () => {
+      use("alpha", "primary");
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      let evidence: "absent" | "unknown" = "absent";
+      Object.assign(paseo, { messageEvidence: vi.fn(async () => evidence) });
+      // A stop between marking the resume and recording its outcome: running, with the resume still pending.
+      const store = new VersionedStore({ dir: directory, name: "runs", version: 1, schema: runsState, defaults: () => ({ runs: [] }) });
+      await store.update(state => ({ result: null, next: { runs: state.runs.map(entry => ({ ...entry, status: "running" as const, resumeAt: null,
+        pending: { kind: "resume" as const, key: `${entry.id}-r1` } })) } }));
+      Object.assign(paseo.agents.get(waiting.current!.agentId)!, { status: "running", lastError: undefined });
+      const look = async () => { await manager.tick(); return (await manager.list())[0]!; };
+      const held = { status: "running", pending: { kind: "resume" }, attention: true };
+      expect(await look()).toMatchObject(held);
+      evidence = "unknown";
+      expect(await look()).toMatchObject(held);
+      use("beta", "auxiliary"); // A target that could take the work over.
+      Object.assign(paseo.agents.get(waiting.current!.agentId)!, { status: "closed", restorable: false });
+      expect(await look()).toMatchObject({ status: "running", pending: { kind: "resume" } });
+      expect(paseo.created).toHaveLength(1);
+      expect((await manager.list())[0]!.history.filter(entry => entry.note?.startsWith("The timeline does not hold"))).toHaveLength(1);
+      delete (paseo as { messageEvidence?: unknown }).messageEvidence;
+    });
+
+    it("keeps a waiting run held through failed reads and a session that reads closed", async () => {
+      use("alpha", "primary");
+      let evidence: "absent" | "unknown" | "latest" = "absent";
+      Object.assign(paseo, { messageEvidence: vi.fn(async () => evidence) });
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        Object.assign(paseo.agents.get(id)!, { status: "running", lastError: undefined });
+        throw new Error("connection reset");
+      });
+      const look = async () => {
+        now = (await manager.list())[0]!.resumeAt! + 1;
+        await manager.tick();
+        return (await manager.list())[0]!;
+      };
+      await manager.tick();
+      expect(await look()).toMatchObject({ status: "waiting_quota", attention: true });
+      evidence = "unknown";
+      expect(await look()).toMatchObject({ status: "waiting_quota", pending: { kind: "resume" } });
+      use("beta", "auxiliary");
+      Object.assign(paseo.agents.get("agent-1")!, { status: "closed", restorable: false });
+      expect(await look()).toMatchObject({ status: "waiting_quota", pending: { kind: "resume" } });
+      expect(paseo.created).toHaveLength(1);
+      Object.assign(paseo.agents.get("agent-1")!, { status: "running" });
+      evidence = "latest";
+      expect(await look()).toMatchObject({ status: "running", pending: null });
+      delete (paseo as { messageEvidence?: unknown }).messageEvidence;
+    });
+
+    it("does not take an agent that is only waiting on its own work as proof that a resume arrived", async () => {
+      use("alpha", "primary");
+      const manager = build({ recheckMs: 500 });
+      const waiting = await wait(manager);
+      now = waiting.resumeAt! + 1;
+      usage = { status: "available", reports: [report("alpha", 80, "fresh", null, now)] };
+      const send = vi.spyOn(paseo, "send").mockImplementationOnce(async id => {
+        Object.assign(paseo.agents.get(id)!, { status: "idle", waiting: true });
+        throw new Error("connection reset");
+      });
+      await manager.tick();
+      let [run] = await manager.list();
+      now = run.resumeAt! + 1;
+      await manager.tick();
+      [run] = await manager.list();
+      expect(run).toMatchObject({ pending: { kind: "resume" } });
+      expect(run.history.filter(entry => entry.kind === "resumed")).toHaveLength(0);
       expect(send).toHaveBeenCalledTimes(1);
     });
 
@@ -1478,4 +1700,16 @@ describe("run manager: real orchestration loop over native agents", () => {
     });
   });
 
+});
+
+it("never trims away the note that holds a pending resume", () => {
+  const mark = { at: 1, kind: "waiting" as const, note: "The timeline does not hold the resume; it is not sent again until a person checks the agent." };
+  const later = Array.from({ length: 250 }, (_, at) => ({ at: at + 2, kind: "progress" as const }));
+  const run = (history: unknown[], pending: unknown = { kind: "resume", key: "run-r1" }) => ({ history, pending }) as never;
+  const kept = trimHistory(run([mark, ...later]));
+  expect(kept).toHaveLength(200);
+  expect(kept[0]).toEqual(mark);
+  // Released resumes and runs with nothing pending keep only the newest entries.
+  expect(trimHistory(run([mark, ...later], null))).not.toContainEqual(mark);
+  expect(trimHistory(run([mark, { at: 1, kind: "resumed" }, ...later]))).not.toContainEqual(mark);
 });
