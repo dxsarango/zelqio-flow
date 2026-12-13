@@ -60,6 +60,7 @@ export interface AgentSnapshot {
   waiting?: boolean;
 }
 
+const NO_TOOLS = "Paseo opened this coordinator without coordination tools";
 const BUDGET_UNCONFIRMED = "The local time budget is over, but Paseo has not confirmed that the agent stopped.";
 
 /** What stands for the session of an agent whose provider has reported none. */
@@ -1452,6 +1453,8 @@ export class RunManager {
       if (child.status === "failed") notes.push(clip(`A delegated task failed: ${child.title ?? child.prompt}`, 190) ?? "A delegated task failed.");
       else if (child.status === "cancelled") notes.push(clip(`A delegated task was stopped: ${child.title ?? child.prompt}`, 190) ?? "A delegated task was stopped.");
     }
+    const missing = run.current && run.parentRunId === null && run.capability === "coordinate" ? this.toolsMissing.get(run.current.agentId) : undefined;
+    if (missing) notes.push(clip(`Paseo opened the coordinator without: ${missing.join(", ")}`, 190)!);
     const failed = run.current ? await this.deps.port.failedTools?.(run.current.agentId).catch(() => []) ?? [] : [];
     for (const name of failed) notes.push(clip(`The tool ${name} failed in the last turn`, 190) ?? "A tool failed.");
     // A managed coordinator that delegated nothing and never touched a coordination tool probably did not receive them: its provider
@@ -1459,7 +1462,7 @@ export class RunManager {
     // so this only reports what the timeline shows and never fails or stops the run.
     if (run.parentRunId === null && run.capability === "coordinate" && children.length === 0 && run.current) {
       const used = await this.deps.port.usedTools?.(run.current.agentId).catch(() => null) ?? null;
-      if (used === false) notes.push("The coordinator never used Zelqio's coordination tools: its provider may not expose them.");
+      if (used === false && !this.toolsMissing.has(run.current.agentId)) notes.push("The coordinator never used Zelqio's coordination tools: its provider may not expose them.");
     }
     return notes.length ? { state: "needs_review", notes: notes.slice(0, 5) } : { state: "ok", notes: [] };
   }
@@ -1535,9 +1538,12 @@ export class RunManager {
       const confirmed = run.pending?.kind === "resume" && !pendingReport && await this.evidence(run) !== "absent" ? this.confirmResume(run) : run;
       // A stall is flagged for the person, never acted on: the agent is not stopped, resent to or replaced.
       const lastProgressAt = this.stalledSince(run, snapshot);
-      const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined;
+      const missing = run.parentRunId === null && run.capability === "coordinate" ? this.toolsMissing.get(run.current.agentId) : undefined;
+      const attention = snapshot.pendingPermissions > 0 || lastProgressAt !== undefined || missing !== undefined;
       const stallChanged = (lastProgressAt !== undefined) !== (run.stall !== undefined);
-      if (attention !== run.attention || confirmed !== run || stallChanged) {
+      // Said once, as soon as the run is watched: waiting for the answer to find out costs the whole coordination.
+      const toldMissing = missing && !run.history.some(entry => entry.note?.startsWith(NO_TOOLS));
+      if (attention !== run.attention || confirmed !== run || stallChanged || toldMissing) {
         let next: RunRecord = { ...confirmed, attention, stall: lastProgressAt === undefined ? undefined : { lastProgressAt } };
         if (stallChanged) {
           next = lastProgressAt === undefined
@@ -1545,6 +1551,7 @@ export class RunManager {
             : this.note(next, "stalled", { agentId: run.current.agentId,
               note: `no progress for ${Math.floor((this.clock() - lastProgressAt) / 60_000)} minutes` });
         }
+        if (toldMissing) next = this.note(next, "progress", { agentId: run.current.agentId, note: `${NO_TOOLS}: ${missing.join(", ")}` });
         await this.save(next);
       }
       return;
@@ -1650,6 +1657,14 @@ export class RunManager {
     const safeTool = /^[\w.:-]{1,40}$/.test(waiting.tool) ? waiting.tool : "tool";
     await this.patchLive(run as RunRecord & { current: NonNullable<RunRecord["current"]> },
       latest => this.note(latest, "progress", { agentId, note: `waited ${minutes} min for a person to answer a ${safeTool} request (${behavior === "allow" ? "allowed" : "denied"})` }));
+  }
+
+  /** Coordinator sessions Paseo opened without some coordination tool. Observed at each open, not persisted. */
+  private readonly toolsMissing = new Map<string, string[]>();
+
+  sessionTools(agentId: string, missing: string[]): void {
+    if (missing.length) this.toolsMissing.set(agentId, missing);
+    else this.toolsMissing.delete(agentId);
   }
 
   /** Marks the run as needing a person, once, without acting on the agent. */
