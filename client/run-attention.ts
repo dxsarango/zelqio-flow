@@ -6,18 +6,20 @@ const deliveryStops = ["blocked", "review", "manual", "remote_denied"];
 export const awaitingManualMerge = (run: RunSummary) =>
   run.delivery?.state === "review" && run.delivery.reason === "merge_not_authorized" && run.delivery.prUrl !== null;
 
+/** A delivery that stopped and still waits: not one later merged outside Zelqio Flow, nor a pull request awaiting its merge. */
+const stopped = (run: RunSummary) => !run.resolution && deliveryStops.includes(run.delivery?.state ?? "") && !awaitingManualMerge(run);
+
 /** A run a person has to look at: recorded attention, a stall, a result to review, a model authorization or a delivery that stopped. */
 function needsAttention(run: RunSummary): boolean {
   return run.status === "failed" || run.attention || run.stalled || run.outcome?.state === "needs_review" ||
-    run.local?.state === "proposed" || run.local?.state === "postponed" ||
-    (deliveryStops.includes(run.delivery?.state ?? "") && !awaitingManualMerge(run));
+    run.local?.state === "proposed" || run.local?.state === "postponed" || stopped(run);
 }
 
 export function attentionMessage(run: RunSummary) {
   if (run.local?.state === "proposed" || run.local?.state === "postponed") return "flow.modelApproval";
   if (run.stalled) return "flow.stalled";
   const delivery = run.delivery;
-  if (delivery && deliveryStops.includes(delivery.state)) {
+  if (delivery && stopped(run)) {
     switch (delivery.reason) {
       case "integration_worktree_dirty": return "flow.deliveryReasons.integrationDirty";
       case "sensitive_content": return "flow.deliveryReasons.sensitiveContent";

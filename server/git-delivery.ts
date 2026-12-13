@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, opendir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
+import type { MergedPull } from "../shared/run-resolution";
 import type { CoordinationBase } from "../shared/coordination";
 import type { DeliveryDecisionInput } from "../shared/delivery-decision";
 import { policyLayers, type ActionId } from "../shared/policy";
@@ -99,6 +100,7 @@ const checkPage = z.object({
     conclusion: z.string().nullable(), app: z.object({ id: z.int() }).nullable(),
   })),
 });
+const comparison = z.object({ status: z.enum(["ahead", "behind", "identical", "diverged"]) });
 const queueStatus = z.object({ data: z.object({
   repository: z.object({ pullRequest: z.object({ isMergeQueueEnabled: z.boolean() }) }),
 }) });
@@ -733,6 +735,48 @@ export class GitDelivery {
       });
     if (await this.revision(tree.cwd, tree.ref) !== intent.expectedSha) block("worktree_changed");
     return intent.expectedSha;
+  }
+
+  /**
+   * Read-only: whether the pull request this run published was merged, and how the merged head relates to the published
+   * commit. Null when nothing is provable or when something of the run is still open: the project no longer authorizes that
+   * publication; the publication was not recorded to this destination and base; an operation of the run is pending; its
+   * checkout or branch holds work beyond the commit; not merged; another repository, base or branch; or a head that no
+   * longer holds the commit (rewritten or rebased before the merge).
+   */
+  async observeMerged(run: RunRecord, settings: GitSettings): Promise<MergedPull | null> {
+    const plan = run.gitPlan, candidate = run.delivery?.sha, prUrl = run.delivery?.prUrl;
+    const number = prUrl?.match(/\/pull\/([1-9]\d*)$/)?.[1];
+    if (!plan || !candidate || !prUrl || !number || run.local || run.parentRunId) return null;
+    const tree = await this.checkout(plan.source);
+    if (tree.repository !== plan.repository) return null;
+    const target = await this.destination(tree, settings);
+    if (!target || prUrl.toLowerCase() !== "https://github.com/" + target.repository + "/pull/" + number) return null;
+    // Reading needs what publishing needed, and an explicit refusal to fetch is honoured.
+    const fetch = evaluate(target.grant.policy, { action: "git.fetch", resource: this.resource(target, "git.fetch", target.base) });
+    if (!this.allowed(target, "git.push", plan.branch) || !this.allowed(target, "pr.create", target.base) ||
+        fetch.reason.startsWith("denied_by_")) return null;
+    // The base is the one the commit was published to, not whatever the grant names now.
+    const identity = remoteIdentity(plan.repository, target);
+    const { plans } = await this.plans.snapshot();
+    if (!Object.values(plans).some(entry => entry.id.startsWith(run.id + "-push") && entry.repository === identity &&
+        entry.targetRef === branchRef(plan.branch) && entry.expectedSha === candidate)) return null;
+    if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) return null;
+    if (plan.cwd && await lstat(plan.cwd).catch(error => { if (errorCode(error, "ENOENT")) return null; throw error; })) {
+      const work = await this.managed(plan);
+      if (work.head !== candidate || work.operation || work.tracked.length || work.untracked.length) return null;
+    } else {
+      const tip = (await this.git(tree.cwd, "for-each-ref", "--format=%(objectname)", branchRef(plan.branch))).trim();
+      if (tip && tip !== candidate) return null;
+    }
+    const pr = await this.api(tree.cwd, pull, "repos/" + target.repository + "/pulls/" + number);
+    if (!pr.merged_at || !pr.merge_commit_sha || pr.head.ref !== plan.branch || pr.head.repo?.full_name.toLowerCase() !== target.origin ||
+        pr.base.repo.full_name.toLowerCase() !== target.repository || pr.base.ref !== target.base) return null;
+    if (pr.head.sha !== candidate) {
+      const { status } = await this.api(tree.cwd, comparison, "repos/" + target.repository + "/compare/" + candidate + "..." + pr.head.sha);
+      if (status !== "ahead") return null;
+    }
+    return { prUrl, publishedSha: candidate, mergedHeadSha: pr.head.sha, mergeSha: pr.merge_commit_sha, relation: pr.head.sha === candidate ? "same" : "contained" };
   }
 
   private async destination(tree: Checkout, settings: GitSettings): Promise<Destination | null> {

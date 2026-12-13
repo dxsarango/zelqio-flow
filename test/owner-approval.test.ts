@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApprovalRequests } from "../server/approval-requests";
 import { GitDelivery } from "../server/git-delivery";
+import { GitOperationJournal } from "../server/git-operation-journal";
 import { runGitCommand, type GitRunner } from "../server/git-runner";
 import { deliveriesDecideRpc, runRecord, type RunDelivery } from "../shared/runs";
 import { defaultSettings } from "../shared/settings";
@@ -57,8 +58,10 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
     second: { login: "second", id: 22, type: "User" },
   };
   const permissions: Record<string, string> = Object.fromEntries(Object.values(people).map(({ login }) => [login, "write"]));
-  const hooks: { onReviews?: (calls: number) => object[][] | void; reviewCalls: number; mergeable: string } =
-    { reviewCalls: 0, mergeable: "clean" };
+  const hooks: { onReviews?: (calls: number) => object[][] | void; reviewCalls: number; mergeable: string; compare: string } =
+    { reviewCalls: 0, mergeable: "clean", compare: "ahead" };
+  /** Every forge call, to show what a read-only look sends. */
+  const forge: (readonly string[])[] = [];
   let branch = "";
   let base = "";
   const adapter: GitRunner = async (command, args, cwd) => {
@@ -73,6 +76,8 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
       return "";
     }
     const route = args[3];
+    forge.push(args);
+    if (route.includes("/compare/")) return JSON.stringify({ status: hooks.compare });
     if (route === "graphql") return JSON.stringify({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } });
     if (route === "repos/" + repository) return JSON.stringify({
       full_name: repository, default_branch: "main", fork: false, allow_squash_merge: true, permissions: { push: true },
@@ -148,7 +153,12 @@ async function scenario(merge = true, localApproval = true, extraGrant: object =
     return result;
   };
   return {
-    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people, source, remote,
+    cycle, grant, merges, candidate, clock, state, reviewing, reviews, permissions, hooks, people, source, remote, forge,
+    /** A person merges the pull request on the forge, optionally after other commits moved its head. */
+    mergeOutside: (head?: string) => { pr = { ...pr!, state: "closed", merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: "a".repeat(40),
+      head: { ...pr!.head, sha: head ?? pr!.head.sha } }; },
+    renameHead: (ref: string) => { pr!.head.ref = ref; },
+    retarget: (ref: string) => { pr!.base.ref = ref; },
     /** The fake forge opens its pull request for this candidate on this base from now on. */
     follow: (head: string, onto: string) => { candidate = head; base = onto; },
     get run() { return run; },
@@ -504,5 +514,104 @@ describe("Autopilot after the base moved before the pull request exists", { time
     expect(result).toMatchObject({ state: "blocked", reason: "remote_base_changed", sha: s.candidate });
     expect(result.iteration).toBeUndefined();
     expect(s.merges).toHaveLength(0);
+  });
+});
+
+describe("a pull request merged outside Zelqio Flow", () => {
+  const merged = "a".repeat(40);
+
+  it("ties the merge to the published commit, when the head is that commit or still holds it, by reading only", async () => {
+    const s = await scenario(false);
+    const published = await s.cycle();
+    expect(published).toMatchObject({ state: "review", sha: s.candidate, prUrl: expect.stringContaining("/pull/7") });
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+
+    // As in a branch updated from the base before merging: the delivery stops on the changed head and never looks again.
+    s.moveHead();
+    expect(await s.cycle()).toMatchObject({ state: "blocked", reason: "pull_request_changed" });
+    expect(s.run.delivery!.nextAt).toBeUndefined();
+    s.mergeOutside(moved);
+    const recorded = structuredClone(s.run.delivery);
+    const sent = s.forge.length;
+    expect(await s.delivery.observeMerged(s.run, settings)).toEqual({ prUrl: published.prUrl, publishedSha: s.candidate,
+      mergedHeadSha: moved, mergeSha: merged, relation: "contained" });
+    expect(s.forge.slice(sent).flat()).not.toContain("--method");
+    expect(s.merges).toHaveLength(0);
+    expect(s.run.delivery).toEqual(recorded);
+    s.mergeOutside(s.candidate);
+    expect(await s.delivery.observeMerged(s.run, settings)).toMatchObject({ relation: "same", mergedHeadSha: s.candidate });
+  });
+
+  it("proves nothing from a rewritten head, another branch, a local delivery or a project without remote access", async () => {
+    const s = await scenario(false);
+    await s.cycle();
+    s.mergeOutside(moved);
+    for (const status of ["diverged", "behind", "identical"]) {
+      s.hooks.compare = status;
+      expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    }
+    s.hooks.compare = "ahead";
+    const sent = s.forge.length;
+    expect(await s.delivery.observeMerged(s.run, { ...settings, remoteAuthorization: "denied" })).toBeNull();
+    expect(await s.delivery.observeMerged({ ...s.run, delivery: { state: "local", sha: s.candidate } }, settings)).toBeNull();
+    expect(await s.delivery.observeMerged({ ...s.run, delivery: { ...s.run.delivery!, prUrl: "https://github.com/other/repo/pull/7" } }, settings)).toBeNull();
+    expect(s.forge).toHaveLength(sent);
+    s.renameHead("docs/another");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+  });
+
+  const published = async () => {
+    const s = await scenario(false);
+    await s.cycle();
+    s.mergeOutside(moved);
+    expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
+    return s;
+  };
+
+  it("keeps to the base the commit was published to, when the pull request and the grant are moved to another", async () => {
+    const s = await published();
+    s.retarget("release");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    const file = join(s.state, "git-projects.json");
+    const grants = JSON.parse(await readFile(file, "utf8"));
+    grants[0].base = "release";
+    grants[0].policy.project.push({ effect: "allow", action: "pr.create", resource: repository + ":refs/heads/release" });
+    await writeFile(file, JSON.stringify(grants));
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+  });
+
+  it("reads nothing once the project no longer authorizes that publication or refuses fetching", async () => {
+    const s = await published();
+    const sent = s.forge.length;
+    for (const action of ["git.fetch", "pr.create"]) {
+      await s.grant([{ effect: "deny", action, resource: repository + ":refs/heads/main" }]);
+      expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    }
+    expect(s.forge).toHaveLength(sent);
+  });
+
+  it("leaves the run as it is while its checkout or branch holds more work or an operation is pending", async () => {
+    const s = await published();
+    const cwd = join(s.state, "..", "approval");
+    await writeFile(join(cwd, "notes.txt"), "not published\n");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(cwd, "add", "--", "notes.txt");
+    await git(cwd, "commit", "-m", "docs: more work");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(cwd, "reset", "--hard", s.candidate);
+    expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
+
+    // A retired checkout leaves the branch, which must not hold more than the commit either.
+    await git(s.source, "worktree", "remove", "--", cwd);
+    expect(await s.delivery.observeMerged(s.run, settings)).not.toBeNull();
+    const branch = s.run.gitPlan!.branch;
+    const ahead = await git(s.source, "commit-tree", s.candidate + "^{tree}", "-p", s.candidate, "-m", "docs: later");
+    await git(s.source, "update-ref", "refs/heads/" + branch, ahead);
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
+    await git(s.source, "update-ref", "refs/heads/" + branch, s.candidate);
+
+    expect(await new GitOperationJournal(s.state).recordIntent({ id: "approval-merge", repository: "r", targetRef: "refs/zelqio/merge/approval",
+      previousSha: s.candidate, expectedSha: moved })).toBe("recorded");
+    expect(await s.delivery.observeMerged(s.run, settings)).toBeNull();
   });
 });

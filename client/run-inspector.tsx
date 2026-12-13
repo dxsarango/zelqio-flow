@@ -54,6 +54,12 @@ function DeliveryPane({ run, colors }: { run: RunDetailData; colors: Colors }) {
     <View style={{ paddingVertical: 4 }}>
       {run.delivery ? <Field colors={colors} label={t("runInspector.deliveryState")} value={label} /> : null}
       {run.delivery?.reason ? <Field colors={colors} label={t("runList.reason")} value={run.delivery.reason} /> : null}
+      {run.resolution ? <>
+        <Field colors={colors} label={t("runList.resolution")} value={t(run.resolution.relation === "same" ? "runList.mergedSame" : "runList.mergedContained")} />
+        {run.resolution.relation === "contained" ? <Field colors={colors} label={t("runList.mergedHead")} value={run.resolution.mergedHeadSha} /> : null}
+        <Field colors={colors} label={t("runList.mergeCommit")} value={run.resolution.mergeSha} />
+        {run.resolution.reviewedSha ? <Field colors={colors} label={t("runList.reviewed")} value={run.resolution.reviewedSha} /> : null}
+      </> : null}
       {run.git ? <Field colors={colors} label={t("runList.branch")} value={`${run.git.branch} (${t("runInspector.base", { ref: anchorRef(run.git.baseRef) })})`} /> : null}
       {run.git ? <Field colors={colors} label={t("runList.baseSha")} value={run.git.baseSha.slice(0, 12)} /> : null}
       {run.delivery?.sha ? <Field colors={colors} label={t("runList.candidate")} value={run.delivery.sha} /> : null}
