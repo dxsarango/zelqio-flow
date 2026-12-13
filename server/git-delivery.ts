@@ -740,17 +740,47 @@ export class GitDelivery {
   }
 
   /**
-   * Read-only and without any transport: what of the run is still open in Git. A pending operation, or work beyond the
-   * expected commit that exists only in its checkout or branch. A published or merged run expects its commit; any other,
-   * the base it started from.
+   * Whether the checkout of an adopted agent, which is not the one the delivery publishes from, holds changes that differ
+   * from the expected commit, or commits made since the run started that no remote branch has. What cannot be read counts.
+   * The comparison uses a private index and writes no object.
+   */
+  private async adoptedWork(run: RunRecord, expected: string): Promise<boolean> {
+    const baseline = run.adopted!;
+    try {
+      const tree = await this.checkout(run.cwd, true);
+      if (tree.repository !== baseline.repository || tree.operation) return true;
+      if (tree.tracked.length || tree.untracked.length) {
+        const index = join(tree.gitDir, "zelqio-" + run.id + ".open-index");
+        try {
+          await this.gitIndex(tree.cwd, index, "read-tree", expected);
+          await this.gitIndex(tree.cwd, index, "update-index", "-q", "--refresh").catch(error => { if (!errorCode(error, 1)) throw error; });
+          if (nul(await this.gitIndex(tree.cwd, index, "diff-files", "--name-only", "-z")).length ||
+              nul(await this.gitIndex(tree.cwd, index, "ls-files", "-z", "--others", "--exclude-standard")).length) return true;
+        } finally {
+          await rm(index, { force: true });
+        }
+      }
+      return !!(await this.gitLocal(tree.cwd, "rev-list", "-n", "1", "--max-age=" + Math.floor(run.createdAt / 1000), "HEAD",
+        "--not", "--remotes", baseline.head, expected)).trim();
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Without any transport and changing nothing of the run: what of it is still open in Git. A pending operation, or work
+   * beyond the expected commit that exists only in its checkout or branch. A published or merged run expects its commit;
+   * any other, the base it started from.
    */
   async openWork(run: RunRecord, expected?: string): Promise<"operation_pending" | "unpublished_work" | null> {
     if ((await this.journal.read()).operations.some(entry => entry.status === "pending" && entry.intent.id.startsWith(run.id + "-"))) {
       return "operation_pending";
     }
     const plan = run.gitPlan, delivery = run.delivery;
+    const head = expected ?? (delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state))
+      ? delivery.sha : plan?.baseSha ?? run.adopted?.head);
+    if (run.adopted && await this.adoptedWork(run, head!)) return "unpublished_work";
     if (!plan) return null;
-    const head = expected ?? (delivery?.sha && (delivery.prUrl || ["merged", "direct", "integrated"].includes(delivery.state)) ? delivery.sha : plan.baseSha);
     // Only the planned checkout may hold the branch: any other holds it because it was moved, or is another copy, and what
     // is in it cannot be told from the branch. A retired checkout leaves no registration.
     const real = (path: string) => realpath(path).catch(() => path);

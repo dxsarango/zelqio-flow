@@ -85,7 +85,7 @@ it("records nothing when the delivery changed while it was being read or the run
 
   const working = run("working", { current: { agentId: "agent-1", provider: "p", model: "m", startedAt: 1 } });
   const idle = { status: "idle", pendingPermissions: 0 };
-  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: string | null = null,
+  const at = (agent: { status: string; waiting?: boolean; pendingPermissions: number } | null, open: "unpublished_work" | null = null,
     queued: { depth: number } | null = { depth: 0 }) =>
     atRest(working, found, { snapshot: async () => agent, queue: async () => queued, openWork: async () => open });
   expect(await at(idle)).toBe(true);

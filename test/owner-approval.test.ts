@@ -625,6 +625,22 @@ describe("a pull request merged outside Zelqio Flow", () => {
     expect(await s.delivery.openWork(s.run)).toBe("unpublished_work");
   });
 
+  it("reports work left in the checkout of an adopted agent, which is not the one the delivery publishes from", async () => {
+    const s = await published();
+    // An adopted run that stopped on the main checkout: nothing was planned for it.
+    const adopted = (await s.delivery.baseline(s.source))!;
+    const run = { ...s.run, id: "run-adopted", cwd: s.source, adopted, gitPlan: undefined, delivery: { state: "manual" as const, reason: "main_checkout" } };
+    expect(await s.delivery.openWork(run)).toBeNull();
+    await writeFile(join(s.source, "left.txt"), "not committed\n");
+    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    await git(s.source, "add", "--", "left.txt");
+    await git(s.source, "commit", "-m", "docs: left here");
+    expect(await s.delivery.openWork(run)).toBe("unpublished_work");
+    await git(s.source, "update-ref", "refs/remotes/origin/left", "HEAD");
+    expect(await s.delivery.openWork(run)).toBeNull();
+    expect(await s.delivery.openWork({ ...run, cwd: join(s.source, "gone") })).toBe("unpublished_work");
+  });
+
   it("leaves the run as it is while its checkout or branch holds more work or an operation is pending", async () => {
     const s = await published();
     const cwd = join(s.state, "..", "approval");

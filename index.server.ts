@@ -51,8 +51,9 @@ import { LocalPolicyUsage, PROTECTED_LOCAL_PATH_PATTERNS } from "./server/local-
 import { runsGetRpc, runsPageRpc } from "./shared/run-views";
 import { sessionStateRpc } from "./shared/session-state";
 import { buildRunDetail, buildRunPage } from "./server/run-views";
-import { atRest, mergeReconciler, RunResolutions } from "./server/run-resolutions";
-import { acknowledgeRun, RunAcknowledgements } from "./server/run-acknowledgements";
+import { atRest, mergeReconciler, RunResolutions, unrest, type RestDeps } from "./server/run-resolutions";
+import type { RunRecord } from "./shared/runs";
+import { acknowledgementReviewer, acknowledgeRun, RunAcknowledgements, withdrawForAgent } from "./server/run-acknowledgements";
 import { buildActivityView } from "./server/activity-view";
 import { projectRunEvidence } from "./server/evidence-preview";
 
@@ -352,6 +353,12 @@ export default function contribute(server: PluginServerContext) {
     return buildLinkedSessions(agents, await readFlowRuns(), Date.now(), complete);
   });
   handleZelqio(server, flowConnectionRpc, async () => ({ connected: runtimeConnected }));
+  const rest: RestDeps = { snapshot: agentId => port.snapshot(agentId), queue: async agentId => await port.queue?.(agentId) ?? null,
+    openWork: (run, expected) => git.openWork(run, expected) };
+  const openOf = (run: RunRecord) => unrest(run, undefined, rest);
+  // Not awaited by the hooks: it takes its turn between the manager's mutations.
+  const seenNoLonger = (agentId: string) =>
+    void runs.maintain(() => withdrawForAgent({ runs: readFlowRuns, acknowledgements }, agentId)).catch(() => undefined);
   handleZelqio(server, flowConnectRpc, async (_input, { paseo }) => {
     await fresh(paseo);
     return { connected: true as const };
@@ -360,7 +367,7 @@ export default function contribute(server: PluginServerContext) {
   handleZelqio(server, flowRunsGetRpc, async input => buildRunDetail(await readFlowRuns(), input.id, Date.now, await resolutions.read(), await acknowledgements.read()));
   handleZelqio(server, flowRunsAcknowledgeRpc, async (input, { paseo }) => {
     await ready(paseo);
-    await runs.maintain(() => acknowledgeRun({ runs: readFlowRuns, acknowledgements, openWork: run => git.openWork(run), clock: Date.now }, input));
+    await runs.maintain(() => acknowledgeRun({ runs: readFlowRuns, acknowledgements, open: openOf, clock: Date.now }, input));
     return { acknowledged: true as const };
   });
   handleZelqio(server, powerStateRpc, async (_input, { paseo }) => {
@@ -509,11 +516,13 @@ export default function contribute(server: PluginServerContext) {
   const removeHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
     await ready(paseo);
     await runs.onAgentUpdate(agent.id, outcome.kind === "failed" ? { error: outcome.error } : undefined);
+    seenNoLonger(agent.id);
   });
   // The time a request waits for a person is recorded so it can be told apart from the time the agent worked.
   const removePermissionBefore = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     await ready(paseo);
     runs.permissionRequested(agent.id, request.id, request.name);
+    seenNoLonger(agent.id);
   });
   const removePermissionAfter = server.addHook("agent.permission.after", async ({ agent, requestId, resolution }, { paseo }) => {
     await ready(paseo);
@@ -527,12 +536,13 @@ export default function contribute(server: PluginServerContext) {
       const saved = await readSettings();
       return saved ? git.observeMerged(run, settingsForRun(saved, run)) : null;
     },
-    quiet: (run, found) => atRest(run, found, { snapshot: agentId => port.snapshot(agentId),
-      queue: async agentId => await port.queue?.(agentId) ?? null, openWork: (entry, sha) => git.openWork(entry, sha) }),
+    quiet: (run, found) => atRest(run, found, rest),
   });
+  const reviewMarks = acknowledgementReviewer({ runs: readFlowRuns, acknowledgements, open: openOf, exclusive: work => runs.maintain(work), clock: Date.now });
   const timer = setInterval(() => {
     // Without a connection no agent can be read, and every recorded merge would be withdrawn for nothing.
     if (latest) void reconcileMerges().catch(() => undefined);
+    if (latest) void reviewMarks().catch(() => undefined);
     if (latest) void fresh(latest).then(purgeWhenDue).catch(() => undefined);
   }, TICK_MS);
   timer.unref?.();
